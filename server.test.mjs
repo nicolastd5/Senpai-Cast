@@ -94,6 +94,25 @@ test('fluxo do Castor com mensagens partidas', async () => {
   assert.equal(c.phase, 'ended');
 });
 
+test('Castor: contrato da API (ListDevices, Watch streaming, seek em Duration)', async () => {
+  const k = new Castor('');
+  const seen = [];
+  k.request = async (m, msg, streaming = false) => {
+    seen.push([m, msg, streaming]);
+    if (m === 'CastService/Watch') return { body: (async function* () {})() };
+    return { json: async () => ({ devices: [] }) };
+  };
+  await k.findTv();
+  k.cast = { id: 'c1', phase: 'casting' };
+  await k.control('seek', 42);
+  await k.watch(k.cast);
+  assert.deepEqual(seen, [
+    ['DeviceService/ListDevices', {}, false],
+    ['CastService/Seek', { castId: 'c1', position: '42s' }, false],
+    ['CastService/Watch', { castId: 'c1' }, true],
+  ]);
+});
+
 test('link de anime do AnimeFire', () => {
   assert.equal(animefireAnimeId('https://animefire.one/anime/5JgvdCJODUa'), '5JgvdCJODUa');
   assert.equal(animefireAnimeId('https://animefire.one/anime/V2Q_qcvaKhb'), 'V2Q_qcvaKhb');

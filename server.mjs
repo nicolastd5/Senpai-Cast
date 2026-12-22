@@ -89,12 +89,13 @@ function friendlyError(failed) {
 
 export class Castor {
   constructor(api = CASTOR) { this.api = api; this.device = null; this.cast = null; }
-  async request(method, message = {}) {
+  async request(method, message = {}, streaming = false) {
     const res = await fetch(`${this.api}/castor.v1.${method}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      // Watch é um stream Connect: exige o content-type de streaming e vive o cast inteiro.
+      headers: { 'Content-Type': streaming ? 'application/connect+json' : 'application/json' },
       body: JSON.stringify(message),
-      signal: AbortSignal.timeout(30_000),
+      signal: streaming ? undefined : AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -104,7 +105,7 @@ export class Castor {
   }
   async call(method, message = {}) { return (await this.request(method, message)).json(); }
   async findTv() {
-    const { devices = [] } = await this.call('DeviceService/List', {});
+    const { devices = [] } = await this.call('DeviceService/ListDevices', {});
     const tv = devices.find((d) => d.type === 'DEVICE_TYPE_DLNA' || d.type === 'DEVICE_TYPE_CHROMECAST');
     this.device = tv ? { id: tv.id, name: tv.name, type: tv.type } : null;
     return this.device;
@@ -126,7 +127,7 @@ export class Castor {
   // O Watch é um stream Connect: cada mensagem vem num envelope de 5 bytes
   // (1 de flags + 4 de tamanho) seguido do JSON. Flags com bit 2 = fim.
   async watch(cast) {
-    const res = await this.request('CastService/Watch', { castId: cast.id });
+    const res = await this.request('CastService/Watch', { castId: cast.id }, true);
     if (!res?.body) { cast.phase = 'ended'; return; }
     let buf = Buffer.alloc(0);
     for await (const chunk of res.body) {
@@ -151,7 +152,7 @@ export class Castor {
     if (!cast || cast.phase === 'ended') throw new Error('Nada está tocando agora.');
     const method = { pause: 'Pause', resume: 'Resume', stop: 'Stop', seek: 'Seek' }[action];
     const message = { castId: cast.id };
-    if (action === 'seek') message.positionSeconds = position;
+    if (action === 'seek') message.position = `${position}s`;
     await this.call(`CastService/${method}`, message);
     if (action === 'pause') cast.paused = true;
     if (action === 'resume') cast.paused = false;
