@@ -1,0 +1,5 @@
+node_modules/
+senha.json
+*.log
+.DS_Store
+Thumbs.db

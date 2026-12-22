@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#10151c">
+<title>MIDIATV</title>
+<style>
+  :root { color-scheme: dark; --bg:#10151c; --card:#1a222d; --line:#33404f; --text:#eef2f6; --dim:#a3b1c0; --go:#ffb938; --bad:#ff9a8a; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.45 "Segoe UI",Roboto,system-ui,sans-serif; }
+  main { max-width:30rem; margin:0 auto; padding:1.25rem 1rem 3rem; }
+  header { display:flex; justify-content:space-between; align-items:center; gap:1rem; margin-bottom:1.75rem; }
+  h1 { font-size:1.15rem; letter-spacing:.08em; margin:0; }
+  #tv { color:var(--dim); font-size:.9rem; text-align:right; }
+  #tv.on::before { content:""; display:inline-block; width:.55rem; height:.55rem; border-radius:50%; background:#5fd68b; margin-right:.45rem; }
+  label { display:block; font-weight:600; margin-bottom:.5rem; }
+  input:not([type=range]) { width:100%; min-height:3.25rem; padding:.7rem .9rem; font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:.6rem; }
+  button { min-height:3.25rem; padding:.6rem 1rem; font:inherit; font-weight:600; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:.6rem; cursor:pointer; touch-action:manipulation; }
+  button.go { width:100%; margin-top:.75rem; background:var(--go); border-color:var(--go); color:#1c1300; }
+  button:disabled { opacity:.55; cursor:default; }
+  :focus-visible { outline:3px solid var(--go); outline-offset:2px; }
+  #msg { min-height:1.5rem; margin:.9rem 0; color:var(--bad); overflow-wrap:anywhere; }
+  #eps { margin-top:1.1rem; }
+  #epstitle { font-weight:600; margin:0 0 .6rem; }
+  #eplist { display:flex; flex-direction:column; gap:.45rem; max-height:55vh; overflow-y:auto; }
+  #eplist h2 { font-size:.95rem; color:var(--dim); margin:.7rem 0 .1rem; }
+  #eplist h2:first-child { margin-top:0; }
+  button.ep { width:100%; display:flex; justify-content:space-between; align-items:baseline; gap:.8rem; text-align:left; font-weight:500; }
+  button.ep .audio { color:var(--dim); font-size:.85rem; flex-shrink:0; }
+  .searchrow { display:flex; gap:.6rem; }
+  .searchrow input { flex:1; min-width:0; }
+  .searchrow button { width:auto; margin-top:0; flex-shrink:0; }
+  #results { display:flex; flex-direction:column; gap:.5rem; margin:1rem 0; max-height:60vh; overflow-y:auto; }
+  button.result { width:100%; display:flex; align-items:center; gap:.8rem; text-align:left; padding:.5rem .7rem; }
+  button.result img { width:3rem; height:4.2rem; object-fit:cover; border-radius:.4rem; flex-shrink:0; background:var(--line); }
+  button.result .rtxt { display:flex; flex-direction:column; gap:.15rem; min-width:0; }
+  button.result .rt { font-weight:600; overflow-wrap:anywhere; }
+  button.result .rs { color:var(--dim); font-size:.82rem; }
+  #player { border-top:1px solid var(--line); padding-top:1.25rem; }
+  #phase { margin:0; font-weight:600; }
+  #site { margin:.1rem 0 1rem; color:var(--dim); overflow-wrap:anywhere; }
+  input[type=range] { width:100%; height:2.5rem; margin:0; accent-color:var(--go); }
+  .times { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; margin-bottom:.9rem; }
+  .row { display:grid; grid-template-columns:1fr 1.4fr 1fr; gap:.6rem; }
+  #stop { width:100%; margin-top:.6rem; }
+  footer { margin-top:2.25rem; }
+  a { color:var(--go); display:inline-block; padding:.6rem 0; }
+  .hint { color:var(--dim); font-size:.92rem; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>MIDIATV</h1><span id="tv"></span></header>
+
+  <form id="auth" hidden>
+    <label for="pw" id="pwlabel">Senha</label>
+    <input id="pw" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" title="4 números" autocomplete="current-password" required>
+    <button class="go" id="pwgo">Entrar</button>
+    <p class="hint" id="pwhint"></p>
+  </form>
+  <p id="onpc" hidden>Falta criar a senha. No PC, abra <strong>http://localhost:8090</strong> e depois volte aqui.</p>
+
+  <section id="app" hidden>
+    <form id="search">
+      <label for="q">Buscar anime ou filme</label>
+      <div class="searchrow">
+        <input id="q" type="search" placeholder="Digite o nome…" autocomplete="off" required>
+        <button class="go" id="searchgo">Buscar</button>
+      </div>
+    </form>
+    <section id="results" hidden aria-label="Resultados da busca"></section>
+    <form id="send">
+      <label for="link">Ou cole o link do vídeo</label>
+      <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
+      <button class="go" id="sendgo">Enviar para a TV</button>
+    </form>
+    <section id="eps" hidden aria-label="Escolher episódio">
+      <p id="epstitle"></p>
+      <div id="eplist"></div>
+    </section>
+  </section>
+
+  <p id="msg" role="alert"></p>
+
+  <section id="player" hidden aria-label="Controle da TV">
+    <p id="phase" role="status"></p>
+    <p id="site"></p>
+    <div id="controls">
+      <input id="bar" type="range" min="0" step="1" aria-label="Posição do vídeo">
+      <div class="times"><span id="pos"></span><span id="dur"></span></div>
+      <div class="row">
+        <button id="back" aria-label="Voltar 10 segundos">−10 s</button>
+        <button id="toggle">Pausar</button>
+        <button id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
+      </div>
+    </div>
+    <button id="stop">Parar</button>
+  </section>
+
+  <footer id="foot" hidden><a id="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin</a></footer>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…', casting:'Tocando na TV', ended:'Terminou', failed:'Não deu certo' };
+let state = {}, dragging = false, offline = false;
+$('jelly').href = `http://${location.hostname}:8096`;
+
+const clock = (s) => {
+  if (s == null) return '--:--';
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = String(s % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+};
+
+async function post(path, body = {}) {
+  $('msg').textContent = '';
+  try {
+    const r = await fetch('/api/' + path, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    return d;
+  } catch (e) {
+    $('msg').textContent = e instanceof TypeError ? 'O PC não respondeu. O MIDIATV está aberto nele?' : e.message;
+    return false;
+  } finally { await refresh(); }
+}
+
+async function refresh() {
+  try {
+    state = await (await fetch('/api/state')).json();
+    if (offline) { offline = false; $('msg').textContent = ''; }
+  } catch {
+    offline = true;
+    $('msg').textContent = 'O PC não respondeu. O MIDIATV está aberto nele?';
+    return;
+  }
+  render();
+}
+
+function render() {
+  const inside = !state.setup && !state.login, c = inside && state.cast;
+  $('auth').hidden = !(state.login || state.setup === 'here');
+  $('onpc').hidden = state.setup !== 'on-pc';
+  $('app').hidden = $('foot').hidden = !inside;
+  if (state.setup === 'here') {
+    $('pwlabel').textContent = 'Crie uma senha';
+    $('pwgo').textContent = 'Criar senha';
+    $('pwhint').textContent = '4 números. Você vai usá-la também no celular.';
+    $('pw').autocomplete = 'new-password';
+  }
+  $('tv').textContent = inside ? (state.tv ?? 'Procurando a TV…') : '';
+  $('tv').classList.toggle('on', !!(inside && state.tv));
+  $('player').hidden = !c;
+  if (!c) return;
+  const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
+  $('phase').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : c.paused ? 'Pausado' : PHASES.casting;
+  $('site').textContent = c.error ?? new URL(c.url).hostname;
+  $('controls').hidden = !seekable;
+  $('stop').hidden = over;
+  $('bar').disabled = !c.duration;
+  if (seekable && !dragging) {
+    $('bar').max = c.duration ?? 0;
+    $('bar').value = c.position;
+    $('pos').textContent = clock(c.position);
+  }
+  $('dur').textContent = clock(c.duration);
+  $('toggle').textContent = c.paused ? 'Continuar' : 'Pausar';
+}
+
+const jump = (by) => post('seek', { position: Math.max(0, Math.min(state.cast.position + by, state.cast.duration ?? Infinity)) });
+$('auth').onsubmit = async (e) => { e.preventDefault(); if (await post(state.setup ? 'setup' : 'login', { password: $('pw').value })) $('pw').value = ''; };
+let epsUrl = null;
+function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); epsUrl = null; }
+function showEpisodes({ title, episodes }, url) {
+  epsUrl = url;
+  $('epstitle').textContent = title;
+  const list = $('eplist');
+  list.replaceChildren();
+  let season = null;
+  for (const ep of episodes) {
+    if (ep.season !== season) {
+      season = ep.season;
+      const h = document.createElement('h2');
+      h.textContent = `Temporada ${season}`;
+      list.append(h);
+    }
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'ep';
+    const t = document.createElement('span');
+    t.textContent = `${ep.number}. ${ep.title ?? 'Episódio ' + ep.number}`;
+    const a = document.createElement('span');
+    a.className = 'audio'; a.textContent = ep.audio ?? '';
+    b.append(t, a);
+    b.onclick = async () => {
+      const all = list.querySelectorAll('button');
+      all.forEach((x) => { x.disabled = true; });
+      if (await post('cast', { url: epsUrl, episode: ep.id })) { hideEpisodes(); hideResults(); $('link').value = ''; }
+      else all.forEach((x) => { x.disabled = false; });
+    };
+    list.append(b);
+  }
+  $('eps').hidden = false;
+}
+$('send').onsubmit = async (e) => {
+  e.preventDefault();
+  $('sendgo').disabled = true; $('sendgo').textContent = 'Enviando…';
+  const url = $('link').value;
+  const data = await post('cast', { url });
+  if (data?.choose) showEpisodes(data.choose, url);
+  else if (data) { hideEpisodes(); hideResults(); $('link').value = ''; }
+  $('sendgo').disabled = false; $('sendgo').textContent = 'Enviar para a TV';
+};
+function hideResults() { $('results').hidden = true; $('results').replaceChildren(); }
+function showResults(results) {
+  const box = $('results');
+  box.replaceChildren();
+  if (!results.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = 'Nada encontrado. Tente outro nome ou cole o link direto.';
+    box.append(p);
+  }
+  for (const r of results) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'result';
+    if (r.poster) { const img = document.createElement('img'); img.src = r.poster; img.alt = ''; img.loading = 'lazy'; b.append(img); }
+    const txt = document.createElement('span'); txt.className = 'rtxt';
+    const t = document.createElement('span'); t.className = 'rt'; t.textContent = r.title;
+    const s = document.createElement('span'); s.className = 'rs'; s.textContent = r.site;
+    txt.append(t, s); b.append(txt);
+    b.onclick = () => openTitle(r.url);
+    box.append(b);
+  }
+  box.hidden = false;
+}
+async function openTitle(url) {
+  const data = await post('cast', { url });
+  if (data?.choose) { showEpisodes(data.choose, url); $('eps').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+}
+$('search').onsubmit = async (e) => {
+  e.preventDefault();
+  const q = $('q').value.trim();
+  if (!q) return;
+  $('searchgo').disabled = true; $('searchgo').textContent = 'Buscando…';
+  hideEpisodes();
+  const data = await post('search', { q });
+  if (data?.results) showResults(data.results);
+  $('searchgo').disabled = false; $('searchgo').textContent = 'Buscar';
+};
+$('toggle').onclick = () => post(state.cast.paused ? 'resume' : 'pause');
+$('stop').onclick = () => post('stop');
+$('back').onclick = () => jump(-10);
+$('fwd').onclick = () => jump(30);
+$('bar').oninput = () => { dragging = true; $('pos').textContent = clock(+$('bar').value); };
+$('bar').onchange = async () => { await post('seek', { position: +$('bar').value }); dragging = false; };
+
+(async function loop() { if (!document.hidden) await refresh(); setTimeout(loop, 1000); })();
+</script>
+</body>
+</html>
