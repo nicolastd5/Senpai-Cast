@@ -29,15 +29,6 @@
   #eplist h2:first-child { margin-top:0; }
   button.ep { width:100%; display:flex; justify-content:space-between; align-items:baseline; gap:.8rem; text-align:left; font-weight:500; }
   button.ep .audio { color:var(--dim); font-size:.85rem; flex-shrink:0; }
-  .searchrow { display:flex; gap:.6rem; }
-  .searchrow input { flex:1; min-width:0; }
-  .searchrow button { width:auto; margin-top:0; flex-shrink:0; }
-  #results { display:flex; flex-direction:column; gap:.5rem; margin:1rem 0; max-height:60vh; overflow-y:auto; }
-  button.result { width:100%; display:flex; align-items:center; gap:.8rem; text-align:left; padding:.5rem .7rem; }
-  button.result img { width:3rem; height:4.2rem; object-fit:cover; border-radius:.4rem; flex-shrink:0; background:var(--line); }
-  button.result .rtxt { display:flex; flex-direction:column; gap:.15rem; min-width:0; }
-  button.result .rt { font-weight:600; overflow-wrap:anywhere; }
-  button.result .rs { color:var(--dim); font-size:.82rem; }
   #player { border-top:1px solid var(--line); padding-top:1.25rem; }
   #phase { margin:0; font-weight:600; }
   #site { margin:.1rem 0 1rem; color:var(--dim); overflow-wrap:anywhere; }
@@ -63,16 +54,8 @@
   <p id="onpc" hidden>Falta criar a senha. No PC, abra <strong>http://localhost:8090</strong> e depois volte aqui.</p>
 
   <section id="app" hidden>
-    <form id="search">
-      <label for="q">Buscar anime ou filme</label>
-      <div class="searchrow">
-        <input id="q" type="search" placeholder="Digite o nome…" autocomplete="off" required>
-        <button class="go" id="searchgo">Buscar</button>
-      </div>
-    </form>
-    <section id="results" hidden aria-label="Resultados da busca"></section>
     <form id="send">
-      <label for="link">Ou cole o link do vídeo</label>
+      <label for="link">Cole o link do vídeo</label>
       <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
       <button class="go" id="sendgo">Enviar para a TV</button>
     </form>
@@ -196,7 +179,7 @@ function showEpisodes({ title, episodes }, url) {
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      if (await post('cast', { url: epsUrl, episode: ep.id })) { hideEpisodes(); hideResults(); $('link').value = ''; }
+      if (await post('cast', { url: epsUrl, episode: ep.id })) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
     list.append(b);
@@ -209,45 +192,8 @@ $('send').onsubmit = async (e) => {
   const url = $('link').value;
   const data = await post('cast', { url });
   if (data?.choose) showEpisodes(data.choose, url);
-  else if (data) { hideEpisodes(); hideResults(); $('link').value = ''; }
+  else if (data) { hideEpisodes(); $('link').value = ''; }
   $('sendgo').disabled = false; $('sendgo').textContent = 'Enviar para a TV';
-};
-function hideResults() { $('results').hidden = true; $('results').replaceChildren(); }
-function showResults(results) {
-  const box = $('results');
-  box.replaceChildren();
-  if (!results.length) {
-    const p = document.createElement('p');
-    p.className = 'hint';
-    p.textContent = 'Nada encontrado. Tente outro nome ou cole o link direto.';
-    box.append(p);
-  }
-  for (const r of results) {
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'result';
-    if (r.poster) { const img = document.createElement('img'); img.src = r.poster; img.alt = ''; img.loading = 'lazy'; b.append(img); }
-    const txt = document.createElement('span'); txt.className = 'rtxt';
-    const t = document.createElement('span'); t.className = 'rt'; t.textContent = r.title;
-    const s = document.createElement('span'); s.className = 'rs'; s.textContent = r.site;
-    txt.append(t, s); b.append(txt);
-    b.onclick = () => openTitle(r.url);
-    box.append(b);
-  }
-  box.hidden = false;
-}
-async function openTitle(url) {
-  const data = await post('cast', { url });
-  if (data?.choose) { showEpisodes(data.choose, url); $('eps').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-}
-$('search').onsubmit = async (e) => {
-  e.preventDefault();
-  const q = $('q').value.trim();
-  if (!q) return;
-  $('searchgo').disabled = true; $('searchgo').textContent = 'Buscando…';
-  hideEpisodes();
-  const data = await post('search', { q });
-  if (data?.results) showResults(data.results);
-  $('searchgo').disabled = false; $('searchgo').textContent = 'Buscar';
 };
 $('toggle').onclick = () => post(state.cast.paused ? 'resume' : 'pause');
 $('stop').onclick = () => post('stop');

@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, animefireAnimeId, createApp, ifProject, ifSlug, parseEpisodes, parseLink, searchAll, sourceFor, wpSearchParse, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, animefireAnimeId, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
 const file = path.join(dir, 'senha.json');
@@ -266,42 +266,4 @@ test('Infinite Fansub: lista e envio do link direto', async (t) => {
 
   assert.equal((await send('/api/cast', { body: { url: proj, episode: od1 }, cookie })).status, 200);
   assert.deepEqual(calls.at(-1), ['cast', proj, od1]);
-});
-
-test('busca: parsers e slug', () => {
-  const cc = '<article class="item"><div class="poster"><a href="https://animesonlinecc.to/anime/naruto/"><img src="https://x/p.jpg" alt="Naruto"></a></div></article>';
-  assert.deepEqual(wpSearchParse(cc, 'https://animesonlinecc.to'), [{ title: 'Naruto', url: 'https://animesonlinecc.to/anime/naruto/', poster: 'https://x/p.jpg' }]);
-  const cloud = '<div class="result-item"><a href="https://animesonline.cloud/anime/naruto"><img data-x src="https://y/p.jpg" alt="Naruto Cloud"></a></div>';
-  assert.deepEqual(wpSearchParse(cloud, 'https://animesonline.cloud'), [{ title: 'Naruto Cloud', url: 'https://animesonline.cloud/anime/naruto', poster: 'https://y/p.jpg' }]);
-  assert.equal(wpSearchParse('<a href="https://animesonlinecc.to/anime/">Lista</a>', 'https://animesonlinecc.to').length, 0);
-  assert.equal(ifSlug('Naruto Shippuden'), 'naruto-shippuden');
-  assert.equal(ifSlug('  Pokémon!  '), 'pokemon');
-});
-
-test('busca: agrega sites e tolera falha de um', async (t) => {
-  const real = global.fetch;
-  t.after(() => { global.fetch = real; });
-  const af = { data: [{ id: 'abc_1', titles: { BR: 'Naruto' }, poster_srcset: 'https://img/185.jpg 185w, https://img/342.jpg 342w', poster_src: 'https://img/orig.jpg' }] };
-  const ccHtml = '<article class="item"><div class="poster"><a href="https://animesonlinecc.to/anime/naruto/"><img src="https://animesonlinecc.to/p.jpg" alt="Naruto"></a></div></article>';
-  const ifHtml = '<main class=anime-list><div class=anime onclick="window.location.href=\'/projeto/naruto\'" data-async-bgimg="/media/covers/naruto.jpg"><div class=anim-categories><span>x</span></div><span class=anim-name>Naruto Fansub</span></div></main>';
-  global.fetch = async (url) => {
-    const u = new URL(url);
-    if (u.hostname === 'api.animefire.one') return { ok: true, status: 200, json: async () => af, text: async () => '' };
-    if (u.hostname === 'animesonlinecc.to') return { ok: true, status: 200, text: async () => ccHtml, json: async () => ({}) };
-    if (u.hostname === 'animesonline.cloud') return { ok: false, status: 500, text: async () => '', json: async () => ({}) };
-    if (u.hostname === 'infinitefansub.com') return { ok: true, status: 200, text: async () => ifHtml, json: async () => ({}) };
-    return { ok: false, status: 404, text: async () => '', json: async () => ({}) };
-  };
-  const cookie = `midiatv=${auth.cookie()}`;
-
-  assert.equal((await send('/api/search', { body: { q: '' }, cookie })).status, 400);
-  assert.equal((await send('/api/search', { body: { q: 'naruto' } })).status, 401);
-
-  const r = await send('/api/search', { body: { q: 'naruto' }, cookie });
-  assert.equal(r.status, 200);
-  const { results } = JSON.parse(r.body);
-  assert.deepEqual(results.map((x) => x.site), ['AnimeFire', 'AnimesOnline', 'Infinite Fansub']);
-  assert.deepEqual(results[0], { title: 'Naruto', url: 'https://animefire.one/anime/abc_1', poster: 'https://img/185.jpg', site: 'AnimeFire' });
-  assert.equal(results[2].url, 'https://infinitefansub.com/projeto/naruto');
-  assert.equal(results[2].poster, 'https://infinitefansub.com/media/covers/naruto.jpg');
 });

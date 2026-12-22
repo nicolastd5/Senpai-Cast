@@ -222,8 +222,8 @@ async function animefireStream(episodeId) {
 // iframe do Blogger direto no HTML. O Blogger entrega o MP4 do googlevideo, que é
 // preso ao IP de quem buscou: como o Castor roda no mesmo PC, forçamos o relay.
 const WP_SITES = [
-  { name: 'AnimesOnline', host: /^(www\.)?animesonlinecc\.to$/, origin: 'https://animesonlinecc.to', search: '/search/' },
-  { name: 'AnimesOnline.cloud', host: /^(www\.)?animesonline\.cloud$/, origin: 'https://animesonline.cloud', search: '/search/' },
+  { name: 'AnimesOnline', host: /^(www\.)?animesonlinecc\.to$/, origin: 'https://animesonlinecc.to' },
+  { name: 'AnimesOnline.cloud', host: /^(www\.)?animesonline\.cloud$/, origin: 'https://animesonline.cloud' },
 ];
 
 export function wpSite(url) {
@@ -370,72 +370,6 @@ async function ifEpisodes(projectUrl) {
   return { title, episodes };
 }
 
-// ---------- Busca ----------
-// Pesquisa o nome nos sites suportados e devolve títulos com link e capa. Cada
-// site que falha só some da lista; a busca não trava por causa de um deles.
-async function animefireSearch(q) {
-  const list = await animefireApi(`/animes/pesquisar?q=${encodeURIComponent(q)}`);
-  return (Array.isArray(list) ? list : []).map((a) => ({
-    title: Object.values(a.titles ?? {})[0] ?? 'Anime',
-    url: `https://animefire.one/anime/${a.id}`,
-    poster: a.poster_srcset?.split(',')[0]?.trim().split(/\s+/)[0] ?? a.poster_src,
-    site: 'AnimeFire',
-  }));
-}
-
-// Resultados do WordPress: um <a href="/anime/…"> envolvendo um <img alt="Título">.
-export function wpSearchParse(html, origin) {
-  const out = [];
-  const seen = new Set();
-  for (const m of html.matchAll(/<a href=["']([^"']*\/anime\/[^"']+)["'][^>]*>\s*<img([^>]*)>/g)) {
-    const url = new URL(m[1], origin).href;
-    if (!/\/anime\/[a-z0-9-]+\/?$/i.test(new URL(url).pathname) || seen.has(url)) continue;
-    seen.add(url);
-    const title = /alt=["']([^"']*)["']/.exec(m[2])?.[1]?.trim();
-    const poster = /\ssrc=["']([^"']+)["']/.exec(m[2])?.[1];
-    if (title) out.push({ title, url, poster });
-  }
-  return out;
-}
-
-async function wpSearch(site, q) {
-  const html = await fetchHtml(`${site.origin}${site.search}${encodeURIComponent(q)}`, { name: site.name });
-  return wpSearchParse(html, site.origin).map((r) => ({ ...r, site: site.name }));
-}
-
-export function ifSlug(s) {
-  return s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .replace(/\s+/g, '-').replace(/[^\w-]+/g, '').replace(/--+/g, '-').replace(/^-+|-+$/g, '');
-}
-
-async function ifSearch(q) {
-  const slug = ifSlug(q);
-  if (!slug) return [];
-  const html = await fetchHtml(`https://infinitefansub.com/pesquisa/${encodeURIComponent(slug)}`, { name: 'O Infinite Fansub' });
-  const out = [];
-  for (const m of html.matchAll(/<div class=["']?anime["']?([^>]*)>[\s\S]*?<span class=["']?anim-name["']?>([^<]*)<\/span>/g)) {
-    const path = /window\.location\.href=['"]([^"']+)['"]/.exec(m[1])?.[1];
-    if (!path || !/\/projeto\//.test(path)) continue;
-    const poster = /data-async-bgimg=["']([^"']+)["']/.exec(m[1])?.[1];
-    out.push({
-      title: m[2].trim(),
-      url: new URL(path, 'https://infinitefansub.com').href,
-      poster: poster ? new URL(poster, 'https://infinitefansub.com').href : undefined,
-      site: 'Infinite Fansub',
-    });
-  }
-  return out;
-}
-
-export async function searchAll(q) {
-  const lists = await Promise.all([
-    animefireSearch(q).catch(() => []),
-    ...WP_SITES.map((s) => wpSearch(s, q).catch(() => [])),
-    ifSearch(q).catch(() => []),
-  ]);
-  return lists.flatMap((list) => list.slice(0, 6)).slice(0, 24);
-}
-
 // ---------- HTTP ----------
 export function parseLink(value) {
   if (typeof value !== 'string') return null;
@@ -516,11 +450,6 @@ export function createApp({ castor, auth, page }) {
         return send(200, JSON.stringify({ ok: true }));
       }
       if (!auth.valid(req)) throw new HttpError(401, 'Entre com a senha.');
-      if (url === '/api/search') {
-        const q = typeof body.q === 'string' ? body.q.trim().slice(0, 100) : '';
-        if (!q) throw new HttpError(400, 'Digite um nome para buscar.');
-        return send(200, JSON.stringify({ results: await searchAll(q) }));
-      }
       const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
       if (action === 'cast') {
