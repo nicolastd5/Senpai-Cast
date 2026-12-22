@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
+import { execSync } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -585,4 +586,17 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const refresh = () => castor.findTv().catch(() => {});
   refresh();
   setInterval(refresh, 15_000).unref();
+
+  // Algo externo já apagou o server.mjs mais de uma vez. Se sumir de novo com o
+  // servidor no ar, restaura do git na hora pra não quebrar a próxima inicialização.
+  const self = fileURLToPath(import.meta.url);
+  fs.watch(path.dirname(self), (event, file) => {
+    if (file !== 'server.mjs' || fs.existsSync(self)) return;
+    try {
+      execSync('git restore -- server.mjs', { cwd: path.dirname(self) });
+      console.log('[MIDIATV] server.mjs tinha sumido; restaurado do git.');
+    } catch (error) {
+      console.error('[MIDIATV] Não consegui restaurar o server.mjs:', error.message);
+    }
+  });
 }
