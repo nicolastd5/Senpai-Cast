@@ -19,6 +19,8 @@
   input:not([type=range]) { width:100%; min-height:3.25rem; padding:.7rem .9rem; font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:.6rem; }
   button { min-height:3.25rem; padding:.6rem 1rem; font:inherit; font-weight:600; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:.6rem; cursor:pointer; touch-action:manipulation; }
   button.go { width:100%; margin-top:.75rem; background:var(--go); border-color:var(--go); color:#1c1300; }
+  label.opt { display:flex; align-items:center; gap:.55rem; font-weight:500; margin:.8rem 0 0; cursor:pointer; }
+  label.opt input { width:1.2rem; height:1.2rem; min-height:0; accent-color:var(--go); flex-shrink:0; }
   button:disabled { opacity:.55; cursor:default; }
   :focus-visible { outline:3px solid var(--go); outline-offset:2px; }
   #msg { min-height:1.5rem; margin:.9rem 0; color:var(--bad); overflow-wrap:anywhere; }
@@ -57,6 +59,7 @@
     <form id="send">
       <label for="link">Cole o link do vídeo</label>
       <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
+      <label class="opt"><input type="checkbox" id="enhance"> Melhorar imagem (Anime4K)</label>
       <button class="go" id="sendgo">Enviar para a TV</button>
     </form>
     <section id="eps" hidden aria-label="Escolher episódio">
@@ -89,6 +92,8 @@ const $ = (id) => document.getElementById(id);
 const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…', casting:'Tocando na TV', ended:'Terminou', failed:'Não deu certo' };
 let state = {}, dragging = false, offline = false;
 $('jelly').href = `http://${location.hostname}:8096`;
+$('enhance').checked = localStorage.getItem('enhance') === '1';
+$('enhance').onchange = () => localStorage.setItem('enhance', $('enhance').checked ? '1' : '0');
 
 const clock = (s) => {
   if (s == null) return '--:--';
@@ -139,7 +144,7 @@ function render() {
   if (!c) return;
   const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
   $('phase').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : c.paused ? 'Pausado' : PHASES.casting;
-  $('site').textContent = c.error ?? new URL(c.url).hostname;
+  $('site').textContent = (c.error ?? new URL(c.url).hostname) + (c.enhanceId ? ' · Anime4K' : '');
   $('controls').hidden = !seekable;
   $('stop').hidden = over;
   $('bar').disabled = !c.duration;
@@ -179,7 +184,7 @@ function showEpisodes({ title, episodes }, url) {
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      if (await post('cast', { url: epsUrl, episode: ep.id })) { hideEpisodes(); $('link').value = ''; }
+      if (await post('cast', { url: epsUrl, episode: ep.id, enhance: $('enhance').checked })) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
     list.append(b);
@@ -190,7 +195,7 @@ $('send').onsubmit = async (e) => {
   e.preventDefault();
   $('sendgo').disabled = true; $('sendgo').textContent = 'Enviando…';
   const url = $('link').value;
-  const data = await post('cast', { url });
+  const data = await post('cast', { url, enhance: $('enhance').checked });
   if (data?.choose) showEpisodes(data.choose, url);
   else if (data) { hideEpisodes(); $('link').value = ''; }
   $('sendgo').disabled = false; $('sendgo').textContent = 'Enviar para a TV';

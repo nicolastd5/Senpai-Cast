@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
-import { execSync } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +65,7 @@ export function applyUpdate(cast, event) {
     const body = status[phase] ?? {};
     if (body.playhead) {
       cast.position = body.playhead.position == null ? null : parseFloat(body.playhead.position);
-      cast.duration = body.playhead.duration == null ? null : parseFloat(body.playhead.duration);
+      cast.duration = body.playhead.duration == null ? (cast.duration ?? null) : parseFloat(body.playhead.duration);
     }
     cast.paused = body.paused != null ? Boolean(body.paused) : (cast.paused ?? false);
   }
@@ -88,7 +88,7 @@ function friendlyError(failed) {
 }
 
 export class Castor {
-  constructor(api = CASTOR) { this.api = api; this.device = null; this.cast = null; }
+  constructor(api = CASTOR) { this.api = api; this.device = null; this.cast = null; this.enhancer = null; }
   async request(method, message = {}, streaming = false) {
     const res = await fetch(`${this.api}/castor.v1.${method}`, {
       method: 'POST',
@@ -110,7 +110,7 @@ export class Castor {
     this.device = tv ? { id: tv.id, name: tv.name, type: tv.type } : null;
     return this.device;
   }
-  async start(url, streamUrl, { delivery } = {}) {
+  async start(url, streamUrl, { delivery, enhanceId, duration } = {}) {
     const tv = await this.findTv();
     if (!tv) throw new Error('Não achei a TV na rede. Ligue a TV e tente de novo.');
     const lang = { languages: ['pt', 'por'] };
@@ -121,14 +121,14 @@ export class Castor {
       source: streamUrl ? { stream: { url: streamUrl } } : sourceFor(url),
       preferences,
     });
-    this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: null, volume: 1, muted: false, paused: false };
+    this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null };
     this.watch(this.cast).catch(() => {});
   }
   // O Watch é um stream Connect: cada mensagem vem num envelope de 5 bytes
   // (1 de flags + 4 de tamanho) seguido do JSON. Flags com bit 2 = fim.
   async watch(cast) {
     const res = await this.request('CastService/Watch', { castId: cast.id }, true);
-    if (!res?.body) { cast.phase = 'ended'; return; }
+    if (!res?.body) { cast.phase = 'ended'; if (cast.enhanceId) this.enhancer?.stop(cast.enhanceId); return; }
     let buf = Buffer.alloc(0);
     for await (const chunk of res.body) {
       buf = Buffer.concat([buf, chunk]);
@@ -146,6 +146,7 @@ export class Castor {
       }
     }
     if (cast.phase !== 'failed') cast.phase = 'ended';
+    if (cast.enhanceId) this.enhancer?.stop(cast.enhanceId);
   }
   async control(action, position) {
     const cast = this.cast;
@@ -371,6 +372,129 @@ async function ifEpisodes(projectUrl) {
   return { title, episodes };
 }
 
+// ---------- Anime4K (melhoria de imagem) ----------
+// A TV não roda shaders, então o PC transcodifica o vídeo com os shaders do
+// Anime4K na GPU (Vulkan/libplacebo) e re-encode com NVENC, gerando um HLS local
+// que o Castor entrega pra TV. Os shaders (licença MIT) ficam em ./anime4k.
+const SHADER_FILES = ['Anime4K_Clamp_Highlights.glsl', 'Anime4K_Restore_CNN_Soft_M.glsl', 'Anime4K_Upscale_CNN_x2_M.glsl'];
+const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,3840)':h='min(ih*2,2160)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
+
+export class Enhancer {
+  constructor({ port = PORT, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k') } = {}) {
+    this.port = port;
+    this.ffmpeg = ffmpeg;
+    this.ffprobe = ffprobe;
+    this.shader = SHADER_FILES.map((f) => fs.readFileSync(path.join(shaderDir, f), 'utf8')).join('\n');
+    this.sessions = new Map();
+    this.current = null;
+  }
+  // O AnimeFire entrega HLS disfarçado de .jpg (master e segmentos fMP4). O
+  // ffmpeg precisa de -f hls e liberar as extensões/picky pra ler; sem isso ele
+  // não acha vídeo. Essas opções só valem pra HLS (quebrariam MP4/MKV direto).
+  sourceOptions(referer, hls) {
+    return [
+      '-user_agent', BROWSER_UA,
+      ...(referer ? ['-headers', `Referer: ${referer}\r\n`] : []),
+      '-protocol_whitelist', 'file,http,https,tcp,tls,crypto',
+      ...(hls ? ['-f', 'hls', '-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0'] : []),
+    ];
+  }
+  // Um master HLS tem várias qualidades; o ffmpeg pegaria a primeira (pior).
+  // Escolhemos a variante de maior resolução e passamos a playlist dela direto.
+  async bestVariant(masterUrl, referer) {
+    let text;
+    try {
+      const res = await fetch(masterUrl, { headers: { 'User-Agent': BROWSER_UA, ...(referer ? { Referer: referer } : {}) }, signal: AbortSignal.timeout(15_000) });
+      text = await res.text();
+    } catch { return masterUrl; }
+    if (!text.includes('#EXT-X-STREAM-INF')) return masterUrl;
+    let best = null, bestScore = -1, score = null;
+    for (const line of text.split(/\r?\n/)) {
+      if (line.startsWith('#EXT-X-STREAM-INF')) {
+        const res = /RESOLUTION=(\d+)x(\d+)/.exec(line);
+        score = res ? +res[1] * +res[2] : +(/BANDWIDTH=(\d+)/.exec(line)?.[1] ?? 0);
+      } else if (line.trim() && !line.startsWith('#') && score != null) {
+        if (score > bestScore) { bestScore = score; best = line.trim(); }
+        score = null;
+      }
+    }
+    return best ? new URL(best, masterUrl).href : masterUrl;
+  }
+  async probe(sourceUrl, referer, hls) {
+    const args = ['-v', 'error', ...this.sourceOptions(referer, hls),
+      '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', sourceUrl];
+    const out = await new Promise((resolve, reject) => {
+      const p = spawn(this.ffprobe, args, { windowsHide: true });
+      let so = '', se = '';
+      const timer = setTimeout(() => { p.kill(); reject(new Error('timeout')); }, 20_000);
+      p.stdout.on('data', (d) => { so += d; });
+      p.stderr.on('data', (d) => { se += d; });
+      p.on('error', (e) => { clearTimeout(timer); reject(e); });
+      p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(so) : reject(new Error(se)); });
+    });
+    const d = parseFloat(out.trim());
+    return Number.isFinite(d) && d > 0 ? d : null;
+  }
+  async start(sourceUrl, { referer, format } = {}) {
+    this.stop();
+    const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
+    const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
+    const id = randomBytes(8).toString('hex');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
+    fs.writeFileSync(path.join(dir, 'anime4k.glsl'), this.shader);
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin',
+      ...this.sourceOptions(referer, hls), '-i', input,
+      '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
+      '-vf', A4K_FILTER,
+      '-map', '0:v:0', '-map', '0:a:0?',
+      '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
+      '-g', '96', '-keyint_min', '96',
+      '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
+      '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_flags', 'independent_segments',
+      '-hls_segment_filename', 'seg%05d.ts', 'index.m3u8'];
+    const proc = spawn(this.ffmpeg, args, { cwd: dir, windowsHide: true });
+    const err = { tail: '' };
+    proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
+    const session = { id, dir, proc, sourceUrl, exited: false };
+    proc.on('error', (e) => { session.exited = true; err.tail = e.message; });
+    proc.on('close', () => { session.exited = true; });
+    this.sessions.set(id, session);
+    this.current = id;
+    const duration = this.probe(input, referer, hls).catch(() => null);
+    await this.ready(session, err);
+    return { id, url: `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`, duration: await duration };
+  }
+  // O ffmpeg só lista um segmento no playlist depois de fechá-lo; esperar o
+  // primeiro nome aparecer garante que o Castor encontre um HLS já tocável.
+  async ready(session, err, timeout = 90_000) {
+    const playlist = path.join(session.dir, 'index.m3u8');
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      if (fs.existsSync(playlist) && fs.readFileSync(playlist, 'utf8').includes('seg00000.ts')) return;
+      if (session.exited) break;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    this.stop(session.id);
+    throw new Error(`Não consegui preparar a melhoria de imagem. ${err.tail.slice(-300)}`.trim());
+  }
+  stop(id = this.current) {
+    const session = id && this.sessions.get(id);
+    if (!session) return;
+    this.sessions.delete(session.id);
+    if (this.current === session.id) this.current = null;
+    try { session.proc.kill(); } catch {}
+    // No Windows o processo morto ainda segura o arquivo por um instante; os
+    // retries esperam o handle liberar. Se mesmo assim falhar, o SO limpa o tmp.
+    try { fs.rmSync(session.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+  }
+  file(id, name) {
+    const session = this.sessions.get(id);
+    if (!session || !/^(index\.m3u8|seg\d{5}\.ts)$/.test(name)) return null;
+    const file = path.join(session.dir, name);
+    return fs.existsSync(file) ? file : null;
+  }
+}
+
 // ---------- HTTP ----------
 export function parseLink(value) {
   if (typeof value !== 'string') return null;
@@ -414,7 +538,7 @@ function isLocalSocket(req) {
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
 }
 
-export function createApp({ castor, auth, page }) {
+export function createApp({ castor, auth, page, enhancer }) {
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
     const send = (code, body, type = 'application/json; charset=utf-8') => {
@@ -426,6 +550,16 @@ export function createApp({ castor, auth, page }) {
       return send(200, page(), 'text/html; charset=utf-8');
     }
     if (url === '/favicon.ico') return send(204, '');
+    // HLS local do Anime4K: o Castor (no mesmo PC) busca estes arquivos. O nome
+    // do arquivo é validado por regex, então não há como sair do diretório.
+    const hls = /^\/hls\/([a-f0-9]{16})\/(index\.m3u8|seg\d{5}\.ts)$/.exec(url);
+    if (req.method === 'GET' && hls) {
+      const file = enhancer?.file(hls[1], hls[2]);
+      if (!file) return send(404, '');
+      const type = hls[2].endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
+      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+      return res.end(fs.readFileSync(file));
+    }
     try {
       if (url.startsWith('/api/')) {
         const host = hostOf(req);
@@ -459,27 +593,40 @@ export function createApp({ castor, auth, page }) {
         const animeId = animefireAnimeId(link);
         const wp = wpSite(link);
         const ifp = ifProject(link);
+        let streamUrl = null, delivery, referer, format;
         if (animeId) {
           if (body.episode === undefined) return send(200, JSON.stringify({ choose: await animefireEpisodes(animeId) }));
           if (typeof body.episode !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.episode)) throw new HttpError(400, 'Episódio inválido.');
-          await castor.start(link, await animefireStream(body.episode));
+          streamUrl = await animefireStream(body.episode);
+          referer = 'https://animefire.one/'; format = 'hls';
         } else if (wp?.type === 'anime') {
           if (body.episode === undefined) return send(200, JSON.stringify({ choose: await wpEpisodes(wp.site, link) }));
           const epUrl = wpEpisodeUrl(body.episode);
           if (!epUrl) throw new HttpError(400, 'Episódio inválido.');
-          await castor.start(link, await wpStream(wp.site, epUrl), { delivery: 'DELIVERY_SERVE' });
+          streamUrl = await wpStream(wp.site, epUrl); delivery = 'DELIVERY_SERVE'; referer = epUrl;
         } else if (wp?.type === 'episode') {
-          await castor.start(link, await wpStream(wp.site, link), { delivery: 'DELIVERY_SERVE' });
+          streamUrl = await wpStream(wp.site, link); delivery = 'DELIVERY_SERVE'; referer = link;
         } else if (ifp) {
           if (body.episode === undefined) return send(200, JSON.stringify({ choose: await ifEpisodes(link) }));
           const odUrl = ifEpisodeUrl(body.episode);
           if (!odUrl) throw new HttpError(400, 'Episódio inválido.');
-          await castor.start(link, odUrl);
+          streamUrl = odUrl; referer = 'https://infinitefansub.com/';
         } else {
           const host = new URL(link).hostname;
           if (/^(www\.)?animefire\.one$/.test(host)) throw new HttpError(400, 'No AnimeFire, cole o link de um anime (a página com a lista de episódios).');
           if (WP_SITES.some((s) => s.host.test(host))) throw new HttpError(400, 'Cole o link de um anime ou de um episódio desse site.');
           if (/^(www\.)?infinitefansub\.com$/.test(host)) throw new HttpError(400, 'No Infinite Fansub, cole o link de um projeto (a página com os episódios).');
+          streamUrl = sourceFor(link).stream?.url ?? null;
+        }
+        if (body.enhance) {
+          if (!enhancer) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
+          if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
+          const session = await enhancer.start(streamUrl, { referer, format });
+          await castor.start(link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, duration: session.duration });
+        } else if (streamUrl) {
+          if (delivery) await castor.start(link, streamUrl, { delivery });
+          else await castor.start(link, streamUrl);
+        } else {
           await castor.start(link);
         }
       } else if (action === 'seek') {
@@ -488,6 +635,7 @@ export function createApp({ castor, auth, page }) {
         await castor.control('seek', position);
       } else {
         await castor.control(action);
+        if (action === 'stop') enhancer?.stop();
       }
       send(200, JSON.stringify({ ok: true }));
     } catch (error) {
@@ -504,7 +652,9 @@ export function createApp({ castor, auth, page }) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const auth = new Auth(PASSWORD_FILE);
   const castor = new Castor();
-  const server = createApp({ castor, auth, page: () => fs.readFileSync(PAGE, 'utf8') });
+  const enhancer = new Enhancer({ port: PORT });
+  castor.enhancer = enhancer;
+  const server = createApp({ castor, auth, enhancer, page: () => fs.readFileSync(PAGE, 'utf8') });
   server.on('error', (error) => {
     console.error(error.code === 'EADDRINUSE' ? `A porta ${PORT} já está em uso. O MIDIATV já deve estar aberto.` : error);
     process.exit(1);

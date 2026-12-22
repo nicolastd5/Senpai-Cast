@@ -1,11 +1,11 @@
 // Rodar: node --test
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, animefireAnimeId, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, animefireAnimeId, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
 const file = path.join(dir, 'senha.json');
@@ -285,4 +285,87 @@ test('Infinite Fansub: lista e envio do link direto', async (t) => {
 
   assert.equal((await send('/api/cast', { body: { url: proj, episode: od1 }, cookie })).status, 200);
   assert.deepEqual(calls.at(-1), ['cast', proj, od1]);
+});
+
+test('Anime4K: duração conhecida não é apagada por playhead sem duração', () => {
+  const c = { phase: 'casting', duration: 1440, enhanceId: 'x' };
+  applyUpdate(c, { status: { casting: { playhead: { position: '10s', duration: null } } } });
+  assert.equal(c.duration, 1440);
+  assert.equal(c.position, 10);
+});
+
+test('Anime4K: Enhancer.file valida nome e sessão', () => {
+  const enh = new Enhancer({ port: 8090 });
+  const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-a4k-file-'));
+  try {
+    writeFileSync(path.join(dir, 'index.m3u8'), '#EXTM3U');
+    const id = 'ab'.repeat(8);
+    enh.sessions.set(id, { id, dir });
+    assert.ok(enh.file(id, 'index.m3u8'));
+    assert.equal(enh.file(id, 'seg00000.ts'), null);
+    assert.equal(enh.file(id, '../senha.json'), null);
+    assert.equal(enh.file('cd'.repeat(8), 'index.m3u8'), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Anime4K: bestVariant escolhe a maior resolução do master HLS', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const enh = new Enhancer({ port: 8090 });
+  const base = 'https://cdn.example/i/tok/h.jpg';
+  const master = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=636x360\nlow/p.jpg\n#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=848x480\nhigh/p.jpg\n';
+  global.fetch = async () => ({ ok: true, text: async () => master });
+  assert.equal(await enh.bestVariant(base, 'https://animefire.one/'), 'https://cdn.example/i/tok/high/p.jpg');
+  global.fetch = async () => ({ ok: true, text: async () => '#EXTM3U\n#EXTINF:4,\nseg0.ts\n' });
+  assert.equal(await enh.bestVariant(base), base);
+});
+
+test('Anime4K: cast com melhoria, rota HLS e limpeza no stop', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-a4k-app-'));
+  const calls = [];
+  const castor = { device: { name: 'TV' }, cast: null,
+    async start(...a) { calls.push(['cast', ...a]); },
+    async control(a, p) { calls.push([a, p]); } };
+  const enh = new Enhancer({ port: 8090 });
+  const starts = [], stops = [];
+  const id = 'ab'.repeat(8);
+  enh.start = async (url, opts) => { starts.push([url, opts]); enh.sessions.set(id, { id, dir }); enh.current = id;
+    return { id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 1440 }; };
+  const realStop = enh.stop.bind(enh);
+  enh.stop = (x) => { stops.push(x ?? enh.current); realStop(x); };
+  const app = createApp({ castor, auth, page: () => '<html>', enhancer: enh });
+  let port;
+  await new Promise((r) => app.listen(0, '127.0.0.1', () => { port = app.address().port; r(); }));
+  t.after(() => { app.close(); rmSync(dir, { recursive: true, force: true }); });
+  const cookie = `midiatv=${auth.cookie()}`;
+  const go = (url, body) => new Promise((resolve, reject) => {
+    const req = http.request({ port, host: '127.0.0.1', path: url, method: body === undefined ? 'GET' : 'POST',
+      headers: { Host: `127.0.0.1:${port}`, 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${port}`, Cookie: cookie } },
+      async (res) => { let raw = ''; for await (const c of res) raw += c; resolve({ status: res.statusCode, body: raw, type: res.headers['content-type'] }); });
+    req.on('error', reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+
+  // Link de arquivo direto com melhoria: transcode local vai pro Castor com SERVE.
+  assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', enhance: true })).status, 200);
+  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined }]);
+  assert.deepEqual(calls.at(-1), ['cast', 'https://a.com/v.mp4', `http://127.0.0.1:8090/hls/${id}/index.m3u8`,
+    { delivery: 'DELIVERY_SERVE', enhanceId: id, duration: 1440 }]);
+
+  // Página genérica (sem vídeo direto) não tem como transcodificar.
+  assert.equal((await go('/api/cast', { url: 'https://a.com/watch', enhance: true })).status, 400);
+
+  // Rota HLS serve playlist e segmento; nome inválido/sessão desconhecida dão 404.
+  writeFileSync(path.join(dir, 'index.m3u8'), '#EXTM3U\nseg00000.ts');
+  writeFileSync(path.join(dir, 'seg00000.ts'), 'TS');
+  const pl = await go(`/hls/${id}/index.m3u8`);
+  assert.equal(pl.status, 200);
+  assert.match(pl.type, /mpegurl/);
+  assert.equal((await go(`/hls/${id}/seg00000.ts`)).status, 200);
+  assert.equal((await go(`/hls/${id}/..%2fsenha.json`)).status, 404);
+  assert.equal((await go(`/hls/${'cd'.repeat(8)}/index.m3u8`)).status, 404);
+
+  // Stop limpa a sessão de transcode.
+  assert.equal((await go('/api/stop', {})).status, 200);
+  assert.ok(stops.length >= 1);
 });
