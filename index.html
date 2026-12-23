@@ -21,6 +21,10 @@
   button.go { width:100%; margin-top:.75rem; background:var(--go); border-color:var(--go); color:#1c1300; }
   label.opt { display:flex; align-items:center; gap:.55rem; font-weight:500; margin:.8rem 0 0; cursor:pointer; }
   label.opt input { width:1.2rem; height:1.2rem; min-height:0; accent-color:var(--go); flex-shrink:0; }
+  #enhprog { margin-top:1.1rem; }
+  #enhlabel { font-weight:600; margin:0 0 .5rem; }
+  .track { height:.6rem; background:var(--card); border:1px solid var(--line); border-radius:.4rem; overflow:hidden; }
+  #enhbar { height:100%; width:0; background:var(--go); transition:width .4s; }
   button:disabled { opacity:.55; cursor:default; }
   :focus-visible { outline:3px solid var(--go); outline-offset:2px; }
   #msg { min-height:1.5rem; margin:.9rem 0; color:var(--bad); overflow-wrap:anywhere; }
@@ -66,6 +70,11 @@
       <p id="epstitle"></p>
       <div id="eplist"></div>
     </section>
+    <div id="enhprog" hidden>
+      <p id="enhlabel">Melhorando a imagem…</p>
+      <div class="track"><div id="enhbar"></div></div>
+      <p class="hint">O PC está processando o episódio inteiro com Anime4K antes de enviar. Começa sozinho quando terminar.</p>
+    </div>
   </section>
 
   <p id="msg" role="alert"></p>
@@ -140,11 +149,17 @@ function render() {
   }
   $('tv').textContent = inside ? (state.tv ?? 'Procurando a TV…') : '';
   $('tv').classList.toggle('on', !!(inside && state.tv));
+  const enh = inside && state.enhancing;
+  $('enhprog').hidden = !enh;
+  if (enh) {
+    $('enhlabel').textContent = `Melhorando a imagem… ${enh.progress}%`;
+    $('enhbar').style.width = enh.progress + '%';
+  }
   $('player').hidden = !c;
   if (!c) return;
   const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
   $('phase').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : c.paused ? 'Pausado' : PHASES.casting;
-  $('site').textContent = (c.error ?? new URL(c.url).hostname) + (c.enhanceId ? ' · Anime4K' : '');
+  $('site').textContent = (c.error ?? new URL(c.url).hostname) + (c.enhanceId ? ' · Anime4K' + (c.enhanceMode ? ' ' + c.enhanceMode : '') : '');
   $('controls').hidden = !seekable;
   $('stop').hidden = over;
   $('bar').disabled = !c.duration;

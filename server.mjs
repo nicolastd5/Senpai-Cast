@@ -110,7 +110,8 @@ export class Castor {
     this.device = tv ? { id: tv.id, name: tv.name, type: tv.type } : null;
     return this.device;
   }
-  async start(url, streamUrl, { delivery, enhanceId, duration } = {}) {
+  async start(url, streamUrl, { delivery, enhanceId, enhanceMode, duration } = {}) {
+    if (!enhanceId) this.enhancer?.stop();
     const tv = await this.findTv();
     if (!tv) throw new Error('Não achei a TV na rede. Ligue a TV e tente de novo.');
     const lang = { languages: ['pt', 'por'] };
@@ -121,14 +122,27 @@ export class Castor {
       source: streamUrl ? { stream: { url: streamUrl } } : sourceFor(url),
       preferences,
     });
-    this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null };
+    this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null, enhanceMode: enhanceMode ?? null, offset: 0, posBase: 0, tickAt: Date.now() };
     this.watch(this.cast).catch(() => {});
+  }
+  // No enhance o Castor entrega o arquivo completo (read-once) e o Watch fecha
+  // cedo, mas a TV toca tudo linearmente. Acompanhamos a posição pelo tempo
+  // decorrido (descontando pausas) pra manter o controle remoto funcionando.
+  tickEnhance() {
+    const c = this.cast;
+    if (!c?.enhanceId || c.phase === 'failed' || c.phase === 'ended') return;
+    const now = Date.now();
+    if (!c.paused) c.posBase += (now - c.tickAt) / 1000;
+    c.tickAt = now;
+    const pos = c.offset + c.posBase;
+    c.position = c.duration != null ? Math.min(pos, c.duration) : pos;
+    if (c.duration != null && pos >= c.duration) c.phase = 'ended';
   }
   // O Watch é um stream Connect: cada mensagem vem num envelope de 5 bytes
   // (1 de flags + 4 de tamanho) seguido do JSON. Flags com bit 2 = fim.
   async watch(cast) {
     const res = await this.request('CastService/Watch', { castId: cast.id }, true);
-    if (!res?.body) { cast.phase = 'ended'; if (cast.enhanceId) this.enhancer?.stop(cast.enhanceId); return; }
+    if (!res?.body) { cast.phase = cast.enhanceId ? 'casting' : 'ended'; return; }
     let buf = Buffer.alloc(0);
     for await (const chunk of res.body) {
       buf = Buffer.concat([buf, chunk]);
@@ -145,8 +159,7 @@ export class Castor {
         applyUpdate(cast, event);
       }
     }
-    if (cast.phase !== 'failed') cast.phase = 'ended';
-    if (cast.enhanceId) this.enhancer?.stop(cast.enhanceId);
+    if (cast.phase !== 'failed') cast.phase = cast.enhanceId ? 'casting' : 'ended';
   }
   async control(action, position) {
     const cast = this.cast;
@@ -155,10 +168,13 @@ export class Castor {
     const message = { castId: cast.id };
     if (action === 'seek') message.position = `${position}s`;
     await this.call(`CastService/${method}`, message);
-    if (action === 'pause') cast.paused = true;
-    if (action === 'resume') cast.paused = false;
-    if (action === 'stop') cast.phase = 'ended';
-    if (action === 'seek') cast.position = position;
+    if (action === 'pause') { this.tickEnhance(); cast.paused = true; }
+    if (action === 'resume') { cast.tickAt = Date.now(); cast.paused = false; }
+    if (action === 'stop') { cast.phase = 'ended'; this.enhancer?.stop(); }
+    if (action === 'seek') {
+      if (cast.enhanceId) { cast.offset = position; cast.posBase = 0; cast.tickAt = Date.now(); }
+      cast.position = position;
+    }
   }
 }
 
@@ -374,19 +390,38 @@ async function ifEpisodes(projectUrl) {
 
 // ---------- Anime4K (melhoria de imagem) ----------
 // A TV não roda shaders, então o PC transcodifica o vídeo com os shaders do
-// Anime4K na GPU (Vulkan/libplacebo) e re-encode com NVENC, gerando um HLS local
-// que o Castor entrega pra TV. Os shaders (licença MIT) ficam em ./anime4k.
-const SHADER_FILES = ['Anime4K_Clamp_Highlights.glsl', 'Anime4K_Restore_CNN_Soft_M.glsl', 'Anime4K_Upscale_CNN_x2_M.glsl'];
-const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,3840)':h='min(ih*2,2160)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
+// Anime4K na GPU (Vulkan/libplacebo) e re-encode com NVENC num MP4 completo,
+// que o Castor entrega pra TV. O Castor lê a fonte à frente do playback, então
+// gerar sob demanda trava: pré-transcodificamos o episódio inteiro (com progresso).
+// Os shaders (licença MIT) ficam em ./anime4k.
+// A TV (DLNA) aceita h264 até nível 4.2 (~1080p); acima disso o Castor re-encode.
+// Limitamos a saída a 1080p pra entregar direto, sem transcode duplo.
+const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
 
 export class Enhancer {
   constructor({ port = PORT, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k') } = {}) {
     this.port = port;
     this.ffmpeg = ffmpeg;
     this.ffprobe = ffprobe;
-    this.shader = SHADER_FILES.map((f) => fs.readFileSync(path.join(shaderDir, f), 'utf8')).join('\n');
+    const read = (f) => fs.readFileSync(path.join(shaderDir, f), 'utf8');
+    this.shaders = {
+      clamp: read('Anime4K_Clamp_Highlights.glsl'),
+      upscale: read('Anime4K_Upscale_CNN_x2_M.glsl'),
+      restoreA: read('Anime4K_Restore_CNN_M.glsl'),
+      restoreB: read('Anime4K_Restore_CNN_Soft_M.glsl'),
+      denoiseC: read('Anime4K_Upscale_Denoise_CNN_x2_M.glsl'),
+    };
     this.sessions = new Map();
     this.current = null;
+  }
+  // Os modos do Anime4K são calibrados pela resolução da fonte: A restaura linhas
+  // de 1080p, B suaviza 720p, C faz denoise+upscale de 480p (fonte bem comprimida).
+  chainFor(height) {
+    const s = this.shaders;
+    const h = height ?? 720;
+    if (h >= 900) return { mode: 'A', shader: [s.clamp, s.restoreA, s.upscale].join('\n') };
+    if (h >= 600) return { mode: 'B', shader: [s.clamp, s.restoreB, s.upscale].join('\n') };
+    return { mode: 'C', shader: [s.clamp, s.denoiseC].join('\n') };
   }
   // O AnimeFire entrega HLS disfarçado de .jpg (master e segmentos fMP4). O
   // ffmpeg precisa de -f hls e liberar as extensões/picky pra ler; sem isso ele
@@ -422,7 +457,7 @@ export class Enhancer {
   }
   async probe(sourceUrl, referer, hls) {
     const args = ['-v', 'error', ...this.sourceOptions(referer, hls),
-      '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', sourceUrl];
+      '-select_streams', 'v:0', '-show_entries', 'stream=height:format=duration', '-of', 'json', sourceUrl];
     const out = await new Promise((resolve, reject) => {
       const p = spawn(this.ffprobe, args, { windowsHide: true });
       let so = '', se = '';
@@ -432,17 +467,22 @@ export class Enhancer {
       p.on('error', (e) => { clearTimeout(timer); reject(e); });
       p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(so) : reject(new Error(se)); });
     });
-    const d = parseFloat(out.trim());
-    return Number.isFinite(d) && d > 0 ? d : null;
+    let data = {};
+    try { data = JSON.parse(out); } catch {}
+    const d = parseFloat(data.format?.duration);
+    const h = parseInt(data.streams?.[0]?.height, 10);
+    return { duration: Number.isFinite(d) && d > 0 ? d : null, height: Number.isFinite(h) && h > 0 ? h : null };
   }
   async start(sourceUrl, { referer, format } = {}) {
     this.stop();
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
     const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
+    const { duration, height } = await this.probe(input, referer, hls);
+    const { mode, shader } = this.chainFor(height);
     const id = randomBytes(8).toString('hex');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
-    fs.writeFileSync(path.join(dir, 'anime4k.glsl'), this.shader);
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin',
+    fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
       ...this.sourceOptions(referer, hls), '-i', input,
       '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
       '-vf', A4K_FILTER,
@@ -450,32 +490,37 @@ export class Enhancer {
       '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
       '-g', '96', '-keyint_min', '96',
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
-      '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_flags', 'independent_segments',
-      '-hls_segment_filename', 'seg%05d.ts', 'index.m3u8'];
+      '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_playlist_type', 'vod',
+      '-hls_flags', 'independent_segments', '-hls_segment_filename', 'seg%05d.ts', 'index.m3u8',
+      '-progress', 'pipe:1'];
     const proc = spawn(this.ffmpeg, args, { cwd: dir, windowsHide: true });
-    const err = { tail: '' };
-    proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
-    const session = { id, dir, proc, sourceUrl, exited: false };
-    proc.on('error', (e) => { session.exited = true; err.tail = e.message; });
-    proc.on('close', () => { session.exited = true; });
+    const session = { id, dir, proc, sourceUrl, mode, phase: 'transcoding', progress: 0, duration };
     this.sessions.set(id, session);
     this.current = id;
-    const duration = this.probe(input, referer, hls).catch(() => null);
-    await this.ready(session, err);
-    return { id, url: `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`, duration: await duration };
-  }
-  // O ffmpeg só lista um segmento no playlist depois de fechá-lo; esperar o
-  // primeiro nome aparecer garante que o Castor encontre um HLS já tocável.
-  async ready(session, err, timeout = 90_000) {
-    const playlist = path.join(session.dir, 'index.m3u8');
-    const deadline = Date.now() + timeout;
-    while (Date.now() < deadline) {
-      if (fs.existsSync(playlist) && fs.readFileSync(playlist, 'utf8').includes('seg00000.ts')) return;
-      if (session.exited) break;
-      await new Promise((r) => setTimeout(r, 300));
+    const err = { tail: '' };
+    proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
+    let pbuf = '';
+    proc.stdout.on('data', (d) => {
+      pbuf += d;
+      let i;
+      while ((i = pbuf.indexOf('\n')) >= 0) {
+        const line = pbuf.slice(0, i); pbuf = pbuf.slice(i + 1);
+        const m = /^out_time_us=(\d+)/.exec(line);
+        if (m && duration) session.progress = Math.min(99, Math.round(+m[1] / 1e6 / duration * 100));
+      }
+    });
+    const code = await new Promise((resolve) => {
+      proc.on('error', (e) => { err.tail = e.message; resolve(-1); });
+      proc.on('close', resolve);
+    });
+    const playlist = path.join(dir, 'index.m3u8');
+    if (code !== 0 || !fs.existsSync(playlist) || !fs.readFileSync(playlist, 'utf8').includes('#EXT-X-ENDLIST')) {
+      this.stop(id);
+      throw new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim());
     }
-    this.stop(session.id);
-    throw new Error(`Não consegui preparar a melhoria de imagem. ${err.tail.slice(-300)}`.trim());
+    session.phase = 'ready';
+    session.progress = 100;
+    return { id, url: `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`, duration, mode };
   }
   stop(id = this.current) {
     const session = id && this.sessions.get(id);
@@ -550,8 +595,8 @@ export function createApp({ castor, auth, page, enhancer }) {
       return send(200, page(), 'text/html; charset=utf-8');
     }
     if (url === '/favicon.ico') return send(204, '');
-    // HLS local do Anime4K: o Castor (no mesmo PC) busca estes arquivos. O nome
-    // do arquivo é validado por regex, então não há como sair do diretório.
+    // HLS local do Anime4K (já completo): o Castor (no mesmo PC) busca playlist e
+    // segmentos. O nome é validado por regex, então não há path traversal.
     const hls = /^\/hls\/([a-f0-9]{16})\/(index\.m3u8|seg\d{5}\.ts)$/.exec(url);
     if (req.method === 'GET' && hls) {
       const file = enhancer?.file(hls[1], hls[2]);
@@ -570,7 +615,10 @@ export function createApp({ castor, auth, page, enhancer }) {
       if (req.method === 'GET' && url === '/api/state') {
         if (!auth.configured) return send(200, JSON.stringify({ setup: isLocalSocket(req) ? 'here' : 'on-pc' }));
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast }));
+        castor.tickEnhance?.();
+        const enh = enhancer?.current && enhancer.sessions.get(enhancer.current);
+        const enhancing = enh && enh.phase === 'transcoding' ? { progress: enh.progress, mode: enh.mode } : null;
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing }));
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
@@ -622,7 +670,7 @@ export function createApp({ castor, auth, page, enhancer }) {
           if (!enhancer) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
           const session = await enhancer.start(streamUrl, { referer, format });
-          await castor.start(link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, duration: session.duration });
+          await castor.start(link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
         } else if (streamUrl) {
           if (delivery) await castor.start(link, streamUrl, { delivery });
           else await castor.start(link, streamUrl);
