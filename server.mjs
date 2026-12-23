@@ -10,7 +10,15 @@ const PORT = Number(process.env.PORT || 8090);
 const HOST = '0.0.0.0';
 const CASTOR = process.env.CASTOR_API || 'http://127.0.0.1:8091';
 const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.html');
+const QRCODE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'qrcode.js');
 const PASSWORD_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'senha.json');
+
+function lanAddress() {
+  for (const list of Object.values(os.networkInterfaces()))
+    for (const i of list ?? [])
+      if (i.family === 'IPv4' && !i.internal) return i.address;
+  return 'localhost';
+}
 
 // ---------- Senha ----------
 export class Auth {
@@ -728,8 +736,12 @@ export function createApp({ castor, auth, page, enhancer }) {
       res.end(body);
     };
     if (req.method === 'GET' && (url === '/' || url === '/index.html')) {
-      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'none'");
       return send(200, page(), 'text/html; charset=utf-8');
+    }
+    if (req.method === 'GET' && url === '/qrcode.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(fs.readFileSync(QRCODE));
     }
     if (url === '/favicon.ico') return send(204, '');
     // HLS local do Anime4K (já completo): o Castor (no mesmo PC) busca playlist e
@@ -755,7 +767,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         castor.tickEnhance?.();
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
         const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [] }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
