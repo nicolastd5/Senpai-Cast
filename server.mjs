@@ -457,7 +457,7 @@ export class Enhancer {
   }
   async probe(sourceUrl, referer, hls) {
     const args = ['-v', 'error', ...this.sourceOptions(referer, hls),
-      '-select_streams', 'v:0', '-show_entries', 'stream=height:format=duration', '-of', 'json', sourceUrl];
+      '-show_entries', 'stream=index,codec_type,codec_name,height:stream_tags=language:format=duration', '-of', 'json', sourceUrl];
     const out = await new Promise((resolve, reject) => {
       const p = spawn(this.ffprobe, args, { windowsHide: true });
       let so = '', se = '';
@@ -469,23 +469,49 @@ export class Enhancer {
     });
     let data = {};
     try { data = JSON.parse(out); } catch {}
+    const streams = data.streams ?? [];
     const d = parseFloat(data.format?.duration);
-    const h = parseInt(data.streams?.[0]?.height, 10);
-    return { duration: Number.isFinite(d) && d > 0 ? d : null, height: Number.isFinite(h) && h > 0 ? h : null };
+    const video = streams.find((s) => s.codec_type === 'video');
+    const h = parseInt(video?.height, 10);
+    const subs = streams.filter((s) => s.codec_type === 'subtitle' && /^(ass|ssa|subrip|srt|mov_text|webvtt)$/i.test(s.codec_name ?? ''));
+    const sub = subs.find((s) => /^(por|pt|pob|pt-br)$/i.test(s.tags?.language ?? '')) ?? subs[0];
+    return {
+      duration: Number.isFinite(d) && d > 0 ? d : null,
+      height: Number.isFinite(h) && h > 0 ? h : null,
+      subtitle: sub ? sub.index : null,
+    };
+  }
+  // Fansub (MKV) traz legenda soft + fontes embutidas. Extraímos as duas pra
+  // queimar a legenda com o typesetting certo durante o transcode.
+  async extractSubtitles(input, referer, hls, dir, index) {
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-dump_attachment:t', '', ...this.sourceOptions(referer, hls), '-i', input,
+      '-map', `0:${index}`, '-c:s', 'ass', '-y', 'subs.ass'];
+    const code = await new Promise((resolve) => {
+      const p = spawn(this.ffmpeg, args, { cwd: dir, windowsHide: true });
+      p.on('error', () => resolve(-1));
+      p.on('close', resolve);
+    });
+    return code === 0 && fs.existsSync(path.join(dir, 'subs.ass'));
   }
   async start(sourceUrl, { referer, format } = {}) {
     this.stop();
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
     const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
-    const { duration, height } = await this.probe(input, referer, hls);
+    const { duration, height, subtitle } = await this.probe(input, referer, hls);
     const { mode, shader } = this.chainFor(height);
     const id = randomBytes(8).toString('hex');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
     fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
+    const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration };
+    this.sessions.set(id, session);
+    this.current = id;
+    let burn = '';
+    if (subtitle != null && await this.extractSubtitles(input, referer, hls, dir, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
       ...this.sourceOptions(referer, hls), '-i', input,
       '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
-      '-vf', A4K_FILTER,
+      '-vf', A4K_FILTER + burn,
       '-map', '0:v:0', '-map', '0:a:0?',
       '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
       '-g', '96', '-keyint_min', '96',
@@ -494,9 +520,7 @@ export class Enhancer {
       '-hls_flags', 'independent_segments', '-hls_segment_filename', 'seg%05d.ts', 'index.m3u8',
       '-progress', 'pipe:1'];
     const proc = spawn(this.ffmpeg, args, { cwd: dir, windowsHide: true });
-    const session = { id, dir, proc, sourceUrl, mode, phase: 'transcoding', progress: 0, duration };
-    this.sessions.set(id, session);
-    this.current = id;
+    session.proc = proc;
     const err = { tail: '' };
     proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
     let pbuf = '';
@@ -527,7 +551,7 @@ export class Enhancer {
     if (!session) return;
     this.sessions.delete(session.id);
     if (this.current === session.id) this.current = null;
-    try { session.proc.kill(); } catch {}
+    try { session.proc?.kill(); } catch {}
     // No Windows o processo morto ainda segura o arquivo por um instante; os
     // retries esperam o handle liberar. Se mesmo assim falhar, o SO limpa o tmp.
     try { fs.rmSync(session.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
