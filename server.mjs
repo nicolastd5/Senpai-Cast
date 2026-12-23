@@ -439,12 +439,29 @@ export class Enhancer {
   // ffmpeg precisa de -f hls e liberar as extensões/picky pra ler; sem isso ele
   // não acha vídeo. Essas opções só valem pra HLS (quebrariam MP4/MKV direto).
   sourceOptions(referer, hls) {
+    if (!hls) return ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto'];
     return [
       '-user_agent', BROWSER_UA,
       ...(referer ? ['-headers', `Referer: ${referer}\r\n`] : []),
       '-protocol_whitelist', 'file,http,https,tcp,tls,crypto',
-      ...(hls ? ['-f', 'hls', '-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0'] : []),
+      '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+      '-f', 'hls', '-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0',
     ];
+  }
+  // Fontes progressivas (MKV/MP4 remoto) são lidas no ritmo do transcode, e o
+  // servidor (ex. OpenDrive) derruba a conexão lenta no meio → episódio parcial.
+  // Baixamos o arquivo inteiro primeiro (rápido) e transcodificamos do local.
+  async downloadSource(url, referer) {
+    const local = path.join(os.tmpdir(), `midiatv-src-${randomBytes(6).toString('hex')}.bin`);
+    const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA,
+      ...(referer ? ['-e', referer] : []), '-o', local, url];
+    const code = await new Promise((resolve) => {
+      const p = spawn('curl', args, { windowsHide: true });
+      p.on('error', () => resolve(-1));
+      p.on('close', resolve);
+    });
+    if (code !== 0 || !fs.existsSync(local)) { try { fs.unlinkSync(local); } catch {} return null; }
+    return local;
   }
   // Um master HLS tem várias qualidades; o ffmpeg pegaria a primeira (pior).
   // Escolhemos a variante de maior resolução e passamos a playlist dela direto.
@@ -528,7 +545,13 @@ export class Enhancer {
       }
     }
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
-    const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
+    let input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
+    let sourceTmp = null;
+    if (!hls && /^https?:/i.test(input)) {
+      sourceTmp = await this.downloadSource(input, referer);
+      if (!sourceTmp) throw new Error('Não consegui baixar o vídeo da fonte. Tente de novo.');
+      input = sourceTmp;
+    }
     const { duration, height, subtitle } = await this.probe(input, referer, hls);
     const { mode, shader } = this.chainFor(height, fast);
     const dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
@@ -566,13 +589,17 @@ export class Enhancer {
     });
     const done = new Promise((resolve, reject) => {
       let settled = false;
-      const fail = () => { if (settled) return; settled = true; this.stop(id); reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim())); };
+      const cleanup = () => { if (sourceTmp) { try { fs.unlinkSync(sourceTmp); } catch {} } };
+      const fail = () => { if (settled) return; settled = true; cleanup(); this.stop(id); reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim())); };
       proc.on('error', (e) => { err.tail = e.message; fail(); });
       proc.on('close', (code) => {
         if (settled) return;
         const playlist = path.join(dir, 'index.m3u8');
         if (code !== 0 || !fs.existsSync(playlist) || !fs.readFileSync(playlist, 'utf8').includes('#EXT-X-ENDLIST')) { fail(); return; }
+        const total = [...fs.readFileSync(playlist, 'utf8').matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + parseFloat(m[1]), 0);
+        if (duration && total < duration * 0.9) { err.tail = `vídeo incompleto (${total.toFixed(0)}s de ${duration.toFixed(0)}s)`; fail(); return; }
         settled = true;
+        cleanup();
         session.phase = 'ready';
         session.progress = 100;
         if (cacheKey) {
