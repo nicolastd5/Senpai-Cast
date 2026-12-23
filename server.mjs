@@ -88,7 +88,7 @@ function friendlyError(failed) {
 }
 
 export class Castor {
-  constructor(api = CASTOR) { this.api = api; this.device = null; this.cast = null; this.enhancer = null; }
+  constructor(api = CASTOR) { this.api = api; this.device = null; this.cast = null; this.enhancer = null; this.onEnded = null; }
   async request(method, message = {}, streaming = false) {
     const res = await fetch(`${this.api}/castor.v1.${method}`, {
       method: 'POST',
@@ -136,7 +136,7 @@ export class Castor {
     c.tickAt = now;
     const pos = c.offset + c.posBase;
     c.position = c.duration != null ? Math.min(pos, c.duration) : pos;
-    if (c.duration != null && pos >= c.duration) c.phase = 'ended';
+    if (c.duration != null && pos >= c.duration) { c.phase = 'ended'; this.onEnded?.(); }
   }
   // O Watch é um stream Connect: cada mensagem vem num envelope de 5 bytes
   // (1 de flags + 4 de tamanho) seguido do JSON. Flags com bit 2 = fim.
@@ -494,8 +494,7 @@ export class Enhancer {
     });
     return code === 0 && fs.existsSync(path.join(dir, 'subs.ass'));
   }
-  async start(sourceUrl, { referer, format } = {}) {
-    this.stop();
+  async prepare(sourceUrl, { referer, format, queued } = {}) {
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
     const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
     const { duration, height, subtitle } = await this.probe(input, referer, hls);
@@ -503,7 +502,7 @@ export class Enhancer {
     const id = randomBytes(8).toString('hex');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
     fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
-    const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration };
+    const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued };
     this.sessions.set(id, session);
     this.current = id;
     let burn = '';
@@ -533,18 +532,25 @@ export class Enhancer {
         if (m && duration) session.progress = Math.min(99, Math.round(+m[1] / 1e6 / duration * 100));
       }
     });
-    const code = await new Promise((resolve) => {
-      proc.on('error', (e) => { err.tail = e.message; resolve(-1); });
-      proc.on('close', resolve);
+    const done = new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = () => { if (settled) return; settled = true; this.stop(id); reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim())); };
+      proc.on('error', (e) => { err.tail = e.message; fail(); });
+      proc.on('close', (code) => {
+        if (settled) return;
+        const playlist = path.join(dir, 'index.m3u8');
+        if (code !== 0 || !fs.existsSync(playlist) || !fs.readFileSync(playlist, 'utf8').includes('#EXT-X-ENDLIST')) { fail(); return; }
+        settled = true;
+        session.phase = 'ready';
+        session.progress = 100;
+        resolve({ id, url: `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`, duration, mode });
+      });
     });
-    const playlist = path.join(dir, 'index.m3u8');
-    if (code !== 0 || !fs.existsSync(playlist) || !fs.readFileSync(playlist, 'utf8').includes('#EXT-X-ENDLIST')) {
-      this.stop(id);
-      throw new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim());
-    }
-    session.phase = 'ready';
-    session.progress = 100;
-    return { id, url: `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`, duration, mode };
+    return { id, session, done };
+  }
+  async start(sourceUrl, opts = {}) {
+    const { done } = await this.prepare(sourceUrl, opts);
+    return done;
   }
   stop(id = this.current) {
     const session = id && this.sessions.get(id);
@@ -561,6 +567,112 @@ export class Enhancer {
     if (!session || !/^(index\.m3u8|seg\d{5}\.ts)$/.test(name)) return null;
     const file = path.join(session.dir, name);
     return fs.existsSync(file) ? file : null;
+  }
+}
+
+// ---------- Fila de episódios ----------
+// Resolve um link (com episódio opcional) na URL de stream + metadados. Sem
+// episódio numa página de anime, devolve a lista pra escolher.
+export async function resolveLink(link, episode) {
+  const animeId = animefireAnimeId(link);
+  const wp = wpSite(link);
+  const ifp = ifProject(link);
+  if (animeId) {
+    if (episode === undefined) return { choose: await animefireEpisodes(animeId) };
+    if (typeof episode !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(episode)) throw new HttpError(400, 'Episódio inválido.');
+    return { streamUrl: await animefireStream(episode), referer: 'https://animefire.one/', format: 'hls' };
+  } else if (wp?.type === 'anime') {
+    if (episode === undefined) return { choose: await wpEpisodes(wp.site, link) };
+    const epUrl = wpEpisodeUrl(episode);
+    if (!epUrl) throw new HttpError(400, 'Episódio inválido.');
+    return { streamUrl: await wpStream(wp.site, epUrl), delivery: 'DELIVERY_SERVE', referer: epUrl };
+  } else if (wp?.type === 'episode') {
+    return { streamUrl: await wpStream(wp.site, link), delivery: 'DELIVERY_SERVE', referer: link };
+  } else if (ifp) {
+    if (episode === undefined) return { choose: await ifEpisodes(link) };
+    const odUrl = ifEpisodeUrl(episode);
+    if (!odUrl) throw new HttpError(400, 'Episódio inválido.');
+    return { streamUrl: odUrl, referer: 'https://infinitefansub.com/' };
+  }
+  const host = new URL(link).hostname;
+  if (/^(www\.)?animefire\.one$/.test(host)) throw new HttpError(400, 'No AnimeFire, cole o link de um anime (a página com a lista de episódios).');
+  if (WP_SITES.some((s) => s.host.test(host))) throw new HttpError(400, 'Cole o link de um anime ou de um episódio desse site.');
+  if (/^(www\.)?infinitefansub\.com$/.test(host)) throw new HttpError(400, 'No Infinite Fansub, cole o link de um projeto (a página com os episódios).');
+  return { streamUrl: sourceFor(link).stream?.url ?? null };
+}
+
+// Enquanto um episódio toca, o próximo já transcodifica em background; quando o
+// atual termina, o próximo entra sozinho. Um preparo por vez (GPU).
+export class Queue {
+  constructor({ castor, enhancer }) {
+    this.castor = castor;
+    this.enhancer = enhancer;
+    this.items = [];
+    this.preparing = null;
+    this.advancing = false;
+    castor.onEnded = () => this.advance();
+  }
+  async playNow(info) {
+    this.clear();
+    const oldId = this.castor.cast?.enhanceId;
+    const session = await this.enhancer.start(info.streamUrl, { referer: info.referer, format: info.format });
+    await this.castor.start(info.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
+    if (oldId) this.enhancer.stop(oldId);
+  }
+  add(info) {
+    this.items.push(info);
+    this.pump();
+    const c = this.castor.cast;
+    if (!c || c.phase === 'ended' || c.phase === 'failed') this.advance();
+  }
+  pump() {
+    if (this.preparing || !this.items.length || !this.enhancer) return;
+    const item = this.items[0];
+    const prep = { item, id: null, done: null, session: null, error: null };
+    this.preparing = prep;
+    this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true })
+      .then(({ id, done }) => { prep.id = id; prep.done = done; return done; })
+      .then((s) => { if (this.preparing === prep) prep.session = s; })
+      .catch((e) => { if (this.preparing === prep) prep.error = e.message; });
+  }
+  async advance() {
+    if (this.advancing || !this.items.length || !this.enhancer) return;
+    this.advancing = true;
+    try {
+      const item = this.items.shift();
+      const prep = this.preparing?.item === item ? this.preparing : null;
+      this.preparing = null;
+      let session = prep?.session;
+      if (!session && prep?.done) { try { session = await prep.done; } catch {} }
+      if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format });
+      const oldId = this.castor.cast?.enhanceId;
+      await this.castor.start(item.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
+      if (oldId) this.enhancer.stop(oldId);
+      this.pump();
+    } catch { /* episódio falhou; segue a fila */ }
+    finally { this.advancing = false; }
+  }
+  remove(i) {
+    const [item] = this.items.splice(i, 1);
+    if (item && this.preparing?.item === item) {
+      if (this.preparing.id) this.enhancer.stop(this.preparing.id);
+      this.preparing = null;
+      this.pump();
+    }
+  }
+  clear() {
+    this.items = [];
+    if (this.preparing?.id) this.enhancer.stop(this.preparing.id);
+    this.preparing = null;
+  }
+  status() {
+    return this.items.map((it) => {
+      const prep = this.preparing?.item === it ? this.preparing : null;
+      const sess = prep?.id ? this.enhancer.sessions.get(prep.id) : null;
+      return { title: it.title ?? null, number: it.number ?? null,
+        preparing: !!prep && !prep.session, ready: !!prep?.session,
+        progress: prep?.session ? 100 : (sess?.progress ?? 0), error: prep?.error ?? null };
+    });
   }
 }
 
@@ -608,6 +720,7 @@ function isLocalSocket(req) {
 }
 
 export function createApp({ castor, auth, page, enhancer }) {
+  const queue = enhancer ? new Queue({ castor, enhancer }) : null;
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
     const send = (code, body, type = 'application/json; charset=utf-8') => {
@@ -640,9 +753,9 @@ export function createApp({ castor, auth, page, enhancer }) {
         if (!auth.configured) return send(200, JSON.stringify({ setup: isLocalSocket(req) ? 'here' : 'on-pc' }));
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
         castor.tickEnhance?.();
-        const enh = enhancer?.current && enhancer.sessions.get(enhancer.current);
-        const enhancing = enh && enh.phase === 'transcoding' ? { progress: enh.progress, mode: enh.mode } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing }));
+        const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
+        const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [] }));
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
@@ -657,49 +770,39 @@ export function createApp({ castor, auth, page, enhancer }) {
         return send(200, JSON.stringify({ ok: true }));
       }
       if (!auth.valid(req)) throw new HttpError(401, 'Entre com a senha.');
+      if (url === '/api/queue') {
+        if (!queue) throw new HttpError(400, 'A fila precisa da melhoria de imagem.');
+        const link = parseLink(body.url);
+        if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        const resolved = await resolveLink(link, body.episode);
+        if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
+        if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
+        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null });
+        return send(200, JSON.stringify({ ok: true, queued: true }));
+      }
+      if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
+      if (url === '/api/queue/remove') { queue?.remove(Number(body.index)); return send(200, JSON.stringify({ ok: true })); }
       const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
       if (action === 'cast') {
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
-        const animeId = animefireAnimeId(link);
-        const wp = wpSite(link);
-        const ifp = ifProject(link);
-        let streamUrl = null, delivery, referer, format;
-        if (animeId) {
-          if (body.episode === undefined) return send(200, JSON.stringify({ choose: await animefireEpisodes(animeId) }));
-          if (typeof body.episode !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.episode)) throw new HttpError(400, 'Episódio inválido.');
-          streamUrl = await animefireStream(body.episode);
-          referer = 'https://animefire.one/'; format = 'hls';
-        } else if (wp?.type === 'anime') {
-          if (body.episode === undefined) return send(200, JSON.stringify({ choose: await wpEpisodes(wp.site, link) }));
-          const epUrl = wpEpisodeUrl(body.episode);
-          if (!epUrl) throw new HttpError(400, 'Episódio inválido.');
-          streamUrl = await wpStream(wp.site, epUrl); delivery = 'DELIVERY_SERVE'; referer = epUrl;
-        } else if (wp?.type === 'episode') {
-          streamUrl = await wpStream(wp.site, link); delivery = 'DELIVERY_SERVE'; referer = link;
-        } else if (ifp) {
-          if (body.episode === undefined) return send(200, JSON.stringify({ choose: await ifEpisodes(link) }));
-          const odUrl = ifEpisodeUrl(body.episode);
-          if (!odUrl) throw new HttpError(400, 'Episódio inválido.');
-          streamUrl = odUrl; referer = 'https://infinitefansub.com/';
-        } else {
-          const host = new URL(link).hostname;
-          if (/^(www\.)?animefire\.one$/.test(host)) throw new HttpError(400, 'No AnimeFire, cole o link de um anime (a página com a lista de episódios).');
-          if (WP_SITES.some((s) => s.host.test(host))) throw new HttpError(400, 'Cole o link de um anime ou de um episódio desse site.');
-          if (/^(www\.)?infinitefansub\.com$/.test(host)) throw new HttpError(400, 'No Infinite Fansub, cole o link de um projeto (a página com os episódios).');
-          streamUrl = sourceFor(link).stream?.url ?? null;
-        }
+        const resolved = await resolveLink(link, body.episode);
+        if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
+        const { streamUrl, delivery, referer, format } = resolved;
         if (body.enhance) {
-          if (!enhancer) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
+          if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          const session = await enhancer.start(streamUrl, { referer, format });
-          await castor.start(link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
-        } else if (streamUrl) {
-          if (delivery) await castor.start(link, streamUrl, { delivery });
-          else await castor.start(link, streamUrl);
+          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null });
         } else {
-          await castor.start(link);
+          queue?.clear();
+          enhancer?.stop();
+          if (streamUrl) {
+            if (delivery) await castor.start(link, streamUrl, { delivery });
+            else await castor.start(link, streamUrl);
+          } else {
+            await castor.start(link);
+          }
         }
       } else if (action === 'seek') {
         const position = Number(body.position);
@@ -707,7 +810,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         await castor.control('seek', position);
       } else {
         await castor.control(action);
-        if (action === 'stop') enhancer?.stop();
+        if (action === 'stop') { queue?.clear(); enhancer?.stop(castor.cast?.enhanceId); }
       }
       send(200, JSON.stringify({ ok: true }));
     } catch (error) {

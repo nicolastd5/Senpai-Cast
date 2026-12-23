@@ -42,6 +42,14 @@
   .times { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; margin-bottom:.9rem; }
   .row { display:grid; grid-template-columns:1fr 1.4fr 1fr; gap:.6rem; }
   #stop { width:100%; margin-top:.6rem; }
+  #next { width:100%; margin-top:.6rem; }
+  #queue { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
+  #qtitle { font-weight:600; margin:0 0 .6rem; }
+  #qlist { display:flex; flex-direction:column; gap:.45rem; }
+  .qrow { display:flex; justify-content:space-between; align-items:center; gap:.6rem; background:var(--card); border:1px solid var(--line); border-radius:.6rem; padding:.55rem .8rem; }
+  .qrow span { overflow-wrap:anywhere; }
+  .qrm { min-height:2.2rem; padding:.2rem .7rem; flex-shrink:0; }
+  #qclear { width:100%; margin-top:.6rem; }
   footer { margin-top:2.25rem; }
   a { color:var(--go); display:inline-block; padding:.6rem 0; }
   .hint { color:var(--dim); font-size:.92rem; }
@@ -64,6 +72,7 @@
       <label for="link">Cole o link do vídeo</label>
       <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
       <label class="opt"><input type="checkbox" id="enhance"> Melhorar imagem (Anime4K)</label>
+      <label class="opt"><input type="checkbox" id="queuemode"> Enfileirar (prepara o próximo enquanto toca)</label>
       <button class="go" id="sendgo">Enviar para a TV</button>
     </form>
     <section id="eps" hidden aria-label="Escolher episódio">
@@ -91,7 +100,14 @@
         <button id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
       </div>
     </div>
+    <button id="next">＋ Próximo episódio</button>
     <button id="stop">Parar</button>
+  </section>
+
+  <section id="queue" hidden aria-label="Fila de episódios">
+    <p id="qtitle">Na fila</p>
+    <div id="qlist"></div>
+    <button id="qclear">Limpar fila</button>
   </section>
 
   <footer id="foot" hidden><a id="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin</a></footer>
@@ -103,6 +119,9 @@ let state = {}, dragging = false, offline = false;
 $('jelly').href = `http://${location.hostname}:8096`;
 $('enhance').checked = localStorage.getItem('enhance') === '1';
 $('enhance').onchange = () => localStorage.setItem('enhance', $('enhance').checked ? '1' : '0');
+const queueMode = () => $('queuemode').checked;
+const syncSendLabel = () => { $('sendgo').textContent = queueMode() ? 'Adicionar à fila' : 'Enviar para a TV'; };
+$('queuemode').onchange = syncSendLabel;
 
 const clock = (s) => {
   if (s == null) return '--:--';
@@ -155,9 +174,24 @@ function render() {
     $('enhlabel').textContent = `Melhorando a imagem… ${enh.progress}%`;
     $('enhbar').style.width = enh.progress + '%';
   }
+  const q = inside ? (state.queue ?? []) : [];
+  $('queue').hidden = !q.length;
+  if (q.length) {
+    const ql = $('qlist'); ql.replaceChildren();
+    q.forEach((it, i) => {
+      const row = document.createElement('div'); row.className = 'qrow';
+      const label = document.createElement('span');
+      const status = it.error ? 'erro ao preparar' : it.ready ? 'pronto' : it.preparing ? `preparando ${it.progress}%` : 'na fila';
+      label.textContent = `${it.number ?? '•'}. ${it.title ?? 'Episódio'} — ${status}`;
+      const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'qrm'; rm.textContent = '×'; rm.setAttribute('aria-label', 'Remover da fila');
+      rm.onclick = () => post('queue/remove', { index: i });
+      row.append(label, rm); ql.append(row);
+    });
+  }
   $('player').hidden = !c;
   if (!c) return;
   const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
+  $('next').hidden = over;
   $('phase').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : c.paused ? 'Pausado' : PHASES.casting;
   $('site').textContent = (c.error ?? new URL(c.url).hostname) + (c.enhanceId ? ' · Anime4K' + (c.enhanceMode ? ' ' + c.enhanceMode : '') : '');
   $('controls').hidden = !seekable;
@@ -199,7 +233,8 @@ function showEpisodes({ title, episodes }, url) {
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      if (await post('cast', { url: epsUrl, episode: ep.id, enhance: $('enhance').checked })) { hideEpisodes(); $('link').value = ''; }
+      const payload = { url: epsUrl, episode: ep.id, enhance: $('enhance').checked, title: ep.title ?? null, number: ep.number ?? null };
+      if (await post(queueMode() ? 'queue' : 'cast', payload)) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
     list.append(b);
@@ -208,13 +243,20 @@ function showEpisodes({ title, episodes }, url) {
 }
 $('send').onsubmit = async (e) => {
   e.preventDefault();
-  $('sendgo').disabled = true; $('sendgo').textContent = 'Enviando…';
+  $('sendgo').disabled = true; $('sendgo').textContent = queueMode() ? 'Enfileirando…' : 'Enviando…';
   const url = $('link').value;
-  const data = await post('cast', { url, enhance: $('enhance').checked });
+  const data = await post(queueMode() ? 'queue' : 'cast', { url, enhance: $('enhance').checked });
   if (data?.choose) showEpisodes(data.choose, url);
   else if (data) { hideEpisodes(); $('link').value = ''; }
-  $('sendgo').disabled = false; $('sendgo').textContent = 'Enviar para a TV';
+  $('sendgo').disabled = false; syncSendLabel();
 };
+$('next').onclick = () => {
+  $('queuemode').checked = true; syncSendLabel();
+  $('link').value = state.cast?.url ?? '';
+  $('send').scrollIntoView({ behavior: 'smooth' });
+  $('link').focus();
+};
+$('qclear').onclick = () => post('queue/clear');
 $('toggle').onclick = () => post(state.cast.paused ? 'resume' : 'pause');
 $('stop').onclick = () => post('stop');
 $('back').onclick = () => jump(-10);

@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, animefireAnimeId, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, Queue, animefireAnimeId, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
 const file = path.join(dir, 'senha.json');
@@ -395,4 +395,41 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   // Stop limpa a sessão de transcode.
   assert.equal((await go('/api/stop', {})).status, 200);
   assert.ok(stops.length >= 1);
+});
+
+test('fila: toca o 1º, prepara o próximo em background e avança ao terminar', async () => {
+  const calls = [];
+  const castor = { cast: null, onEnded: null,
+    async start(...a) { calls.push(a); this.cast = { enhanceId: a[2].enhanceId, phase: 'casting', duration: a[2].duration }; } };
+  let n = 0;
+  const enhancer = { sessions: new Map(),
+    async prepare(url, opts) { const id = 'id' + (++n); const s = { id, progress: 0, phase: 'transcoding', queued: opts.queued }; this.sessions.set(id, s);
+      return { id, session: s, done: Promise.resolve({ id, url: `http://x/hls/${id}/index.m3u8`, duration: 100, mode: 'C' }) }; },
+    async start(url, opts) { return (await this.prepare(url, opts)).done; },
+    stop(id) { this.sessions.delete(id); } };
+  const q = new Queue({ castor, enhancer });
+  const wait = () => new Promise((r) => setTimeout(r, 15));
+
+  q.add({ link: 'L1', streamUrl: 'S1', title: 'Ep1', number: 1 });
+  await wait();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'L1');
+
+  q.add({ link: 'L2', streamUrl: 'S2', title: 'Ep2', number: 2 });
+  await wait();
+  assert.equal(calls.length, 1);
+  assert.equal(q.items.length, 1);
+  assert.ok(q.preparing);
+  assert.deepEqual(q.status()[0], { title: 'Ep2', number: 2, preparing: false, ready: true, progress: 100, error: null });
+
+  await q.advance();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], 'L2');
+  assert.equal(q.items.length, 0);
+
+  q.add({ link: 'L3', streamUrl: 'S3', title: 'Ep3', number: 3 });
+  await wait();
+  q.clear();
+  assert.equal(q.items.length, 0);
+  assert.equal(q.preparing, null);
 });
