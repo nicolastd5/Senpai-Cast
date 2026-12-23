@@ -418,14 +418,17 @@ export class Enhancer {
       restoreA: read('Anime4K_Restore_CNN_M.glsl'),
       restoreB: read('Anime4K_Restore_CNN_Soft_M.glsl'),
       denoiseC: read('Anime4K_Upscale_Denoise_CNN_x2_M.glsl'),
+      denoiseS: read('Anime4K_Upscale_Denoise_CNN_x2_S.glsl'),
     };
     this.sessions = new Map();
     this.current = null;
   }
   // Os modos do Anime4K são calibrados pela resolução da fonte: A restaura linhas
   // de 1080p, B suaviza 720p, C faz denoise+upscale de 480p (fonte bem comprimida).
-  chainFor(height) {
+  // O modo rápido usa a CNN pequena (S) num passe só: bem mais veloz, menos qualidade.
+  chainFor(height, fast) {
     const s = this.shaders;
+    if (fast) return { mode: 'rápido', shader: [s.clamp, s.denoiseS].join('\n') };
     const h = height ?? 720;
     if (h >= 900) return { mode: 'A', shader: [s.clamp, s.restoreA, s.upscale].join('\n') };
     if (h >= 600) return { mode: 'B', shader: [s.clamp, s.restoreB, s.upscale].join('\n') };
@@ -502,11 +505,11 @@ export class Enhancer {
     });
     return code === 0 && fs.existsSync(path.join(dir, 'subs.ass'));
   }
-  async prepare(sourceUrl, { referer, format, queued } = {}) {
+  async prepare(sourceUrl, { referer, format, queued, fast } = {}) {
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
     const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
     const { duration, height, subtitle } = await this.probe(input, referer, hls);
-    const { mode, shader } = this.chainFor(height);
+    const { mode, shader } = this.chainFor(height, fast);
     const id = randomBytes(8).toString('hex');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
     fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
@@ -618,14 +621,28 @@ export class Queue {
     this.items = [];
     this.preparing = null;
     this.advancing = false;
+    this.autoPlay = true;
+    this.pending = null;
     castor.onEnded = () => this.advance();
+  }
+  async cast(info, session) {
+    const oldId = this.castor.cast?.enhanceId;
+    await this.castor.start(info.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
+    if (oldId && oldId !== session.id) this.enhancer.stop(oldId);
+    this.pending = null;
   }
   async playNow(info) {
     this.clear();
-    const oldId = this.castor.cast?.enhanceId;
-    const session = await this.enhancer.start(info.streamUrl, { referer: info.referer, format: info.format });
-    await this.castor.start(info.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
-    if (oldId) this.enhancer.stop(oldId);
+    const session = await this.enhancer.start(info.streamUrl, { referer: info.referer, format: info.format, fast: info.fast });
+    if (this.autoPlay) await this.cast(info, session);
+    else this.pending = { info, session };
+  }
+  async startPending() {
+    if (!this.pending) return false;
+    const { info, session } = this.pending;
+    await this.cast(info, session);
+    this.pump();
+    return true;
   }
   add(info) {
     this.items.push(info);
@@ -638,7 +655,7 @@ export class Queue {
     const item = this.items[0];
     const prep = { item, id: null, done: null, session: null, error: null };
     this.preparing = prep;
-    this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true })
+    this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true, fast: item.fast })
       .then(({ id, done }) => { prep.id = id; prep.done = done; return done; })
       .then((s) => { if (this.preparing === prep) prep.session = s; })
       .catch((e) => { if (this.preparing === prep) prep.error = e.message; });
@@ -652,10 +669,9 @@ export class Queue {
       this.preparing = null;
       let session = prep?.session;
       if (!session && prep?.done) { try { session = await prep.done; } catch {} }
-      if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format });
-      const oldId = this.castor.cast?.enhanceId;
-      await this.castor.start(item.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
-      if (oldId) this.enhancer.stop(oldId);
+      if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format, fast: item.fast });
+      if (this.autoPlay) await this.cast(item, session);
+      else this.pending = { info: item, session };
       this.pump();
     } catch { /* episódio falhou; segue a fila */ }
     finally { this.advancing = false; }
@@ -672,6 +688,8 @@ export class Queue {
     this.items = [];
     if (this.preparing?.id) this.enhancer.stop(this.preparing.id);
     this.preparing = null;
+    if (this.pending?.session) this.enhancer.stop(this.pending.session.id);
+    this.pending = null;
   }
   status() {
     return this.items.map((it) => {
@@ -767,7 +785,8 @@ export function createApp({ castor, auth, page, enhancer }) {
         castor.tickEnhance?.();
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
         const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
@@ -789,11 +808,13 @@ export function createApp({ castor, auth, page, enhancer }) {
         const resolved = await resolveLink(link, body.episode);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null });
+        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast });
         return send(200, JSON.stringify({ ok: true, queued: true }));
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/queue/remove') { queue?.remove(Number(body.index)); return send(200, JSON.stringify({ ok: true })); }
+      if (url === '/api/start') { const ok = await queue?.startPending(); return send(ok ? 200 : 400, JSON.stringify(ok ? { ok: true } : { error: 'Nada pronto pra iniciar.' })); }
+      if (url === '/api/autoplay') { if (queue) queue.autoPlay = !!body.value; return send(200, JSON.stringify({ ok: true, autoPlay: queue ? queue.autoPlay : true })); }
       const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
       if (action === 'cast') {
@@ -805,7 +826,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         if (body.enhance) {
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null });
+          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast });
         } else {
           queue?.clear();
           enhancer?.stop();

@@ -332,6 +332,9 @@ test('Anime4K: modo automático pela resolução da fonte', () => {
   assert.equal(enh.chainFor(null).mode, 'B');
   assert.ok(enh.chainFor(480).shader.includes('Denoise'));
   assert.ok(enh.chainFor(1080).shader.includes('Restore'));
+  assert.equal(enh.chainFor(1080, true).mode, 'rápido');
+  assert.equal(enh.chainFor(480, true).mode, 'rápido');
+  assert.ok(!enh.chainFor(1080, true).shader.includes('Restore'));
 });
 
 test('Anime4K: bestVariant escolhe a maior resolução do master HLS', async (t) => {
@@ -376,7 +379,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
 
   // Link de arquivo direto com melhoria: HLS local vai pro Castor com SERVE.
   assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', enhance: true })).status, 200);
-  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined }]);
+  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false }]);
   assert.deepEqual(calls.at(-1), ['cast', 'https://a.com/v.mp4', `http://127.0.0.1:8090/hls/${id}/index.m3u8`,
     { delivery: 'DELIVERY_SERVE', enhanceId: id, enhanceMode: 'C', duration: 1440 }]);
 
@@ -432,4 +435,41 @@ test('fila: toca o 1º, prepara o próximo em background e avança ao terminar',
   q.clear();
   assert.equal(q.items.length, 0);
   assert.equal(q.preparing, null);
+});
+
+test('fila manual: sem auto-play prepara e espera o Iniciar', async () => {
+  const calls = [];
+  const castor = { cast: null, onEnded: null,
+    async start(...a) { calls.push(a); this.cast = { enhanceId: a[2].enhanceId, phase: 'casting', duration: a[2].duration }; } };
+  let n = 0;
+  const enhancer = { sessions: new Map(),
+    async prepare(url, opts) { const id = 'id' + (++n); const s = { id, progress: 0, phase: 'transcoding', queued: opts.queued }; this.sessions.set(id, s);
+      return { id, session: s, done: Promise.resolve({ id, url: `http://x/hls/${id}/index.m3u8`, duration: 100, mode: 'C' }) }; },
+    async start(url, opts) { return (await this.prepare(url, opts)).done; },
+    stop(id) { this.sessions.delete(id); } };
+  const q = new Queue({ castor, enhancer });
+  q.autoPlay = false;
+  const wait = () => new Promise((r) => setTimeout(r, 15));
+
+  q.add({ link: 'L1', streamUrl: 'S1', title: 'Ep1', number: 1 });
+  await wait();
+  assert.equal(calls.length, 0);
+  assert.ok(q.pending);
+  assert.equal(q.pending.info.link, 'L1');
+
+  assert.equal(await q.startPending(), true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 'L1');
+  assert.equal(q.pending, null);
+
+  q.add({ link: 'L2', streamUrl: 'S2', title: 'Ep2', number: 2 });
+  await wait();
+  assert.equal(calls.length, 1);
+  await q.advance();
+  assert.equal(calls.length, 1);
+  assert.ok(q.pending);
+  assert.equal(q.pending.info.link, 'L2');
+  assert.equal(await q.startPending(), true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], 'L2');
 });

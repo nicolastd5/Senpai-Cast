@@ -43,6 +43,8 @@
   .row { display:grid; grid-template-columns:1fr 1.4fr 1fr; gap:.6rem; }
   #stop { width:100%; margin-top:.6rem; }
   #next { width:100%; margin-top:.6rem; }
+  #pending { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
+  #pendinglabel { font-weight:600; margin:0 0 .2rem; }
   #queue { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
   #qtitle { font-weight:600; margin:0 0 .6rem; }
   #qlist { display:flex; flex-direction:column; gap:.45rem; }
@@ -77,6 +79,8 @@
       <label for="link">Cole o link do vídeo</label>
       <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
       <label class="opt"><input type="checkbox" id="enhance"> Melhorar imagem (Anime4K)</label>
+      <label class="opt"><input type="checkbox" id="fast"> Modo rápido (mais velocidade, menos qualidade)</label>
+      <label class="opt"><input type="checkbox" id="autoplay"> Reproduzir automaticamente ao ficar pronto</label>
       <label class="opt"><input type="checkbox" id="queuemode"> Enfileirar (prepara o próximo enquanto toca)</label>
       <button class="go" id="sendgo">Enviar para a TV</button>
     </form>
@@ -109,6 +113,11 @@
     <button id="stop">Parar</button>
   </section>
 
+  <section id="pending" hidden aria-label="Episódio pronto">
+    <p id="pendinglabel">Pronto pra tocar</p>
+    <button class="go" id="startbtn">▶ Iniciar</button>
+  </section>
+
   <section id="queue" hidden aria-label="Fila de episódios">
     <p id="qtitle">Na fila</p>
     <div id="qlist"></div>
@@ -132,6 +141,10 @@ let state = {}, dragging = false, offline = false;
 $('jelly').href = `http://${location.hostname}:8096`;
 $('enhance').checked = localStorage.getItem('enhance') === '1';
 $('enhance').onchange = () => localStorage.setItem('enhance', $('enhance').checked ? '1' : '0');
+$('fast').checked = localStorage.getItem('fast') === '1';
+$('fast').onchange = () => localStorage.setItem('fast', $('fast').checked ? '1' : '0');
+$('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked });
+$('startbtn').onclick = () => post('start');
 const queueMode = () => $('queuemode').checked;
 const syncSendLabel = () => { $('sendgo').textContent = queueMode() ? 'Adicionar à fila' : 'Enviar para a TV'; };
 $('queuemode').onchange = syncSendLabel;
@@ -209,6 +222,10 @@ function render() {
     $('qr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 0, scalable: true });
     $('qr').dataset.url = state.phoneUrl;
   }
+  if (inside) $('autoplay').checked = state.autoPlay !== false;
+  const pend = inside && state.pending;
+  $('pending').hidden = !pend;
+  if (pend) $('pendinglabel').textContent = `Pronto pra tocar: ${pend.number != null ? pend.number + '. ' : ''}${pend.title ?? 'Episódio'}`;
   $('player').hidden = !c;
   if (!c) return;
   const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
@@ -254,7 +271,7 @@ function showEpisodes({ title, episodes }, url) {
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      const payload = { url: epsUrl, episode: ep.id, enhance: $('enhance').checked, title: ep.title ?? null, number: ep.number ?? null };
+      const payload = { url: epsUrl, episode: ep.id, enhance: $('enhance').checked, fast: $('fast').checked, title: ep.title ?? null, number: ep.number ?? null };
       if (await post(queueMode() ? 'queue' : 'cast', payload)) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
@@ -266,7 +283,7 @@ $('send').onsubmit = async (e) => {
   e.preventDefault();
   $('sendgo').disabled = true; $('sendgo').textContent = queueMode() ? 'Enfileirando…' : 'Enviando…';
   const url = $('link').value;
-  const data = await post(queueMode() ? 'queue' : 'cast', { url, enhance: $('enhance').checked });
+  const data = await post(queueMode() ? 'queue' : 'cast', { url, enhance: $('enhance').checked, fast: $('fast').checked });
   if (data?.choose) showEpisodes(data.choose, url);
   else if (data) { hideEpisodes(); $('link').value = ''; }
   $('sendgo').disabled = false; syncSendLabel();
