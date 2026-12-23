@@ -42,6 +42,7 @@
   .times { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; margin-bottom:.9rem; }
   .row { display:grid; grid-template-columns:1fr 1.4fr 1fr; gap:.6rem; }
   #stop { width:100%; margin-top:.6rem; }
+  #skip { width:100%; margin-top:.6rem; }
   #next { width:100%; margin-top:.6rem; }
   #pending { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
   #pendinglabel { font-weight:600; margin:0 0 .2rem; }
@@ -112,7 +113,8 @@
         <button id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
       </div>
     </div>
-    <button id="next">＋ Próximo episódio</button>
+    <button id="skip">⏭ Pular para o próximo</button>
+    <button id="next">＋ Adicionar próximo episódio</button>
     <button id="stop">Parar</button>
   </section>
 
@@ -242,6 +244,7 @@ function render() {
   if (!c) return;
   const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
   $('next').hidden = over;
+  $('skip').hidden = over || !q.length;
   $('phase').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : c.paused ? 'Pausado' : PHASES.casting;
   $('site').textContent = (c.error ?? new URL(c.url).hostname) + (c.enhanceId ? ' · Anime4K' + (c.enhanceMode ? ' ' + c.enhanceMode : '') : '');
   $('controls').hidden = !seekable;
@@ -299,6 +302,11 @@ $('send').onsubmit = async (e) => {
   if (data?.choose) showEpisodes(data.choose, url);
   else if (data) { hideEpisodes(); $('link').value = ''; }
   $('sendgo').disabled = false; syncSendLabel();
+};
+$('skip').onclick = async () => {
+  $('skip').disabled = true; $('skip').textContent = 'Pulando…';
+  await post('queue/next');
+  $('skip').disabled = false; $('skip').textContent = '⏭ Pular para o próximo';
 };
 $('next').onclick = () => {
   $('queuemode').checked = true; syncSendLabel();

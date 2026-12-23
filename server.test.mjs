@@ -324,16 +324,16 @@ test('Anime4K: tickEnhance acompanha posição, pausa e seek', () => {
 
 test('Anime4K: modo automático pela resolução da fonte', () => {
   const enh = new Enhancer({ port: 8090 });
-  assert.equal(enh.chainFor(1080).mode, 'A');
-  assert.equal(enh.chainFor(2160).mode, 'A');
-  assert.equal(enh.chainFor(720).mode, 'B');
-  assert.equal(enh.chainFor(480).mode, 'C');
-  assert.equal(enh.chainFor(360).mode, 'C');
-  assert.equal(enh.chainFor(null).mode, 'B');
+  assert.equal(enh.chainFor(1080).mode, '1080p');
+  assert.equal(enh.chainFor(2160).mode, '2160p');
+  assert.equal(enh.chainFor(720).mode, '720p');
+  assert.equal(enh.chainFor(480).mode, '480p');
+  assert.equal(enh.chainFor(360).mode, '360p');
+  assert.equal(enh.chainFor(null).mode, '720p');
   assert.ok(enh.chainFor(480).shader.includes('Denoise'));
   assert.ok(enh.chainFor(1080).shader.includes('Restore'));
-  assert.equal(enh.chainFor(1080, true).mode, 'rápido');
-  assert.equal(enh.chainFor(480, true).mode, 'rápido');
+  assert.equal(enh.chainFor(1080, true).mode, '1080p · rápido');
+  assert.equal(enh.chainFor(480, true).mode, '480p · rápido');
   assert.ok(!enh.chainFor(1080, true).shader.includes('Restore'));
 });
 
@@ -359,7 +359,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   const starts = [], stops = [];
   const id = 'ab'.repeat(8);
   enh.start = async (url, opts) => { starts.push([url, opts]); enh.sessions.set(id, { id, dir }); enh.current = id;
-    return { id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 1440, mode: 'C' }; };
+    return { id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 1440, mode: '480p' }; };
   const realStop = enh.stop.bind(enh);
   enh.stop = (x) => { stops.push(x ?? enh.current); realStop(x); };
   const app = createApp({ castor, auth, page: () => '<html>', enhancer: enh });
@@ -381,7 +381,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', enhance: true })).status, 200);
   assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false, cacheKey: cacheKeyFor('https://a.com/v.mp4', undefined, false) }]);
   assert.deepEqual(calls.at(-1), ['cast', 'https://a.com/v.mp4', `http://127.0.0.1:8090/hls/${id}/index.m3u8`,
-    { delivery: 'DELIVERY_SERVE', enhanceId: id, enhanceMode: 'C', duration: 1440 }]);
+    { delivery: 'DELIVERY_SERVE', enhanceId: id, enhanceMode: '480p', duration: 1440 }]);
 
   // Página genérica (sem vídeo direto) não tem como transcodificar.
   assert.equal((await go('/api/cast', { url: 'https://a.com/watch', enhance: true })).status, 400);
@@ -398,6 +398,9 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   // Stop limpa a sessão de transcode.
   assert.equal((await go('/api/stop', {})).status, 200);
   assert.ok(stops.length >= 1);
+
+  // Pular sem fila dá erro claro.
+  assert.equal((await go('/api/queue/next', {})).status, 400);
 });
 
 test('fila: toca o 1º, prepara o próximo em background e avança ao terminar', async () => {
@@ -474,6 +477,69 @@ test('fila manual: sem auto-play prepara e espera o Iniciar', async () => {
   assert.equal(calls[1][0], 'L2');
 });
 
+test('fila: pular para o próximo para o atual e toca o próximo na hora', async () => {
+  const calls = [];
+  const castor = { cast: null, onEnded: null,
+    async start(...a) { calls.push(['cast', ...a]); this.cast = { enhanceId: a[2].enhanceId, phase: 'casting', duration: a[2].duration }; },
+    async control(a) { calls.push([a]); if (a === 'stop' && this.cast) this.cast.phase = 'ended'; } };
+  let n = 0;
+  const enhancer = { sessions: new Map(),
+    async prepare(url, opts) { const id = 'id' + (++n); const s = { id, progress: 0, phase: 'transcoding', queued: opts.queued }; this.sessions.set(id, s);
+      return { id, session: s, done: Promise.resolve({ id, url: `http://x/hls/${id}/index.m3u8`, duration: 100, mode: '480p' }) }; },
+    async start(url, opts) { return (await this.prepare(url, opts)).done; },
+    stop(id) { this.sessions.delete(id); } };
+  const q = new Queue({ castor, enhancer });
+  const wait = () => new Promise((r) => setTimeout(r, 15));
+
+  q.add({ link: 'L1', streamUrl: 'S1', title: 'Ep1', number: 1 });
+  await wait();
+  q.add({ link: 'L2', streamUrl: 'S2', title: 'Ep2', number: 2 });
+  await wait();
+  assert.equal(q.status()[0].ready, true);
+
+  await q.skip();
+  assert.ok(calls.some((c) => c[0] === 'stop'));
+  const casts = calls.filter((c) => c[0] === 'cast');
+  assert.equal(casts.length, 2);
+  assert.equal(casts[1][1], 'L2');
+  assert.equal(q.items.length, 0);
+  await assert.rejects(() => q.skip(), /próximo episódio/);
+});
+
+test('fila: pular com próximo ainda preparando espera e mostra o progresso', async () => {
+  const calls = [];
+  const castor = { cast: null, onEnded: null,
+    async start(...a) { calls.push(a); this.cast = { enhanceId: a[2].enhanceId, phase: 'casting', duration: a[2].duration }; },
+    async control(a) { if (a === 'stop' && this.cast) this.cast.phase = 'ended'; } };
+  let n = 0, gate = null;
+  const enhancer = { sessions: new Map(),
+    async prepare(url, opts) { const id = 'id' + (++n); const s = { id, progress: 0, phase: 'transcoding', queued: opts.queued }; this.sessions.set(id, s);
+      const done = n === 1
+        ? Promise.resolve({ id, url: `http://x/hls/${id}/index.m3u8`, duration: 100, mode: '480p' })
+        : new Promise((r) => { gate = () => r({ id, url: `http://x/hls/${id}/index.m3u8`, duration: 100, mode: '480p' }); });
+      return { id, session: s, done }; },
+    async start(url, opts) { return (await this.prepare(url, opts)).done; },
+    stop(id) { this.sessions.delete(id); } };
+  const q = new Queue({ castor, enhancer });
+  const wait = () => new Promise((r) => setTimeout(r, 15));
+
+  q.add({ link: 'L1', streamUrl: 'S1' });
+  await wait();
+  q.add({ link: 'L2', streamUrl: 'S2' });
+  await wait();
+  assert.equal(calls.length, 1);
+
+  const skipping = q.skip();
+  await wait();
+  // O preparo do próximo virou principal (barra de progresso) e a TV ainda não trocou.
+  assert.equal(enhancer.sessions.get('id2').queued, false);
+  assert.equal(calls.length, 1);
+  gate();
+  await skipping;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], 'L2');
+});
+
 test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limpar libera', async () => {
   assert.equal(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', false));
   assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', true));
@@ -494,12 +560,23 @@ test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limp
     assert.equal(session.proc, null);
     const r = await done;
     assert.equal(r.duration, 123);
-    assert.equal(r.mode, 'C');
+    assert.equal(r.mode, '480p');
     assert.equal(enh.cacheInfo().count, 1);
 
     enh.stop(session.id);
     assert.ok(existsSync(entry));
     assert.equal(enh.clearCache(), 1);
     assert.equal(enh.cacheInfo().count, 0);
+
+    // Meta novo guarda a altura da fonte; o modo rápido entra no rótulo.
+    const key2 = cacheKeyFor('https://x/v.mkv', undefined, true);
+    const entry2 = path.join(cacheDir, key2);
+    mkdirSync(entry2, { recursive: true });
+    writeFileSync(path.join(entry2, 'meta.json'), JSON.stringify({ duration: 123, height: 720 }));
+    writeFileSync(path.join(entry2, 'index.m3u8'), '#EXTM3U\n#EXT-X-ENDLIST\n');
+    const hit2 = await enh.prepare('https://x/v.mkv', { cacheKey: key2, fast: true });
+    assert.equal((await hit2.done).mode, '720p · rápido');
+    enh.stop(hit2.session.id);
+    assert.equal(enh.clearCache(), 1);
   } finally { rmSync(cacheDir, { recursive: true, force: true }); }
 });

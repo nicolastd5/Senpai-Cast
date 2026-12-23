@@ -178,7 +178,9 @@ export class Castor {
     await this.call(`CastService/${method}`, message);
     if (action === 'pause') { this.tickEnhance(); cast.paused = true; }
     if (action === 'resume') { cast.tickAt = Date.now(); cast.paused = false; }
-    if (action === 'stop') { cast.phase = 'ended'; this.enhancer?.stop(); }
+    // Para a sessão do cast atual — não a última preparada, que pode ser o
+    // próximo da fila ainda transcodificando.
+    if (action === 'stop') { cast.phase = 'ended'; this.enhancer?.stop(cast.enhanceId); }
     if (action === 'seek') {
       if (cast.enhanceId) { cast.offset = position; cast.posBase = 0; cast.tickAt = Date.now(); }
       cast.position = position;
@@ -424,16 +426,22 @@ export class Enhancer {
     this.sessions = new Map();
     this.current = null;
   }
-  // Os modos do Anime4K são calibrados pela resolução da fonte: A restaura linhas
-  // de 1080p, B suaviza 720p, C faz denoise+upscale de 480p (fonte bem comprimida).
+  // A cadeia do Anime4K é calibrada pela resolução da fonte: ≥900p restaura
+  // linhas, ≥600p suaviza, abaixo disso faz denoise+upscale (fonte bem comprimida).
   // O modo rápido usa a CNN pequena (S) num passe só: bem mais veloz, menos qualidade.
+  // O rótulo mostra a resolução da fonte (ex.: 720p), não um código de modo.
+  modeLabel(height, fast) {
+    const h = height ?? 720;
+    return fast ? `${h}p · rápido` : `${h}p`;
+  }
   chainFor(height, fast) {
     const s = this.shaders;
-    if (fast) return { mode: 'rápido', shader: [s.clamp, s.denoiseS].join('\n') };
+    const mode = this.modeLabel(height, fast);
     const h = height ?? 720;
-    if (h >= 900) return { mode: 'A', shader: [s.clamp, s.restoreA, s.upscale].join('\n') };
-    if (h >= 600) return { mode: 'B', shader: [s.clamp, s.restoreB, s.upscale].join('\n') };
-    return { mode: 'C', shader: [s.clamp, s.denoiseC].join('\n') };
+    if (fast) return { mode, shader: [s.clamp, s.denoiseS].join('\n') };
+    if (h >= 900) return { mode, shader: [s.clamp, s.restoreA, s.upscale].join('\n') };
+    if (h >= 600) return { mode, shader: [s.clamp, s.restoreB, s.upscale].join('\n') };
+    return { mode, shader: [s.clamp, s.denoiseC].join('\n') };
   }
   // O AnimeFire entrega HLS disfarçado de .jpg (master e segmentos fMP4). O
   // ffmpeg precisa de -f hls e liberar as extensões/picky pra ler; sem isso ele
@@ -538,10 +546,13 @@ export class Enhancer {
       const dir = path.join(this.cacheDir, cacheKey);
       const meta = this.readMeta(dir);
       if (meta) {
-        const session = { id, dir, proc: null, sourceUrl, mode: meta.mode, phase: 'ready', progress: 100, duration: meta.duration, queued: !!queued, cached: true };
+        // Caches antigos guardavam o modo como letra (A/B/C); converte pra altura.
+        const height = meta.height ?? { A: 1080, B: 720, C: 480 }[meta.mode];
+        const mode = this.modeLabel(height, fast);
+        const session = { id, dir, proc: null, sourceUrl, mode, phase: 'ready', progress: 100, duration: meta.duration, queued: !!queued, cached: true };
         this.sessions.set(id, session);
         this.current = id;
-        return { id, session, done: Promise.resolve({ id, url: this.url(id), duration: meta.duration, mode: meta.mode }) };
+        return { id, session, done: Promise.resolve({ id, url: this.url(id), duration: meta.duration, mode }) };
       }
     }
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
@@ -603,7 +614,7 @@ export class Enhancer {
         session.phase = 'ready';
         session.progress = 100;
         if (cacheKey) {
-          try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, mode })); } catch {}
+          try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, height })); } catch {}
           this.evictCache();
         }
         resolve({ id, url: this.url(id), duration, mode });
@@ -746,14 +757,24 @@ export class Queue {
   pump() {
     if (this.preparing || !this.items.length || !this.enhancer) return;
     const item = this.items[0];
-    const prep = { item, id: null, done: null, session: null, error: null };
+    const prep = { item, id: null, done: null, session: null, error: null, starting: null };
     this.preparing = prep;
-    this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true, fast: item.fast, cacheKey: item.cacheKey })
-      .then(({ id, done }) => { prep.id = id; prep.done = done; return done; })
+    prep.starting = this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true, fast: item.fast, cacheKey: item.cacheKey });
+    prep.starting.then(({ id, done }) => { prep.id = id; prep.done = done; return done; })
       .then((s) => { if (this.preparing === prep) prep.session = s; })
       .catch((e) => { if (this.preparing === prep) prep.error = e.message; });
   }
-  async advance() {
+  // Pula o episódio atual e entra o próximo da fila na hora. Se o próximo ainda
+  // estiver preparando, a TV para e o preparo vira a barra de progresso principal.
+  async skip() {
+    if (!this.items.length) throw new Error('Não há próximo episódio na fila.');
+    const c = this.castor.cast;
+    if (c && c.phase !== 'ended' && c.phase !== 'failed') {
+      try { await this.castor.control('stop'); } catch {}
+    }
+    await this.advance(true);
+  }
+  async advance(propagateError = false) {
     if (this.advancing || !this.items.length || !this.enhancer) return;
     this.advancing = true;
     try {
@@ -761,12 +782,25 @@ export class Queue {
       const prep = this.preparing?.item === item ? this.preparing : null;
       this.preparing = null;
       let session = prep?.session;
-      if (!session && prep?.done) { try { session = await prep.done; } catch {} }
+      if (!session && prep) {
+        try {
+          // prep.done só é atribuído quando prepare() retorna; se o avanço veio
+          // antes (ex.: add com a fila ociosa), espera o prepare original em vez
+          // de começar outro transcode do mesmo episódio.
+          const { id, done } = prep.done ? { id: prep.id, done: prep.done } : await prep.starting;
+          const s = this.enhancer.sessions.get(id);
+          if (s) s.queued = false;
+          session = await done;
+        } catch {}
+      }
       if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format, fast: item.fast, cacheKey: item.cacheKey });
       if (this.autoPlay) await this.cast(item, session);
       else this.pending = { info: item, session };
       this.pump();
-    } catch { /* episódio falhou; segue a fila */ }
+    } catch (e) {
+      // No avanço natural a fila segue sem alarme; no pulo manual, mostra o erro.
+      if (propagateError) throw e;
+    }
     finally { this.advancing = false; }
   }
   remove(i) {
@@ -906,6 +940,11 @@ export function createApp({ castor, auth, page, enhancer }) {
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/queue/remove') { queue?.remove(Number(body.index)); return send(200, JSON.stringify({ ok: true })); }
+      if (url === '/api/queue/next') {
+        if (!queue) throw new HttpError(400, 'A fila precisa da melhoria de imagem.');
+        await queue.skip();
+        return send(200, JSON.stringify({ ok: true }));
+      }
       if (url === '/api/start') { const ok = await queue?.startPending(); return send(ok ? 200 : 400, JSON.stringify(ok ? { ok: true } : { error: 'Nada pronto pra iniciar.' })); }
       if (url === '/api/autoplay') { if (queue) queue.autoPlay = !!body.value; return send(200, JSON.stringify({ ok: true, autoPlay: queue ? queue.autoPlay : true })); }
       if (url === '/api/cache/clear') { const freed = enhancer?.clearCache() ?? 0; return send(200, JSON.stringify({ ok: true, freed })); }
