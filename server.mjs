@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import { execSync, spawn } from 'node:child_process';
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -407,10 +407,11 @@ async function ifEpisodes(projectUrl) {
 const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
 
 export class Enhancer {
-  constructor({ port = PORT, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k') } = {}) {
+  constructor({ port = PORT, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k'), cacheDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache') } = {}) {
     this.port = port;
     this.ffmpeg = ffmpeg;
     this.ffprobe = ffprobe;
+    this.cacheDir = cacheDir;
     const read = (f) => fs.readFileSync(path.join(shaderDir, f), 'utf8');
     this.shaders = {
       clamp: read('Anime4K_Clamp_Highlights.glsl'),
@@ -505,15 +506,35 @@ export class Enhancer {
     });
     return code === 0 && fs.existsSync(path.join(dir, 'subs.ass'));
   }
-  async prepare(sourceUrl, { referer, format, queued, fast } = {}) {
+  url(id) { return `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`; }
+  readMeta(dir) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8'));
+      const pl = path.join(dir, 'index.m3u8');
+      if (Number.isFinite(m.duration) && fs.existsSync(pl) && fs.readFileSync(pl, 'utf8').includes('#EXT-X-ENDLIST')) return m;
+    } catch {}
+    return null;
+  }
+  async prepare(sourceUrl, { referer, format, queued, fast, cacheKey } = {}) {
+    const id = randomBytes(8).toString('hex');
+    if (cacheKey) {
+      const dir = path.join(this.cacheDir, cacheKey);
+      const meta = this.readMeta(dir);
+      if (meta) {
+        const session = { id, dir, proc: null, sourceUrl, mode: meta.mode, phase: 'ready', progress: 100, duration: meta.duration, queued: !!queued, cached: true };
+        this.sessions.set(id, session);
+        this.current = id;
+        return { id, session, done: Promise.resolve({ id, url: this.url(id), duration: meta.duration, mode: meta.mode }) };
+      }
+    }
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
     const input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
     const { duration, height, subtitle } = await this.probe(input, referer, hls);
     const { mode, shader } = this.chainFor(height, fast);
-    const id = randomBytes(8).toString('hex');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
+    const dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
+    if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); }
     fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
-    const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued };
+    const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued, cached: !!cacheKey };
     this.sessions.set(id, session);
     this.current = id;
     let burn = '';
@@ -554,7 +575,11 @@ export class Enhancer {
         settled = true;
         session.phase = 'ready';
         session.progress = 100;
-        resolve({ id, url: `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`, duration, mode });
+        if (cacheKey) {
+          try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, mode })); } catch {}
+          this.evictCache();
+        }
+        resolve({ id, url: this.url(id), duration, mode });
       });
     });
     return { id, session, done };
@@ -569,9 +594,44 @@ export class Enhancer {
     this.sessions.delete(session.id);
     if (this.current === session.id) this.current = null;
     try { session.proc?.kill(); } catch {}
-    // No Windows o processo morto ainda segura o arquivo por um instante; os
-    // retries esperam o handle liberar. Se mesmo assim falhar, o SO limpa o tmp.
-    try { fs.rmSync(session.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+    // Cache persiste entre reproduções; só o diretório temporário (sem cache) é
+    // apagado. No Windows o processo morto ainda segura o arquivo por um instante.
+    if (!session.cached) {
+      try { fs.rmSync(session.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+    }
+  }
+  evictCache() {
+    const MAX = 5;
+    let entries;
+    try { entries = fs.readdirSync(this.cacheDir, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return; }
+    const inUse = new Set([...this.sessions.values()].map((s) => s.dir));
+    const list = entries.map((e) => { const p = path.join(this.cacheDir, e.name); let mt = 0; try { mt = fs.statSync(p).mtimeMs; } catch {} return { p, mt }; })
+      .filter((x) => !inUse.has(x.p)).sort((a, b) => b.mt - a.mt);
+    for (const x of list.slice(MAX)) { try { fs.rmSync(x.p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {} }
+  }
+  clearCache() {
+    const inUse = new Set([...this.sessions.values()].map((s) => s.dir));
+    let entries;
+    try { entries = fs.readdirSync(this.cacheDir, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return 0; }
+    let freed = 0;
+    for (const e of entries) {
+      const p = path.join(this.cacheDir, e.name);
+      if (inUse.has(p)) continue;
+      try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); freed++; } catch {}
+    }
+    return freed;
+  }
+  cacheInfo() {
+    let count = 0, bytes = 0;
+    let entries;
+    try { entries = fs.readdirSync(this.cacheDir, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return { count: 0, bytes: 0 }; }
+    for (const e of entries) {
+      const p = path.join(this.cacheDir, e.name);
+      if (!fs.existsSync(path.join(p, 'meta.json'))) continue;
+      count++;
+      try { for (const f of fs.readdirSync(p)) { try { bytes += fs.statSync(path.join(p, f)).size; } catch {} } } catch {}
+    }
+    return { count, bytes };
   }
   file(id, name) {
     const session = this.sessions.get(id);
@@ -612,6 +672,12 @@ export async function resolveLink(link, episode) {
   return { streamUrl: sourceFor(link).stream?.url ?? null };
 }
 
+// Chave estável do cache: o stream resolvido pode ter token que expira, então
+// indexamos pelo link + episódio + modo rápido (não pela URL do stream).
+export function cacheKeyFor(link, episode, fast) {
+  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}`).digest('hex').slice(0, 32);
+}
+
 // Enquanto um episódio toca, o próximo já transcodifica em background; quando o
 // atual termina, o próximo entra sozinho. Um preparo por vez (GPU).
 export class Queue {
@@ -633,7 +699,7 @@ export class Queue {
   }
   async playNow(info) {
     this.clear();
-    const session = await this.enhancer.start(info.streamUrl, { referer: info.referer, format: info.format, fast: info.fast });
+    const session = await this.enhancer.start(info.streamUrl, { referer: info.referer, format: info.format, fast: info.fast, cacheKey: info.cacheKey });
     if (this.autoPlay) await this.cast(info, session);
     else this.pending = { info, session };
   }
@@ -655,7 +721,7 @@ export class Queue {
     const item = this.items[0];
     const prep = { item, id: null, done: null, session: null, error: null };
     this.preparing = prep;
-    this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true, fast: item.fast })
+    this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true, fast: item.fast, cacheKey: item.cacheKey })
       .then(({ id, done }) => { prep.id = id; prep.done = done; return done; })
       .then((s) => { if (this.preparing === prep) prep.session = s; })
       .catch((e) => { if (this.preparing === prep) prep.error = e.message; });
@@ -669,7 +735,7 @@ export class Queue {
       this.preparing = null;
       let session = prep?.session;
       if (!session && prep?.done) { try { session = await prep.done; } catch {} }
-      if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format, fast: item.fast });
+      if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format, fast: item.fast, cacheKey: item.cacheKey });
       if (this.autoPlay) await this.cast(item, session);
       else this.pending = { info: item, session };
       this.pump();
@@ -786,7 +852,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
         const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
@@ -808,13 +874,14 @@ export function createApp({ castor, auth, page, enhancer }) {
         const resolved = await resolveLink(link, body.episode);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast });
+        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, cacheKey: cacheKeyFor(link, body.episode, body.fast) });
         return send(200, JSON.stringify({ ok: true, queued: true }));
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/queue/remove') { queue?.remove(Number(body.index)); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/start') { const ok = await queue?.startPending(); return send(ok ? 200 : 400, JSON.stringify(ok ? { ok: true } : { error: 'Nada pronto pra iniciar.' })); }
       if (url === '/api/autoplay') { if (queue) queue.autoPlay = !!body.value; return send(200, JSON.stringify({ ok: true, autoPlay: queue ? queue.autoPlay : true })); }
+      if (url === '/api/cache/clear') { const freed = enhancer?.clearCache() ?? 0; return send(200, JSON.stringify({ ok: true, freed })); }
       const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
       if (action === 'cast') {
@@ -826,7 +893,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         if (body.enhance) {
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast });
+          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, cacheKey: cacheKeyFor(link, body.episode, body.fast) });
         } else {
           queue?.clear();
           enhancer?.stop();

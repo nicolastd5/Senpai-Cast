@@ -1,11 +1,11 @@
 // Rodar: node --test
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, Queue, animefireAnimeId, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
 const file = path.join(dir, 'senha.json');
@@ -379,7 +379,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
 
   // Link de arquivo direto com melhoria: HLS local vai pro Castor com SERVE.
   assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', enhance: true })).status, 200);
-  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false }]);
+  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false, cacheKey: cacheKeyFor('https://a.com/v.mp4', undefined, false) }]);
   assert.deepEqual(calls.at(-1), ['cast', 'https://a.com/v.mp4', `http://127.0.0.1:8090/hls/${id}/index.m3u8`,
     { delivery: 'DELIVERY_SERVE', enhanceId: id, enhanceMode: 'C', duration: 1440 }]);
 
@@ -472,4 +472,34 @@ test('fila manual: sem auto-play prepara e espera o Iniciar', async () => {
   assert.equal(await q.startPending(), true);
   assert.equal(calls.length, 2);
   assert.equal(calls[1][0], 'L2');
+});
+
+test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limpar libera', async () => {
+  assert.equal(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', false));
+  assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', true));
+  assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep2', false));
+
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'midiatv-cache-'));
+  const enh = new Enhancer({ port: 8090, cacheDir });
+  try {
+    const key = cacheKeyFor('https://x/v.mkv', undefined, false);
+    const entry = path.join(cacheDir, key);
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(entry, 'meta.json'), JSON.stringify({ duration: 123, mode: 'C' }));
+    writeFileSync(path.join(entry, 'index.m3u8'), '#EXTM3U\n#EXT-X-ENDLIST\n');
+
+    const { session, done } = await enh.prepare('https://x/v.mkv', { cacheKey: key });
+    assert.equal(session.cached, true);
+    assert.equal(session.phase, 'ready');
+    assert.equal(session.proc, null);
+    const r = await done;
+    assert.equal(r.duration, 123);
+    assert.equal(r.mode, 'C');
+    assert.equal(enh.cacheInfo().count, 1);
+
+    enh.stop(session.id);
+    assert.ok(existsSync(entry));
+    assert.equal(enh.clearCache(), 1);
+    assert.equal(enh.cacheInfo().count, 0);
+  } finally { rmSync(cacheDir, { recursive: true, force: true }); }
 });
