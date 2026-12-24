@@ -53,6 +53,10 @@
   .qrow span { overflow-wrap:anywhere; }
   .qrm { min-height:2.2rem; padding:.2rem .7rem; flex-shrink:0; }
   #qclear { width:100%; margin-top:.6rem; }
+  #history { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
+  #histtitle { font-weight:600; margin:0 0 .6rem; }
+  #histlist { display:flex; flex-direction:column; gap:.45rem; max-height:50vh; overflow-y:auto; }
+  #histclear { width:100%; margin-top:.6rem; }
   #cache { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
   #cacheinfo { font-weight:600; margin:0 0 .6rem; }
   #cacheclear { width:100%; }
@@ -108,7 +112,7 @@
       <input id="bar" type="range" min="0" step="1" aria-label="Posição do vídeo">
       <div class="times"><span id="pos"></span><span id="dur"></span></div>
       <div class="row">
-        <button id="back" aria-label="Voltar 10 segundos">−10 s</button>
+        <button id="back" aria-label="Voltar 30 segundos">−30 s</button>
         <button id="toggle">Pausar</button>
         <button id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
       </div>
@@ -127,6 +131,12 @@
     <p id="qtitle">Na fila</p>
     <div id="qlist"></div>
     <button id="qclear">Limpar fila</button>
+  </section>
+
+  <section id="history" hidden aria-label="Histórico de episódios">
+    <p id="histtitle">Já assistidos</p>
+    <div id="histlist"></div>
+    <button id="histclear">Limpar histórico</button>
   </section>
 
   <section id="cache" hidden aria-label="Cache de episódios">
@@ -148,7 +158,7 @@
 const $ = (id) => document.getElementById(id);
 const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
 const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…', casting:'Tocando na TV', ended:'Terminou', failed:'Não deu certo' };
-let state = {}, dragging = false, offline = false;
+let state = {}, dragging = false, offline = false, prefilled = false;
 $('jelly').href = `http://${location.hostname}:8096`;
 $('enhance').checked = localStorage.getItem('enhance') === '1';
 $('enhance').onchange = () => localStorage.setItem('enhance', $('enhance').checked ? '1' : '0');
@@ -225,6 +235,35 @@ function render() {
       row.append(label, rm); ql.append(row);
     });
   }
+  if (inside && !prefilled) {
+    if (state.lastLink && !$('link').value) $('link').value = state.lastLink;
+    prefilled = true;
+  }
+  const hist = inside ? (state.history ?? []) : [];
+  $('history').hidden = !hist.length;
+  const sig = JSON.stringify(hist);
+  if (hist.length && $('histlist').dataset.sig !== sig) {
+    $('histlist').dataset.sig = sig;
+    const hl = $('histlist'); hl.replaceChildren();
+    for (const it of hist) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'ep';
+      const t = document.createElement('span');
+      const host = new URL(it.link).hostname;
+      t.textContent = `${it.number != null ? it.number + '. ' : ''}${it.title ?? host}`;
+      const a = document.createElement('span');
+      a.className = 'audio';
+      a.textContent = `${it.title ? host + ' · ' : ''}${new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}${it.enhance ? ' · Anime4K' : ''}`;
+      b.append(t, a);
+      b.onclick = async () => {
+        const payload = { url: it.link, enhance: it.enhance, fast: it.fast, title: it.title, number: it.number };
+        if (it.episode != null) payload.episode = it.episode;
+        const data = await post(queueMode() ? 'queue' : 'cast', payload);
+        if (data?.choose) showEpisodes(data.choose, it.link);
+      };
+      hl.append(b);
+    }
+  }
   const showPhone = inside && onPc && state.phoneUrl;
   $('phone').hidden = !showPhone;
   if (showPhone && $('qr').dataset.url !== state.phoneUrl) {
@@ -259,7 +298,7 @@ function render() {
   $('toggle').textContent = c.paused ? 'Continuar' : 'Pausar';
 }
 
-const jump = (by) => post('seek', { position: Math.max(0, Math.min(state.cast.position + by, state.cast.duration ?? Infinity)) });
+const jump = (by) => post('seek', { by });
 $('auth').onsubmit = async (e) => { e.preventDefault(); if (await post(state.setup ? 'setup' : 'login', { password: $('pw').value })) $('pw').value = ''; };
 let epsUrl = null;
 function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); epsUrl = null; }
@@ -316,9 +355,10 @@ $('next').onclick = () => {
 };
 $('qclear').onclick = () => post('queue/clear');
 $('cacheclear').onclick = () => post('cache/clear');
+$('histclear').onclick = () => post('history/clear');
 $('toggle').onclick = () => post(state.cast.paused ? 'resume' : 'pause');
 $('stop').onclick = () => post('stop');
-$('back').onclick = () => jump(-10);
+$('back').onclick = () => jump(-30);
 $('fwd').onclick = () => jump(30);
 $('bar').oninput = () => { dragging = true; $('pos').textContent = clock(+$('bar').value); };
 $('bar').onchange = async () => { await post('seek', { position: +$('bar').value }); dragging = false; };

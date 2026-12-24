@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
 const file = path.join(dir, 'senha.json');
@@ -579,4 +579,111 @@ test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limp
     enh.stop(hit2.session.id);
     assert.equal(enh.clearCache(), 1);
   } finally { rmSync(cacheDir, { recursive: true, force: true }); }
+});
+
+test('seek: alvo segura posição velha da TV e falha do comando desfaz', async () => {
+  const k = new Castor('');
+  k.call = async () => ({});
+  k.cast = { id: 'c1', phase: 'casting', position: 100, duration: 1000, seekTarget: null, seekAt: 0 };
+  await k.control('seek', 130);
+  assert.equal(k.cast.position, 130);
+  assert.equal(k.cast.seekTarget, 130);
+  applyUpdate(k.cast, { status: { casting: { playhead: { position: '101s' } } } });
+  assert.equal(k.cast.position, 130);
+  applyUpdate(k.cast, { status: { casting: { playhead: { position: '131s' } } } });
+  assert.equal(k.cast.position, 131);
+  assert.equal(k.cast.seekTarget, null);
+  k.call = async () => { throw new Error('x'); };
+  await assert.rejects(() => k.control('seek', 500));
+  assert.equal(k.cast.position, 131);
+  assert.equal(k.cast.seekTarget, null);
+});
+
+test('seek relativo via API: cliques seguidos somam do alvo e clampam', async () => {
+  const k = new Castor('');
+  const sent = [];
+  k.call = async (m, msg) => { sent.push(msg.position); return {}; };
+  k.cast = { id: 'c1', phase: 'casting', position: 100, duration: 1000, seekTarget: null, seekAt: 0 };
+  const app = createApp({ castor: k, auth, page: () => '<html>' });
+  let p;
+  await new Promise((r) => app.listen(0, '127.0.0.1', () => { p = app.address().port; r(); }));
+  const cookie = `midiatv=${auth.cookie()}`;
+  const go = (body) => new Promise((resolve, reject) => {
+    const req = http.request({ port: p, host: '127.0.0.1', path: '/api/seek', method: 'POST',
+      headers: { Host: `127.0.0.1:${p}`, 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${p}`, Cookie: cookie } },
+      async (res) => { let raw = ''; for await (const c of res) raw += c; resolve({ status: res.statusCode, body: raw }); });
+    req.on('error', reject);
+    req.end(JSON.stringify(body));
+  });
+  try {
+    assert.equal((await go({ by: 30 })).status, 200);
+    assert.equal((await go({ by: 30 })).status, 200);
+    assert.deepEqual(sent, ['130s', '160s']);
+    assert.equal((await go({ by: -5000 })).status, 200);
+    assert.equal(sent.at(-1), '0s');
+    assert.equal((await go({ position: 2000 })).status, 200);
+    assert.equal(sent.at(-1), '1000s');
+    k.cast.position = null; k.cast.seekTarget = null;
+    assert.equal((await go({ by: 30 })).status, 400);
+  } finally { app.close(); }
+});
+
+test('histórico: deduplica, persiste e limpa; último link fica salvo', () => {
+  const hfile = path.join(dir, 'history.json');
+  const h = new History(hfile);
+  h.record({ link: 'https://a.com/x', episode: 'ep1', title: 'Ep 1', number: 1, enhance: true, fast: false });
+  h.record({ link: 'https://a.com/x', episode: 'ep2', title: 'Ep 2', number: 2 });
+  h.record({ link: 'https://a.com/x', episode: 'ep1', title: 'Ep 1', number: 1, enhance: true });
+  assert.equal(h.items.length, 2);
+  assert.equal(h.items[0].episode, 'ep1');
+  assert.equal(h.lastLink, 'https://a.com/x');
+  const h2 = new History(hfile);
+  assert.equal(h2.items.length, 2);
+  assert.equal(h2.items[0].title, 'Ep 1');
+  h2.clear();
+  assert.equal(new History(hfile).items.length, 0);
+  assert.equal(new History(hfile).lastLink, 'https://a.com/x');
+});
+
+test('histórico na API: cast grava, state expõe e limpar esvazia', async () => {
+  const hist = new History(path.join(dir, 'hist-api.json'));
+  const castor2 = { device: { name: 'TV' }, cast: null, async start() {}, async control() {} };
+  const app = createApp({ castor: castor2, auth, page: () => '<html>', history: hist });
+  let p;
+  await new Promise((r) => app.listen(0, '127.0.0.1', () => { p = app.address().port; r(); }));
+  const cookie = `midiatv=${auth.cookie()}`;
+  const go = (url, body) => new Promise((resolve, reject) => {
+    const req = http.request({ port: p, host: '127.0.0.1', path: url, method: body === undefined ? 'GET' : 'POST',
+      headers: { Host: `127.0.0.1:${p}`, 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${p}`, Cookie: cookie } },
+      async (res) => { let raw = ''; for await (const c of res) raw += c; resolve({ status: res.statusCode, body: raw }); });
+    req.on('error', reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  try {
+    assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', title: 'Filme', number: 3 })).status, 200);
+    const st = JSON.parse((await go('/api/state')).body);
+    assert.equal(st.history.length, 1);
+    assert.deepEqual([st.history[0].link, st.history[0].title, st.history[0].number, st.history[0].enhance], ['https://a.com/v.mp4', 'Filme', 3, false]);
+    assert.equal(st.lastLink, 'https://a.com/v.mp4');
+    assert.equal((await go('/api/history/clear', {})).status, 200);
+    assert.equal(JSON.parse((await go('/api/state')).body).history.length, 0);
+  } finally { app.close(); }
+});
+
+test('fila: onCast avisa o histórico só quando o episódio entra na TV', async () => {
+  const castor = { cast: null, onEnded: null, async start(...a) { this.cast = { enhanceId: a[2].enhanceId, phase: 'casting' }; } };
+  const enhancer = { sessions: new Map(),
+    async prepare(url, opts) { const id = 'h' + url; const s = { id, progress: 100, phase: 'ready', queued: opts.queued }; this.sessions.set(id, s);
+      return { id, session: s, done: Promise.resolve({ id, url: 'http://x/' + id, duration: 100, mode: '480p' }) }; },
+    async start(url, opts) { return (await this.prepare(url, opts)).done; },
+    stop(id) { this.sessions.delete(id); } };
+  const q = new Queue({ castor, enhancer });
+  const seen = [];
+  q.onCast = (info) => seen.push(info.link);
+  q.autoPlay = false;
+  q.add({ link: 'L1', streamUrl: 'S1' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(seen, []);
+  await q.startPending();
+  assert.deepEqual(seen, ['L1']);
 });

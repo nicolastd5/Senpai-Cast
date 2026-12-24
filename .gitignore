@@ -1,5 +1,6 @@
 node_modules/
 senha.json
+history.json
 .cache/
 *.log
 .DS_Store

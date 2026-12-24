@@ -12,6 +12,7 @@ const CASTOR = process.env.CASTOR_API || 'http://127.0.0.1:8091';
 const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.html');
 const QRCODE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'qrcode.js');
 const PASSWORD_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'senha.json');
+const HISTORY_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'history.json');
 
 function lanAddress() {
   for (const list of Object.values(os.networkInterfaces()))
@@ -63,6 +64,33 @@ export class Auth {
   loginCookie() { return `midiatv=${this.cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`; }
 }
 
+// ---------- Histórico ----------
+// Episódios que tocaram na TV (mais recentes primeiro, sem repetir) e o último
+// link usado. Persiste em disco pra sobreviver a restart e valer no celular também.
+export class History {
+  constructor(file = null) {
+    this.file = file;
+    let saved = {};
+    if (file) { try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {} }
+    this.items = Array.isArray(saved.items) ? saved.items : [];
+    this.lastLink = typeof saved.lastLink === 'string' ? saved.lastLink : null;
+  }
+  save() {
+    if (!this.file) return;
+    try { fs.writeFileSync(this.file, JSON.stringify({ lastLink: this.lastLink, items: this.items }, null, 2)); } catch {}
+  }
+  link(url) { this.lastLink = url; this.save(); }
+  record({ link, episode, title, number, enhance, fast }) {
+    const key = `${link}|${episode ?? ''}`;
+    this.items = this.items.filter((it) => `${it.link}|${it.episode ?? ''}` !== key);
+    this.items.unshift({ link, episode: episode ?? null, title: title ?? null, number: number ?? null, enhance: !!enhance, fast: !!fast, at: Date.now() });
+    this.items = this.items.slice(0, 30);
+    this.lastLink = link;
+    this.save();
+  }
+  clear() { this.items = []; this.save(); }
+}
+
 // ---------- Castor ----------
 // Atualiza o estado do cast a partir de um evento do Watch.
 export function applyUpdate(cast, event) {
@@ -72,7 +100,15 @@ export function applyUpdate(cast, event) {
     if (phase) cast.phase = phase;
     const body = status[phase] ?? {};
     if (body.playhead) {
-      cast.position = body.playhead.position == null ? null : parseFloat(body.playhead.position);
+      let pos = body.playhead.position == null ? null : parseFloat(body.playhead.position);
+      // Depois de um Seek a TV ainda reporta a posição antiga por alguns segundos.
+      // Seguramos o alvo até o relato alcançá-lo (ou estourar o prazo), senão a
+      // barra volta e o próximo ±30s seria calculado em cima da posição velha.
+      if (cast.seekTarget != null && pos != null) {
+        if (Math.abs(pos - cast.seekTarget) <= 5 || Date.now() - cast.seekAt > 10_000) cast.seekTarget = null;
+        else pos = cast.seekTarget;
+      }
+      cast.position = pos;
       cast.duration = body.playhead.duration == null ? (cast.duration ?? null) : parseFloat(body.playhead.duration);
     }
     cast.paused = body.paused != null ? Boolean(body.paused) : (cast.paused ?? false);
@@ -130,7 +166,7 @@ export class Castor {
       source: streamUrl ? { stream: { url: streamUrl } } : sourceFor(url),
       preferences,
     });
-    this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null, enhanceMode: enhanceMode ?? null, offset: 0, posBase: 0, tickAt: Date.now() };
+    this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null, enhanceMode: enhanceMode ?? null, offset: 0, posBase: 0, tickAt: Date.now(), seekTarget: null, seekAt: 0 };
     this.watch(this.cast).catch(() => {});
   }
   // No enhance o Castor entrega o arquivo completo (read-once) e o Watch fecha
@@ -143,6 +179,7 @@ export class Castor {
     if (!c.paused) c.posBase += (now - c.tickAt) / 1000;
     c.tickAt = now;
     const pos = c.offset + c.posBase;
+    if (c.seekTarget != null && pos >= c.seekTarget) c.seekTarget = null;
     c.position = c.duration != null ? Math.min(pos, c.duration) : pos;
     if (c.duration != null && pos >= c.duration) { c.phase = 'ended'; this.onEnded?.(); }
   }
@@ -174,17 +211,28 @@ export class Castor {
     if (!cast || cast.phase === 'ended') throw new Error('Nada está tocando agora.');
     const method = { pause: 'Pause', resume: 'Resume', stop: 'Stop', seek: 'Seek' }[action];
     const message = { castId: cast.id };
-    if (action === 'seek') message.position = `${position}s`;
-    await this.call(`CastService/${method}`, message);
+    let undo = null;
+    if (action === 'seek') {
+      message.position = `${position}s`;
+      // O alvo é marcado antes do comando: cliques seguidos de ±30s precisam
+      // somar a partir do alvo anterior, não da posição que a TV ainda reporta.
+      undo = { position: cast.position, offset: cast.offset, posBase: cast.posBase, tickAt: cast.tickAt, seekTarget: cast.seekTarget ?? null, seekAt: cast.seekAt ?? 0 };
+      cast.seekTarget = position;
+      cast.seekAt = Date.now();
+      if (cast.enhanceId) { cast.offset = position; cast.posBase = 0; cast.tickAt = Date.now(); }
+      cast.position = position;
+    }
+    try {
+      await this.call(`CastService/${method}`, message);
+    } catch (e) {
+      if (undo) Object.assign(cast, undo);
+      throw e;
+    }
     if (action === 'pause') { this.tickEnhance(); cast.paused = true; }
     if (action === 'resume') { cast.tickAt = Date.now(); cast.paused = false; }
     // Para a sessão do cast atual — não a última preparada, que pode ser o
     // próximo da fila ainda transcodificando.
     if (action === 'stop') { cast.phase = 'ended'; this.enhancer?.stop(cast.enhanceId); }
-    if (action === 'seek') {
-      if (cast.enhanceId) { cast.offset = position; cast.posBase = 0; cast.tickAt = Date.now(); }
-      cast.position = position;
-    }
   }
 }
 
@@ -727,6 +775,7 @@ export class Queue {
     this.advancing = false;
     this.autoPlay = true;
     this.pending = null;
+    this.onCast = null;
     castor.onEnded = () => this.advance();
   }
   async cast(info, session) {
@@ -734,6 +783,7 @@ export class Queue {
     await this.castor.start(info.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
     if (oldId && oldId !== session.id) this.enhancer.stop(oldId);
     this.pending = null;
+    this.onCast?.(info);
   }
   async playNow(info) {
     this.clear();
@@ -872,8 +922,9 @@ function isLocalSocket(req) {
   return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
 }
 
-export function createApp({ castor, auth, page, enhancer }) {
+export function createApp({ castor, auth, page, enhancer, history = new History() }) {
   const queue = enhancer ? new Queue({ castor, enhancer }) : null;
+  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast });
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
     const send = (code, body, type = 'application/json; charset=utf-8') => {
@@ -913,7 +964,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
         const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
@@ -932,6 +983,7 @@ export function createApp({ castor, auth, page, enhancer }) {
         if (!queue) throw new HttpError(400, 'A fila precisa da melhoria de imagem.');
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        history.link(link);
         const resolved = await resolveLink(link, body.episode);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
@@ -948,11 +1000,13 @@ export function createApp({ castor, auth, page, enhancer }) {
       if (url === '/api/start') { const ok = await queue?.startPending(); return send(ok ? 200 : 400, JSON.stringify(ok ? { ok: true } : { error: 'Nada pronto pra iniciar.' })); }
       if (url === '/api/autoplay') { if (queue) queue.autoPlay = !!body.value; return send(200, JSON.stringify({ ok: true, autoPlay: queue ? queue.autoPlay : true })); }
       if (url === '/api/cache/clear') { const freed = enhancer?.clearCache() ?? 0; return send(200, JSON.stringify({ ok: true, freed })); }
+      if (url === '/api/history/clear') { history.clear(); return send(200, JSON.stringify({ ok: true })); }
       const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
       if (action === 'cast') {
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        history.link(link);
         const resolved = await resolveLink(link, body.episode);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         const { streamUrl, delivery, referer, format } = resolved;
@@ -969,10 +1023,21 @@ export function createApp({ castor, auth, page, enhancer }) {
           } else {
             await castor.start(link);
           }
+          history.record({ link, episode: body.episode, title: body.title, number: body.number, enhance: false, fast: false });
         }
       } else if (action === 'seek') {
-        const position = Number(body.position);
+        const c = castor.cast;
+        let position = Number(body.position);
+        if (body.by != null) {
+          // Pulo relativo: o servidor soma a partir da posição efetiva (o alvo
+          // do último seek, se a TV ainda não o alcançou), não o cliente.
+          const by = Number(body.by);
+          const base = c?.seekTarget != null && Date.now() - c.seekAt < 10_000 ? c.seekTarget : c?.position;
+          if (!Number.isFinite(by) || base == null) throw new HttpError(400, 'O vídeo ainda não tem posição pra pular.');
+          position = Math.max(0, base + by);
+        }
         if (!Number.isFinite(position) || position < 0) throw new HttpError(400, 'Posição inválida.');
+        if (c?.duration != null) position = Math.min(position, c.duration);
         await castor.control('seek', position);
       } else {
         await castor.control(action);
@@ -995,7 +1060,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const castor = new Castor();
   const enhancer = new Enhancer({ port: PORT });
   castor.enhancer = enhancer;
-  const server = createApp({ castor, auth, enhancer, page: () => fs.readFileSync(PAGE, 'utf8') });
+  const server = createApp({ castor, auth, enhancer, history: new History(HISTORY_FILE), page: () => fs.readFileSync(PAGE, 'utf8') });
   server.on('error', (error) => {
     console.error(error.code === 'EADDRINUSE' ? `A porta ${PORT} já está em uso. O MIDIATV já deve estar aberto.` : error);
     process.exit(1);
