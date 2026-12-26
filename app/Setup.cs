@@ -23,10 +23,10 @@ sealed class Setup
 
     public Setup(string root) { Root = root; }
 
-    public bool HasNode => File.Exists(NodeExe) || Which("node") != null;
-    public bool HasFfmpeg => File.Exists(FfmpegExe) || Which("ffmpeg") != null;
+    public bool HasNode => File.Exists(NodeExe) || Which("node.exe") != null;
+    public bool HasFfmpeg => File.Exists(FfmpegExe) || Which("ffmpeg.exe") != null;
     public bool HasCastor => File.Exists(CastorExe);
-    public bool HasGit => Which("git") != null;
+    public bool HasGit => Which("git.exe") != null;
     public bool Ready => HasNode && HasFfmpeg && HasCastor;
 
     static string? Which(string exe)
@@ -35,7 +35,7 @@ sealed class Setup
         foreach (var dir in path.Split(';'))
         {
             if (string.IsNullOrWhiteSpace(dir)) continue;
-            try { var f = Path.Combine(dir.Trim(), exe + ".exe"); if (File.Exists(f)) return f; } catch { }
+            try { var f = Path.Combine(dir.Trim(), exe); if (File.Exists(f)) return f; } catch { }
         }
         return null;
     }
@@ -62,7 +62,8 @@ sealed class Setup
         while ((n = await src.ReadAsync(buf, ct)) > 0) await fs.WriteAsync(buf.AsMemory(0, n), ct);
     }
 
-    static string TempDir() => Path.Combine(Path.GetTempPath(), "senpaicast-" + Guid.NewGuid().ToString("N"));
+    // Ao lado do destino: mover uma pasta de um disco para outro não funciona no Windows.
+    string TempDir() => Path.Combine(ToolsDir, "tmp-" + Guid.NewGuid().ToString("N"));
 
     async Task InstallNode(CancellationToken ct)
     {
@@ -89,9 +90,10 @@ sealed class Setup
         try { Directory.Delete(tmp, true); File.Delete(zip); } catch { }
     }
 
-    async Task NpmInstall(CancellationToken ct, IProgress<string> log)
+    public async Task NpmInstall(CancellationToken ct, IProgress<string> log)
     {
-        var npm = File.Exists(NpmCmd) ? NpmCmd : "npm.cmd";
+        // Caminho completo: chamado só pelo nome, o npm.cmd procura a si mesmo na pasta do app.
+        var npm = File.Exists(NpmCmd) ? NpmCmd : Which("npm.cmd") ?? throw new Exception("Não encontrei o npm. Reinstale o Node.js e tente de novo.");
         var psi = new ProcessStartInfo
         {
             FileName = npm, Arguments = "install", WorkingDirectory = Root,

@@ -103,6 +103,7 @@ sealed class PlayerForm : Form
         b.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
         b.Cursor = Cursors.Hand;
         b.Margin = new Padding(3);
+        b.Height = 34;
     }
 
     void ApplyLayout()

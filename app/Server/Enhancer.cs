@@ -73,15 +73,29 @@ sealed class Enhancer
     public Task<string[]> Encoder() => _encoder ??= PickEncoder();
     async Task<string[]> PickEncoder()
     {
+        var gpu = GpuName();
+        var pick = Encoders[^1];
         // Grava meio segundo de teste: o ffmpeg lista os encoders mesmo sem a placa.
         foreach (var e in Encoders[..^1])
         {
             var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=1280x720:r=24:d=0.5", "-pix_fmt", "yuv420p" };
             args.AddRange(e);
             args.AddRange(new[] { "-f", "null", "-" });
-            try { if ((await RunCapture(Ffmpeg, args, timeoutMs: 15_000)).code == 0) return e; } catch { }
+            try { if ((await RunCapture(Ffmpeg, args, timeoutMs: 15_000)).code == 0) { pick = e; break; } } catch { }
         }
-        return Encoders[^1];
+        Hardware = new { gpu = await gpu, encoder = pick[1] };
+        return pick;
+    }
+
+    public object? Hardware { get; private set; } // só se sabe depois da primeira melhoria
+
+    // A placa em que o Vulkan roda os filtros; null se ele só achou o processador.
+    async Task<string?> GpuName()
+    {
+        var log = "";
+        try { log = (await RunCapture(Ffmpeg, new[] { "-hide_banner", "-v", "verbose", "-nostdin", "-init_hw_device", "vulkan=vk", "-f", "lavfi", "-i", "color=s=64x64:d=0.05", "-f", "null", "-" }, timeoutMs: 15_000)).stderr; } catch { }
+        var m = System.Text.RegularExpressions.Regex.Match(log, @"Device \d+ selected: (.+) \((\w+)\) \(0x");
+        return m.Groups[2].Value == "software" ? null : m.Success ? m.Groups[1].Value : "modelo não identificado";
     }
 
     public string Url(string id) => $"http://127.0.0.1:{Port}/hls/{id}/index.m3u8";

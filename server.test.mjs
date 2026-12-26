@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -398,11 +398,21 @@ test('Anime4K: duração conhecida não é apagada por playhead sem duração', 
   assert.equal(c.position, 10);
 });
 
+test('Anime4K: mostra a placa que roda os filtros, ou o processador', () => {
+  const line = (d) => `[Vulkan @ 0] GPU listing:\n[Vulkan @ 0]     0: ${d}\n[Vulkan @ 0] Device 0 selected: ${d}\n`;
+  assert.equal(parseGpu(line('NVIDIA GeForce RTX 2060 SUPER (discrete) (0x1f06)')), 'NVIDIA GeForce RTX 2060 SUPER');
+  assert.equal(parseGpu(line('Intel(R) UHD Graphics 770 (integrated) (0x4680)')), 'Intel(R) UHD Graphics 770');
+  assert.equal(parseGpu(line('llvmpipe (LLVM 19.1.7, 256 bits) (software) (0x0)')), null);
+  assert.equal(parseGpu(''), 'modelo não identificado');
+});
+
 test('Anime4K: grava com NVIDIA, AMD ou processador, nessa ordem, testando uma vez só', async () => {
   const pick = async (works) => {
     const enh = new Enhancer({ port: 8090 }), tried = [];
     enh.canEncode = async (e) => { tried.push(e[1]); return works.includes(e[1]); };
+    enh.gpuName = async () => 'RTX';
     await enh.encoder();
+    assert.deepEqual(enh.hardware, { gpu: 'RTX', encoder: tried.find((e) => works.includes(e)) ?? 'libx264' });
     return [(await enh.encoder())[1], tried];
   };
   assert.deepEqual(await pick(['h264_nvenc', 'h264_amf']), ['h264_nvenc', ['h264_nvenc']]);
@@ -893,6 +903,25 @@ test('melhoria: parar enquanto a TV abre o vídeo também para a TV', async () =
   q.cancelAll();
   await playing;
   assert.equal(castor.cast.phase, 'ended');
+});
+
+test('assistir no PC: devolve o arquivo melhorado sem mexer na TV nem na fila', async () => {
+  const { castor, enhancer, q, played, prepared } = fakes();
+  const prepare = enhancer.prepare;
+  enhancer.prepare = async function (url, opts) { const r = await prepare.call(this, url, opts); this.sessions.get(r.id).dir = 'cache-' + url; return r; };
+  const seen = [];
+  q.onCast = (i) => seen.push(i.link);
+  await castor.start('na-tv', 'x', { duration: 99 });
+  q.add({ ...ep('ep2'), cacheKey: 'k2' });
+  assert.equal(await q.watch({ ...ep('ep1'), cacheKey: 'k1' }), path.join('cache-ep1', 'index.m3u8'));
+  assert.equal(await q.watch({ ...ep('ep2'), cacheKey: 'k2' }), path.join('cache-ep2', 'index.m3u8'));
+  assert.deepEqual(prepared, ['ep2', 'ep1']); // o ep2 já vinha sendo preparado pela fila
+  assert.deepEqual(played, ['na-tv']);
+  assert.deepEqual(seen, ['ep1', 'ep2']);
+  assert.equal(q.status()[0].ready, true);
+  const third = q.watch({ ...ep('ep3'), cacheKey: 'k3' });
+  assert.equal(q.cancelAll(), true);
+  assert.equal(await third, null);
 });
 
 test('fila: o que entra durante a melhoria espera a vez', async () => {

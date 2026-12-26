@@ -88,15 +88,15 @@
   #qlist .name { flex:1; }
   #pending { background:var(--panel); border-radius:6px; padding:.8rem; display:grid; gap:.7rem; margin-bottom:.6rem; }
 
-  #history { container-type:inline-size; }
+  .againbox { flex:1; min-width:0; container-type:inline-size; } /* mede só o espaço que sobra dos botões */
   #histlist .row { padding-right:.4rem; }
   #histlist .row:hover { background:var(--panel); }
-  .again { flex:1; min-width:0; min-height:44px; padding:.4rem .8rem; background:none; font-weight:400; text-align:left; white-space:normal; display:grid; grid-template-columns:1.8rem minmax(0,1fr); justify-content:stretch; gap:0 .8rem; }
+  .again { width:100%; min-height:44px; padding:.4rem .8rem; background:none; font-weight:400; text-align:left; white-space:normal; display:grid; grid-template-columns:1.8rem minmax(0,1fr); justify-content:stretch; gap:0 .8rem; }
   .again:hover:not(:disabled) { background:none; }
   .again .name { font-weight:600; }
   .again .meta { grid-column:2; display:flex; flex-wrap:wrap; gap:0 .9rem; color:var(--dim); font-size:.87rem; }
   .again .meta span:empty { display:none; }
-  @container (min-width:720px) {
+  @container (min-width:610px) {
     .again { grid-template-columns:1.8rem minmax(0,1fr) 9.5rem 5.5rem 8.5rem 3rem; }
     .again .meta { display:contents; }
     .again .meta span { color:var(--dim); font-size:.9rem; }
@@ -114,7 +114,7 @@
   /* ---- Tocador: barra embaixo no PC, cartão no topo no celular ---- */
   #player { position:fixed; z-index:4; inset:auto 0 0; min-height:92px; padding:.7rem 2rem; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr); align-items:center; gap:2rem; background:var(--panel); border-top:1px solid var(--line); }
   #now { font-weight:600; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
-  #site { color:var(--dim); font-size:.9rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #site { color:var(--dim); font-size:.9rem; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
   .transport { display:flex; justify-content:center; gap:.5rem; }
   #toggle { min-width:8.2rem; }
   .seek { display:flex; align-items:center; gap:.7rem; color:var(--dim); font-size:.87rem; font-variant-numeric:tabular-nums; }
@@ -182,7 +182,6 @@
     #player { position:static; margin:0 1rem 1.5rem; padding:1.1rem; border:0; border-radius:10px; grid-template-columns:minmax(0,1fr); gap:1.1rem; }
     body[data-view=pc] #player { display:none; }
     #now { font-size:1.25rem; line-height:1.25; -webkit-line-clamp:3; }
-    #site { white-space:normal; }
     #controls { display:flex; flex-direction:column-reverse; gap:.7rem; }
     .transport button { flex:1; min-height:64px; font-size:1.05rem; padding:.4rem; }
     .transport #toggle { flex:1.6; min-width:0; }
@@ -268,6 +267,7 @@
       <div class="sendrow">
         <input id="link" type="url" inputmode="url" placeholder="Cole o link do episódio" aria-label="Link do vídeo" autocomplete="off" required>
         <button class="go" id="sendgo" value="cast">Passar na TV</button>
+        <button id="sendpc" value="watch" title="Melhora a imagem e abre no player, sem usar a TV" hidden>Assistir no PC</button>
         <button id="sendq" value="queue">Pôr na fila</button>
       </div>
       <div class="opts">
@@ -357,7 +357,7 @@ const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
 const inApp = !!(window.chrome && window.chrome.webview);
 const openPlayer = (files) => { if (inApp) window.chrome.webview.postMessage({ action: 'player', files }); };
 // O menu é o mesmo da bandeja, desenhado pelo app: player, dependências, atualização, versão e sair.
-$('menubtn').hidden = !inApp;
+$('menubtn').hidden = $('sendpc').hidden = !inApp;
 if (inApp) document.addEventListener('pointerdown', () => window.chrome.webview.postMessage({ action: 'closemenu' }));
 $('menubtn').onclick = (e) => {
   const r = e.currentTarget.getBoundingClientRect(), k = devicePixelRatio;
@@ -406,6 +406,7 @@ async function post(path, body = {}) {
     const r = await fetch('/api/' + path, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error);
+    if (d.file) openPlayer([{ path: d.file, label: body.title ? epName(body) : hostOf(body.url) }]);
     return d;
   } catch (e) {
     $('msg').textContent = e instanceof TypeError ? OFFLINE : e.message;
@@ -469,7 +470,7 @@ function render() {
 function renderTv(c, enh, q) {
   const active = !!c && c.phase !== 'ended' && c.phase !== 'failed';
   const loading = active && (c.phase !== 'casting' || c.position == null);
-  $('sendhint').textContent = q.length ? 'Passar na TV agora esvazia a fila.' : 'Na fila, a imagem é sempre melhorada.';
+  $('sendhint').textContent = q.length ? 'Passar na TV agora esvazia a fila.' : inApp ? 'Na fila e no PC, a imagem é sempre melhorada.' : 'Na fila, a imagem é sempre melhorada.';
   $('failed').textContent = [c?.phase === 'failed' ? `O último vídeo não abriu. ${c.error ?? ''}` : '', state.queueError].filter(Boolean).join(' ');
   $('failed').hidden = !$('failed').textContent;
   $('player').hidden = !active && !enh;
@@ -482,7 +483,7 @@ function renderTv(c, enh, q) {
   if (!active) {
     if (enh) {
       $('now').textContent = `Melhorando a imagem, ${enh.progress}%`;
-      $('site').textContent = 'O PC processa o episódio inteiro antes de enviar.';
+      $('site').textContent = hwText() || 'O PC processa o episódio inteiro antes de começar.';
     }
     return;
   }
@@ -490,7 +491,7 @@ function renderTv(c, enh, q) {
   // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
   const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
   $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : h?.title ? epName(h) : hostOf(c.url);
-  $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : ''].filter(Boolean).join(', ');
+  $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : '', enh ? `melhorando outro vídeo, ${enh.progress}%` : ''].filter(Boolean).join(', ');
   $('bar').disabled = !c.duration;
   if (!loading && !dragging) {
     $('bar').max = c.duration ?? 0;
@@ -506,6 +507,11 @@ function paintBar() {
   $('pos').textContent = clock(+b.value);
   b.setAttribute('aria-valuetext', clock(+b.value));
 }
+// O filtro roda sempre na placa (Vulkan); a gravação cai para o processador sem NVIDIA ou AMD.
+const hwText = () => {
+  const h = state.hardware;
+  return !h ? '' : !h.gpu ? 'Processador, sem placa de vídeo compatível' : `Placa de vídeo: ${h.gpu}${h.encoder === 'libx264' ? '. Gravação: processador' : ''}`;
+};
 const epName = (it) => `${it.number != null ? it.number + '. ' : ''}${it.title ?? 'Episódio'}`;
 
 function renderQueue(q, pending) {
@@ -513,11 +519,11 @@ function renderQueue(q, pending) {
   if (pending) $('pendinglabel').textContent = `Pronto: ${epName(pending)}`;
   $('qclear').hidden = !q.length;
   $('qempty').hidden = !!q.length || !!pending;
-  if (!changed($('qlist'), q)) return;
+  if (!changed($('qlist'), [q, state.hardware])) return;
   $('qlist').replaceChildren(...q.map((it, i) => {
     const row = el('div', 'row'), name = el('div', 'name', it.title ?? 'Episódio');
     if (it.number != null) row.append(el('span', 'num', it.number));
-    name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? `Preparando, ${it.progress}%` : 'Esperando'));
+    name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? [`Preparando, ${it.progress}%`, hwText()].filter(Boolean).join('. ') : 'Esperando'));
     const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Tirar da fila: ${epName(it)}`);
     rm.onclick = () => post('queue/remove', { index: i });
     row.append(name, rm);
@@ -544,12 +550,19 @@ function renderHistory(hist) {
     again.onclick = () => play('cast');
     const add = el('button', 'plain', 'Pôr na fila'); add.setAttribute('aria-label', `Pôr na fila: ${name.textContent}`);
     add.onclick = () => play('queue');
-    row.append(again, add);
+    const box = el('div', 'againbox'); box.append(again);
+    row.append(box);
+    if (inApp) {
+      const pc = el('button', 'plain', 'Assistir no PC'); pc.setAttribute('aria-label', `Assistir no PC: ${name.textContent}`);
+      pc.onclick = () => play('watch');
+      row.append(pc);
+    }
+    row.append(add);
     return row;
   }));
 }
 
-// ---- Escolha de episódio (path: 'cast' ou 'queue', conforme o botão usado) ----
+// ---- Escolha de episódio (path: 'cast', 'watch' ou 'queue', conforme o botão usado) ----
 function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); }
 $('epsclose').onclick = hideEpisodes;
 function showEpisodes({ title, episodes }, url, path) {
@@ -621,13 +634,14 @@ function renderLocalJobs(jobs) {
   $('jobbadge').textContent = running ? running.progress + '%' : '';
   $('jobs').hidden = !jobs.length;
   $('localclear').hidden = jobs.every(live);
-  if (!changed($('localjobs'), jobs)) return;
+  if (!changed($('localjobs'), [jobs, state.hardware])) return;
   $('localjobs').replaceChildren(...jobs.map((j) => {
     const row = el('div', 'job'), acts = el('div', 'acts');
     const act = (label, cls, fn) => { const b = el('button', cls, label); b.onclick = fn; acts.append(b); };
     row.append(el('strong', '', j.name));
     row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:`Melhorando, ${j.progress}%`, ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
     if (j.mode && live(j)) row.append(el('span', 'hint', j.mode));
+    if (j.phase === 'transcoding' && hwText()) row.append(el('span', 'hint', hwText()));
     if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
     if (live(j)) act('Cancelar', 'stop', () => post('local/cancel', { id: j.id }));
     if (j.phase === 'ready' && inApp) {
@@ -644,11 +658,11 @@ $('auth').onsubmit = async (e) => { e.preventDefault(); if (await post(state.set
 $('send').onsubmit = async (e) => {
   e.preventDefault();
   const btn = e.submitter ?? $('sendgo'), path = btn.value, label = btn.textContent, url = $('link').value;
-  $('sendgo').disabled = $('sendq').disabled = true; btn.textContent = 'Enviando…';
+  $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = true; btn.textContent = path === 'watch' ? 'Preparando…' : 'Enviando…';
   const data = await post(path, { url, enhance: $('enhance').checked, fast: $('fast').checked, audio: radio('audio') });
   if (data?.choose) showEpisodes(data.choose, url, path);
   else if (data) { hideEpisodes(); $('link').value = ''; }
-  $('sendgo').disabled = $('sendq').disabled = false; btn.textContent = label;
+  $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = false; btn.textContent = label;
 };
 $('skip').onclick = async () => {
   $('skip').disabled = true; $('skip').textContent = 'Pulando…';

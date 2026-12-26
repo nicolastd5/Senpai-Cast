@@ -10,6 +10,7 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 
 - **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Em outras páginas, o Castor tenta achar o vídeo sozinho.
 - **Melhora a imagem.** Usa Anime4K na placa de vídeo, com saída até 1080p para a TV. O modo rápido termina antes, com menos qualidade.
+- **Assiste no próprio PC.** No aplicativo, **Assistir no PC** melhora o episódio do site e abre no player, sem usar a TV.
 - **Prepara o próximo episódio.** A fila processa o seguinte enquanto o atual passa e avança sozinha.
 - **Escolhe dublado ou legendado**, quando o episódio tem os dois.
 - **Grava a legenda no vídeo.** Legendas embutidas em MKV aparecem em qualquer TV.
@@ -28,7 +29,7 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 
 O aplicativo baixa sozinho o ffmpeg, o Castor e o Node.js na primeira execução, se faltarem.
 
-A melhoria de imagem grava o vídeo com a placa NVIDIA, a AMD ou o processador, o primeiro que funcionar nessa ordem. Placas Intel usam o processador, que pode ser mais lento. **O caminho da AMD ainda não foi testado em uma placa de verdade:** se você tem uma, conte como foi nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues).
+A melhoria de imagem grava o vídeo com a placa NVIDIA, a AMD ou o processador, o primeiro que funcionar nessa ordem. Placas Intel usam o processador, que pode ser mais lento. A tela mostra o que está em uso durante a melhoria. **O caminho da AMD ainda não foi testado em uma placa de verdade:** se você tem uma, conte como foi nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues).
 
 ## Instalar
 

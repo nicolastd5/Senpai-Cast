@@ -130,6 +130,7 @@ sealed class MidiServer
                 enhancing = main != null ? new { progress = main.Progress, mode = (string?)main.Mode } : _queue.Busy ? new { progress = 0, mode = (string?)null } : null,
                 queue = _queue.Status(),
                 queueError = _queue.Error,
+                hardware = _enh.Hardware,
                 autoPlay = _queue.AutoPlay,
                 pending = _queue.Pending != null ? new { title = _queue.Pending.Value.info.Title, number = _queue.Pending.Value.info.Number } : null,
                 cache = new { count = ci.count, bytes = ci.bytes },
@@ -193,20 +194,22 @@ sealed class MidiServer
                 if (url == "/api/local/cancel") { _local.Cancel(Str(body, "id") ?? ""); return Send(new { ok = true }); }
                 if (url == "/api/local/clear") { _local.ClearDone(); return Send(new { ok = true }); }
 
-                var action = Regex.Match(url, @"^/api/(cast|pause|resume|stop|seek)$");
+                var action = Regex.Match(url, @"^/api/(cast|watch|pause|resume|stop|seek)$");
                 if (!action.Success) throw new HttpErr(404, "Não encontrado.");
                 var act = action.Groups[1].Value;
-                if (act == "cast")
+                if (act is "cast" or "watch")
                 {
                     var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
                     _history.Link(link);
                     var episode = Str(body, "episode");
                     var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"));
                     if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
-                    if (Bool(body, "enhance"))
+                    if (Bool(body, "enhance") || act == "watch")
                     {
                         if (resolved.StreamUrl == null) throw new HttpErr(400, "A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
-                        await _queue.PlayNow(new QueueItem { Link = link, Episode = episode, StreamUrl = resolved.StreamUrl, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"), Fast = Bool(body, "fast"), Audio = Str(body, "audio"), CacheKey = Resolvers.CacheKeyFor(link, episode, Bool(body, "fast"), Str(body, "audio")) });
+                        var item = new QueueItem { Link = link, Episode = episode, StreamUrl = resolved.StreamUrl, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"), Fast = Bool(body, "fast"), Audio = Str(body, "audio"), CacheKey = Resolvers.CacheKeyFor(link, episode, Bool(body, "fast"), Str(body, "audio")) };
+                        if (act == "watch") return Send(new { ok = true, file = await _queue.Watch(item) });
+                        await _queue.PlayNow(item);
                     }
                     else
                     {

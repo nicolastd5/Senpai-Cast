@@ -131,6 +131,15 @@ await Task.Delay(1800);
 Check(castor.Cast!.Url.EndsWith("ep5") && Played("ep5"), "trocar de episódio desiste do anterior");
 
 (castor, queue) = New();
+await queue.PlayNow(Ready("na-tv", 600));
+queue.Add(Ready("ep8", 600));
+var watched = await queue.Watch(Ready("ep9", 600));
+Check(File.Exists(watched) && watched!.Contains("ep9") && Played("na-tv") && JsonSerializer.Serialize(queue.Status()).Contains("ep8"), "Assistir no PC devolve o arquivo sem mexer na TV nem na fila");
+var gone = queue.Watch(Broken("lento"));
+await Task.Delay(200);
+Check(queue.CancelAll() && await gone == null, "Parar cancela o que ia ser assistido no PC");
+
+(castor, queue) = New();
 tvOn = false;
 queue.Add(Ready("ep6", 600)); queue.Add(Ready("ep7", 600));
 Check(await Until(() => queue.Pending != null) && queue.Pending!.Value.info.Title == "ep6", "TV desligada guarda o episódio pronto");
@@ -144,5 +153,15 @@ var local = new LocalEnhancer(new Enhancer(root, ffmpeg: "nao-existe", ffprobe: 
 local.Add(video, false, 1080);
 Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(good) == "cópia boa", "falhar preserva a cópia melhorada que já existia");
 
+// Usa a internet: instala o Castor como a tela Dependências, com o npm que já está no PC.
+var clean = Directory.CreateDirectory(Path.Combine(root, "pasta nova")).FullName;
+foreach (var f in new[] { "package.json", "package-lock.json" }) File.Copy(Path.Combine(repo, f), Path.Combine(clean, f));
+var setup = new SenpaiCast.Setup(clean);
+var log = new List<string>();
+try { await setup.NpmInstall(default, new Log(log.Add)); } catch (Exception e) { log.Add(e.Message); }
+Check(setup.HasCastor, "instala o Castor em uma pasta nova" + (setup.HasCastor ? "" : ": " + string.Join(" ", log)));
+
 try { Directory.Delete(root, true); } catch { }
 Environment.Exit(0);
+
+sealed class Log(Action<string> write) : IProgress<string> { public void Report(string line) => write(line); }

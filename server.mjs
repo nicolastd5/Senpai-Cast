@@ -480,6 +480,11 @@ const ENCODERS = [
   ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high'],
 ];
 
+export function parseGpu(log) {
+  const [, name, type] = /Device \d+ selected: (.+) \((\w+)\) \(0x/.exec(log) ?? [];
+  return type === 'software' ? null : name ?? 'modelo não identificado';
+}
+
 export class Enhancer {
   constructor({ port = PORT, ffmpeg = toolBin('ffmpeg'), ffprobe = toolBin('ffprobe'), shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k'), cacheDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache') } = {}) {
     this.port = port;
@@ -497,6 +502,7 @@ export class Enhancer {
     };
     this.sessions = new Map();
     this.current = null;
+    this.hardware = null; // só se sabe depois da primeira melhoria
   }
   // Grava meio segundo de teste: o ffmpeg lista os encoders mesmo sem a placa.
   canEncode(encoder) {
@@ -509,9 +515,22 @@ export class Enhancer {
   // Testa uma vez por execução; o processador é o último e dispensa teste.
   encoder() {
     return this.encoderPick ??= (async () => {
-      for (const e of ENCODERS.slice(0, -1)) if (await this.canEncode(e)) return e;
-      return ENCODERS.at(-1);
+      const gpu = this.gpuName();
+      let pick = ENCODERS.at(-1);
+      for (const e of ENCODERS.slice(0, -1)) if (await this.canEncode(e)) { pick = e; break; }
+      this.hardware = { gpu: await gpu, encoder: pick[1] };
+      return pick;
     })();
+  }
+  // A placa em que o Vulkan roda os filtros; null se ele só achou o processador.
+  gpuName() {
+    return new Promise((resolve) => {
+      const p = spawn(this.ffmpeg, ['-hide_banner', '-v', 'verbose', '-nostdin', '-init_hw_device', 'vulkan=vk', '-f', 'lavfi', '-i', 'color=s=64x64:d=0.05', '-f', 'null', '-'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], timeout: 15_000 });
+      let log = '';
+      p.stderr.on('data', (d) => { log += d; });
+      p.on('error', () => resolve(parseGpu('')));
+      p.on('close', () => resolve(parseGpu(log)));
+    });
   }
   // A cadeia do Anime4K é calibrada pela resolução da fonte: ≥900p restaura
   // linhas, ≥600p suaviza, abaixo disso faz denoise+upscale (fonte bem comprimida).
@@ -1047,6 +1066,33 @@ export class Queue {
     catch (e) { if (!job.cancelled) throw e; }
     finally { this.kick(); }
   }
+  // Melhora e devolve o arquivo para o player do app, sem mexer na TV nem na fila.
+  async watch(info) {
+    if (this.job) {
+      if (this.job === this.preparing) this.preparing = null;
+      this.job.cancel();
+    }
+    // Se o próximo da fila é o mesmo episódio, aproveita o preparo dele.
+    const next = this.preparing;
+    const job = next && !next.error && next.item.cacheKey === info.cacheKey ? next : this.prepare(info);
+    this.job = job;
+    this.error = null;
+    job.queued = false;
+    this.showProgress(job);
+    try {
+      const { id } = await job.done;
+      const file = path.join(this.enhancer.sessions.get(id).dir, 'index.m3u8');
+      if (job !== this.preparing) this.enhancer.stop(id); // o arquivo fica no cache
+      this.onCast?.(info);
+      return file;
+    } catch (e) {
+      if (!job.cancelled) throw e;
+      return null;
+    } finally {
+      if (this.job === job) this.job = null;
+      this.kick();
+    }
+  }
   async startPending() {
     if (!this.pending) return false;
     const { info, session } = this.pending;
@@ -1231,7 +1277,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
         const enhancing = main ? { progress: main.progress, mode: main.mode } : queue?.job ? { progress: 0, mode: null } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, hardware: enhancer?.hardware ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method === 'GET' && url === '/api/local/list') {
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
@@ -1281,19 +1327,21 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       }
       if (url === '/api/local/cancel') { local?.cancel(body.id); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/local/clear') { local?.clearDone(); return send(200, JSON.stringify({ ok: true })); }
-      const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
+      const action = /^\/api\/(cast|watch|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
-      if (action === 'cast') {
+      if (action === 'cast' || action === 'watch') {
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
         history.link(link);
         const resolved = await resolveLink(link, body.episode, body.audio);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         const { streamUrl, delivery, referer, format } = resolved;
-        if (body.enhance) {
+        if (body.enhance || action === 'watch') {
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) });
+          const item = { link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) };
+          if (action === 'watch') return send(200, JSON.stringify({ ok: true, file: await queue.watch(item) }));
+          await queue.playNow(item);
         } else {
           queue?.cancelAll();
           enhancer?.stop();

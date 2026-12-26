@@ -111,6 +111,39 @@ sealed class Queue
         finally { Kick(); }
     }
 
+    // Melhora e devolve o arquivo para o player do app, sem mexer na TV nem na fila.
+    public async Task<string?> Watch(QueueItem info)
+    {
+        Job job;
+        lock (_gate)
+        {
+            if (_job != null)
+            {
+                if (_job == _preparing) _preparing = null;
+                Cancel(_job);
+            }
+            // Se o próximo da fila é o mesmo episódio, aproveita o preparo dele.
+            _job = job = _preparing is { Error: null } next && next.Item.CacheKey == info.CacheKey ? next : Prepare(info);
+            Error = null;
+        }
+        job.Queued = false;
+        ShowProgress(job);
+        try
+        {
+            var session = await job.Done.Task;
+            var file = Path.Combine(_enh.Sessions[session.Id].Dir, "index.m3u8");
+            if (job != _preparing) _enh.Stop(session.Id); // o arquivo fica no cache
+            OnCast?.Invoke(info);
+            return file;
+        }
+        catch when (job.Cancelled) { return null; }
+        finally
+        {
+            lock (_gate) if (_job == job) _job = null;
+            Kick();
+        }
+    }
+
     public async Task<bool> StartPending()
     {
         if (Pending == null) return false;
