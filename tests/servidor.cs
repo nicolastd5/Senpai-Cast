@@ -162,7 +162,9 @@ Check(castor.Cast!.Url.EndsWith("ep5") && Played("ep5"), "trocar de episódio de
 (castor, queue) = New();
 await queue.PlayNow(Ready("na-tv", 600));
 queue.Add(Ready("ep8", 600));
-var watched = await queue.Watch(Ready("ep9", 600));
+var ep9 = Ready("ep9", 600);
+var watched = await queue.Watch(ep9);
+Check(ep9.Mode == "720p → 1080p" && new SourceInfo(null, 800, null, "", "", 1920).Lines == 1080 && new SourceInfo(null, 480, null, "", "", 640).Lines == 480, "mostra a qualidade original e a de saída, mesmo em vídeo de cinema");
 Check(File.Exists(watched) && watched!.Contains("ep9") && Played("na-tv") && JsonSerializer.Serialize(queue.Status()).Contains("ep8"), "Assistir no PC devolve o arquivo sem mexer na TV nem na fila");
 var gone = queue.Watch(Broken("lento"));
 await Task.Delay(200);

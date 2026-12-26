@@ -122,7 +122,7 @@
   /* ---- Tocador: barra embaixo no PC, cartão no topo no celular ---- */
   #player { position:fixed; z-index:4; inset:auto 0 0; min-height:92px; padding:.7rem 2rem; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr); align-items:center; gap:2rem; background:var(--panel); border-top:1px solid var(--line); }
   #now { font-weight:600; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
-  #site { color:var(--dim); font-size:.9rem; overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+  #site { color:var(--dim); font-size:.9rem; display:flex; flex-wrap:wrap; gap:0 .9rem; }
   .transport { display:flex; justify-content:center; gap:.5rem; }
   #toggle { min-width:8.2rem; }
   .seek { display:flex; align-items:center; gap:.7rem; color:var(--dim); font-size:.87rem; font-variant-numeric:tabular-nums; }
@@ -288,6 +288,7 @@
       </div>
       <fieldset class="engines" aria-label="Método de melhoria" data-name="engine"></fieldset>
       <div class="opts">
+        <span class="hint">Qualidade de saída</span>
         <fieldset class="seg" aria-label="Qualidade da imagem melhorada" title="Na TV, o máximo é 1080p. 1440p e 4K valem para Assistir no PC.">
           <label><input type="radio" name="quality" value="720"><span>720p</span></label>
           <label><input type="radio" name="quality" value="1080"><span>1080p</span></label>
@@ -348,7 +349,7 @@
       <section aria-label="Opções do arquivo">
         <div class="head"><h2>Como salvar</h2></div>
         <fieldset class="engines" aria-label="Método de melhoria" data-name="localengine"></fieldset>
-        <div class="field"><span>Resolução</span>
+        <div class="field"><span>Qualidade de saída</span>
           <fieldset class="seg" aria-label="Resolução">
             <label><input type="radio" name="localquality" value="1080"><span>1080p</span></label>
             <label><input type="radio" name="localquality" value="1440"><span>1440p</span></label>
@@ -445,7 +446,7 @@ async function post(path, body = {}) {
     const r = await fetch('/api/' + path, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error);
-    if (d.file) openPlayer([{ path: d.file, label: body.title ? epName(body) : hostOf(body.url) }]);
+    if (d.file) openPlayer([{ path: d.file, label: [body.title ? epName(body) : hostOf(body.url), quality(d.mode)].filter(Boolean).join(' - ') }]);
     return d;
   } catch (e) {
     $('msg').textContent = e instanceof TypeError ? OFFLINE : e.message;
@@ -522,7 +523,7 @@ function renderTv(c, enh, q) {
   if (!active) {
     if (enh) {
       $('now').textContent = [`Melhorando a imagem, ${enh.progress}%`, left(enh.eta)].filter(Boolean).join(', ');
-      $('site').textContent = hwText() || 'Preparando o vídeo…';
+      site(quality(enh.mode), hwText() || 'Preparando o vídeo…');
     }
     return;
   }
@@ -530,7 +531,7 @@ function renderTv(c, enh, q) {
   // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
   const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
   $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : h?.title ? epName(h) : hostOf(c.url);
-  $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : '', state.finishing ? `melhorando o resto, ${state.finishing.progress}%` : '', enh ? `melhorando outro vídeo, ${enh.progress}%` : ''].filter(Boolean).join(', ');
+  site(c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? quality(c.enhanceMode) || 'Imagem melhorada' : '', state.finishing ? `Melhorando o resto, ${state.finishing.progress}%` : '', enh ? `Melhorando outro vídeo, ${enh.progress}%` : '');
   $('bar').disabled = !c.duration;
   if (!loading && !dragging) {
     $('bar').max = c.duration ?? 0;
@@ -546,6 +547,12 @@ function paintBar() {
   $('pos').textContent = clock(+b.value);
   b.setAttribute('aria-valuetext', clock(+b.value));
 }
+const site = (...parts) => $('site').replaceChildren(...parts.filter(Boolean).map((t) => el('span', '', t)));
+// O servidor manda "720p → 1080p · rápido"; aqui vira "Original 720p, saída 1080p (rápido)".
+const quality = (mode) => {
+  const [, from, to, how] = /^(\d+p) → (\d+p)(?: · (.+))?$/.exec(mode ?? '') ?? [];
+  return from ? `Original ${from}, saída ${to}${how ? ` (${how})` : ''}`.replaceAll('2160p', '4K') : '';
+};
 // "falta 1 h 20 min": aparece só quando já dá para estimar.
 const left = (s) => {
   if (s == null) return '';
@@ -569,6 +576,7 @@ function renderQueue(q, pending) {
     const row = el('div', 'row'), name = el('div', 'name', it.title ?? 'Episódio');
     if (it.number != null) row.append(el('span', 'num', it.number));
     name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? [`Preparando, ${it.progress}%`, hwText()].filter(Boolean).join('. ') : 'Esperando'));
+    if (it.mode) name.append(el('small', '', quality(it.mode)));
     const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Tirar da fila: ${epName(it)}`);
     rm.onclick = () => post('queue/remove', { index: i });
     row.append(name, rm);
@@ -583,7 +591,7 @@ function renderHistory(hist) {
   $('histlist').replaceChildren(...hist.map((it) => {
     const row = el('div', 'row'), again = el('button', 'again'), name = el('span', 'name', it.title ?? hostOf(it.link)), meta = el('span', 'meta');
     const day = new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    meta.append(...[it.title ? hostOf(it.link) : '', it.audio ?? '', it.enhance ? 'imagem melhorada' : '', day].map((t) => el('span', '', t)));
+    meta.append(...[it.title ? hostOf(it.link) : '', it.audio ?? '', it.enhance ? quality(it.mode) || 'imagem melhorada' : '', day].map((t) => el('span', '', t)));
     again.title = 'Passar na TV de novo';
     again.append(el('span', 'num', it.number ?? ''), name, meta);
     const play = async (path) => {
@@ -685,13 +693,14 @@ function renderLocalJobs(jobs) {
     const act = (label, cls, fn) => { const b = el('button', cls, label); b.onclick = fn; acts.append(b); };
     row.append(el('strong', '', j.name));
     row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:[`Melhorando, ${j.progress}%`, left(j.eta)].filter(Boolean).join(', '), ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
-    if (j.mode && live(j)) row.append(el('span', 'hint', j.mode));
+    if (j.mode) row.append(el('span', 'hint', quality(j.mode)));
     if (j.phase === 'transcoding' && hwText()) row.append(el('span', 'hint', hwText()));
     if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
     if (live(j)) act('Cancelar', 'stop', () => post('local/cancel', { id: j.id }));
     if (j.phase === 'ready' && inApp) {
-      act('Assistir', 'go', () => openPlayer([{ path: j.outPath, label: 'Melhorado' }]));
-      act('Comparar com o original', '', () => openPlayer([{ path: j.path, label: 'Original' }, { path: j.outPath, label: 'Melhorado' }]));
+      act('Assistir', 'go', () => openPlayer([{ path: j.outPath, label: [j.name, quality(j.mode)].filter(Boolean).join(' - ') }]));
+      const [from, to] = quality(j.mode).split(', saída ');
+      act('Comparar com o original', '', () => openPlayer([{ path: j.path, label: from || 'Original' }, { path: j.outPath, label: to ? `Melhorado ${to}` : 'Melhorado' }]));
     }
     if (acts.children.length) row.append(acts);
     return row;

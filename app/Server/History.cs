@@ -12,6 +12,7 @@ sealed class HistoryItem
     public bool Enhance { get; set; }
     public bool Fast { get; set; }
     public string? Audio { get; set; }
+    public string? Mode { get; set; } // "720p → 1080p", quando foi melhorado
     public long At { get; set; }
 }
 
@@ -49,11 +50,11 @@ sealed class History
 
     public void Link(string url) { LastLink = url; Save(); }
 
-    public void Record(string link, string? episode, string? title, double? number, bool enhance, bool fast, string? audio)
+    public void Record(string link, string? episode, string? title, double? number, bool enhance, bool fast, string? audio, string? mode = null)
     {
         var key = $"{link}|{episode ?? ""}";
         Items = Items.Where(x => $"{x.Link}|{x.Episode ?? ""}" != key).ToList();
-        Items.Insert(0, new HistoryItem { Link = link, Episode = episode, Title = title, Number = number, Enhance = enhance, Fast = fast, Audio = audio, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
+        Items.Insert(0, new HistoryItem { Link = link, Episode = episode, Title = title, Number = number, Enhance = enhance, Fast = fast, Audio = audio, Mode = mode, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
         Items = Items.Take(30).ToList();
         LastLink = link;
         Save();

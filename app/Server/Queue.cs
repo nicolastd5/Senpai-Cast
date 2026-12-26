@@ -12,6 +12,7 @@ sealed class QueueItem
     public bool Fast { get; set; }
     public string? Audio { get; set; }
     public string? CacheKey { get; set; }
+    public string? Mode { get; set; } // original e saída, depois que o vídeo é lido
     public int Quality { get; set; } = 1080;
     public string Engine { get; set; } = "anime4k";
     public bool Live { get; set; } // começa antes de terminar
@@ -58,6 +59,7 @@ sealed class Queue
         await _castor.Start(info.Link, session.Url, "DELIVERY_SERVE", session.Id, session.Mode, session.Duration);
         if (oldId != null && oldId != session.Id) _enh.Stop(oldId);
         Pending = null;
+        info.Mode = session.Mode;
         OnCast?.Invoke(info);
     }
 
@@ -187,6 +189,7 @@ sealed class Queue
         {
             var done = await WaitFor(job, watching: true);
             var session = _enh.Sessions[done.Id];
+            info.Mode = done.Mode;
             OnCast?.Invoke(info);
             // shortcut: a sessão fica aberta até o próximo Assistir no PC; se pesar, o player avisa ao fechar.
             if (session.Phase == "transcoding") { if (job != _preparing) _watching = done.Id; return done.Url; }
@@ -336,6 +339,7 @@ sealed class Queue
             preparing = prep != null && prep.Session == null,
             ready = prep?.Session != null,
             progress = prep?.Session != null ? 100 : (sess?.Progress ?? 0),
+            mode = prep?.Session?.Mode ?? sess?.Mode,
             error = prep?.Error,
         };
     }).ToList(); }

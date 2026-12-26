@@ -38,7 +38,7 @@ sealed class MidiServer
         _castor.Enhancer = _enh;
         _queue = new Queue(_castor, _enh);
         _local = new LocalEnhancer(_enh);
-        _queue.OnCast = info => _history.Record(info.Link, info.Episode, info.Title, info.Number, true, info.Fast, info.Audio);
+        _queue.OnCast = info => _history.Record(info.Link, info.Episode, info.Title, info.Number, true, info.Fast, info.Audio, info.Mode);
     }
 
     public async Task StartAsync()
@@ -236,7 +236,7 @@ sealed class MidiServer
                     {
                         if (resolved.StreamUrl == null) throw new HttpErr(400, "A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
                         var item = Item(link, body, resolved, tv: act == "cast");
-                        if (act == "watch") return Send(new { ok = true, file = await _queue.Watch(item) });
+                        if (act == "watch") { var file = await _queue.Watch(item); return Send(new { ok = true, file, mode = item.Mode }); }
                         await _queue.PlayNow(item);
                     }
                     else

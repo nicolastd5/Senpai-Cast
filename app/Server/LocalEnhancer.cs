@@ -120,7 +120,7 @@ sealed class LocalEnhancer
             job.Phase = "transcoding";
             job.StartedAt = Environment.TickCount64;
             var info = await _enh.Probe(job.Path, null, false);
-            job.Mode = _enh.Label(info.Height, job.Fast, job.TargetH, job.Engine);
+            job.Mode = _enh.Label(info.Lines, job.Fast, job.TargetH, job.Engine);
             work = Path.Combine(Path.GetTempPath(), "senpaicast-local-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             var burn = "";

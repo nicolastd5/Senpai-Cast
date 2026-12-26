@@ -28,7 +28,11 @@ sealed class Session
 }
 
 // O que a fonte tem. Matrix é a etiqueta de cor, que o JPEG do Real-ESRGAN perde pelo caminho.
-sealed record SourceInfo(double? Duration, double? Height, int? Subtitle, string Fps, string Matrix);
+sealed record SourceInfo(double? Duration, double? Height, int? Subtitle, string Fps, string Matrix, double Width = 0)
+{
+    // 1920x800, de cinema, também é 1080p.
+    public double? Lines => Height is { } h ? Math.Max(h, Math.Round(Width * 9 / 16)) : null;
+}
 
 sealed record PrepareResult(string Id, Session Session, Task<DoneResult> Started, Task<DoneResult> Done);
 sealed record DoneResult(string Id, string Url, double? Duration, string Mode);
@@ -208,19 +212,19 @@ sealed partial class Enhancer
     {
         var args = new List<string> { "-v", "error" };
         args.AddRange(SourceOptions(referer, hls));
-        args.AddRange(new[] { "-show_entries", "stream=index,codec_type,codec_name,height,avg_frame_rate,r_frame_rate,color_space:stream_tags=language:format=duration", "-of", "json", sourceUrl });
+        args.AddRange(new[] { "-show_entries", "stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,color_space:stream_tags=language:format=duration", "-of", "json", sourceUrl });
         var (code, stdout, stderr) = await RunCapture(Ffprobe, args, timeoutMs: 20_000);
         if (code != 0) throw new Exception(stderr.Length > 0 ? stderr : "timeout");
         JsonDocument doc;
         try { doc = JsonDocument.Parse(stdout); } catch { doc = JsonDocument.Parse("{}"); }
-        double? duration = null, height = null; int? subtitle = null; string? fps = null, matrix = null;
+        double? duration = null, height = null; double width = 0; int? subtitle = null; string? fps = null, matrix = null;
         if (doc.RootElement.TryGetProperty("format", out var fmt) && fmt.TryGetProperty("duration", out var d) && double.TryParse(d.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) && dv > 0) duration = dv;
         var subs = new List<(int index, string lang)>();
         if (doc.RootElement.TryGetProperty("streams", out var streams))
             foreach (var s in streams.EnumerateArray())
             {
                 var type = s.TryGetProperty("codec_type", out var ct) ? ct.GetString() : "";
-                if (type == "video" && height == null && s.TryGetProperty("height", out var hh) && hh.TryGetInt32(out var hv) && hv > 0) height = hv;
+                if (type == "video" && height == null && s.TryGetProperty("height", out var hh) && hh.TryGetInt32(out var hv) && hv > 0) { height = hv; if (s.TryGetProperty("width", out var ww) && ww.TryGetInt32(out var wv)) width = wv; }
                 if (type == "video" && fps == null)
                 {
                     string Text(string k) => s.TryGetProperty(k, out var v) ? v.GetString() ?? "" : "";
@@ -242,7 +246,7 @@ sealed partial class Enhancer
             var pt = subs.FirstOrDefault(x => Regex.IsMatch(x.lang ?? "", @"^(por|pt|pob|pt-br)$", RegexOptions.IgnoreCase));
             subtitle = (pt.lang != null ? pt : subs[0]).index;
         }
-        return new(duration, height, subtitle, fps ?? "24000/1001", matrix ?? "unknown");
+        return new(duration, height, subtitle, fps ?? "24000/1001", matrix ?? "unknown", width);
     }
 
     public async Task<bool> ExtractSubtitles(string input, string? referer, bool hls, string dir, int index)
@@ -302,7 +306,7 @@ sealed partial class Enhancer
         {
             Check();
             info = await Probe(input, referer, hls);
-            mode2 = Label(info.Height, fast, quality, engine);
+            mode2 = Label(info.Lines, fast, quality, engine);
             await Encoder();
             Check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
             dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
@@ -349,7 +353,7 @@ sealed partial class Enhancer
                 var total = Regex.Matches(text, @"#EXTINF:([\d.]+)").Sum(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
                 if (duration != null && total < duration * 0.9) throw new Exception($"Não consegui melhorar a imagem. vídeo incompleto ({total:F0}s de {duration:F0}s)");
                 sess.Phase = "ready"; sess.Progress = 100;
-                if (cacheKey != null) { try { File.WriteAllText(Path.Combine(dir2, "meta.json"), JsonSerializer.Serialize(new { duration, height = info.Height })); } catch { } EvictCache(); }
+                if (cacheKey != null) { try { File.WriteAllText(Path.Combine(dir2, "meta.json"), JsonSerializer.Serialize(new { duration, height = info.Lines })); } catch { } EvictCache(); }
                 return result;
             }
             catch { Stop(id); throw; }

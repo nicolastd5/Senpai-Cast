@@ -89,10 +89,10 @@ export class History {
     try { fs.writeFileSync(this.file, JSON.stringify({ lastLink: this.lastLink, items: this.items }, null, 2)); } catch {}
   }
   link(url) { this.lastLink = url; this.save(); }
-  record({ link, episode, title, number, enhance, fast, audio }) {
+  record({ link, episode, title, number, enhance, fast, audio, mode }) {
     const key = `${link}|${episode ?? ''}`;
     this.items = this.items.filter((it) => `${it.link}|${it.episode ?? ''}` !== key);
-    this.items.unshift({ link, episode: episode ?? null, title: title ?? null, number: number ?? null, enhance: !!enhance, fast: !!fast, audio: audio ?? null, at: Date.now() });
+    this.items.unshift({ link, episode: episode ?? null, title: title ?? null, number: number ?? null, enhance: !!enhance, fast: !!fast, audio: audio ?? null, mode: mode ?? null, at: Date.now() });
     this.items = this.items.slice(0, 30);
     this.lastLink = link;
     this.save();
@@ -662,7 +662,7 @@ export class Enhancer {
   }
   async probe(sourceUrl, referer, hls) {
     const args = ['-v', 'error', ...this.sourceOptions(referer, hls),
-      '-show_entries', 'stream=index,codec_type,codec_name,height,avg_frame_rate,r_frame_rate,color_space:stream_tags=language:format=duration', '-of', 'json', sourceUrl];
+      '-show_entries', 'stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,color_space:stream_tags=language:format=duration', '-of', 'json', sourceUrl];
     const out = await new Promise((resolve, reject) => {
       const p = spawn(this.ffprobe, args, { windowsHide: true });
       let so = '', se = '';
@@ -683,6 +683,7 @@ export class Enhancer {
     return {
       duration: Number.isFinite(d) && d > 0 ? d : null,
       height: Number.isFinite(h) && h > 0 ? h : null,
+      lines: h > 0 ? Math.max(h, Math.round((video.width || 0) * 9 / 16)) : null, // 1920x800, de cinema, também é 1080p
       subtitle: sub ? sub.index : null,
       fps: [video?.avg_frame_rate, video?.r_frame_rate].find((r) => /^[1-9]\d*\/[1-9]\d*$/.test(r ?? '')) ?? '24000/1001',
       matrix: /^\w+$/.test(video?.color_space ?? '') ? video.color_space : 'unknown',
@@ -829,13 +830,13 @@ export class Enhancer {
     const dropSource = () => { if (sourceTmp) { try { fs.unlinkSync(sourceTmp); } catch {} } };
     // shortcut: desistir não interrompe o download da fonte, só o descarta no fim; se pesar na rede, matar o curl.
     const check = () => { if (cancelled?.()) throw new Error('Cancelado.'); };
-    let duration, height, fps, matrix, dir, session, burn = '', options = this.sourceOptions(referer, hls);
+    let duration, height, lines, fps, matrix, dir, session, burn = '', options = this.sourceOptions(referer, hls);
     let mode;
     try {
       check();
       const info = await this.probe(input, referer, hls);
-      ({ duration, height, fps, matrix } = info);
-      mode = this.label(height, fast, quality, engine);
+      ({ duration, height, lines, fps, matrix } = info);
+      mode = this.label(lines ?? height, fast, quality, engine);
       await this.encoder();
       check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
       dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
@@ -876,7 +877,7 @@ export class Enhancer {
       session.phase = 'ready';
       session.progress = 100;
       if (cacheKey) {
-        try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, height })); } catch {}
+        try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, height: lines ?? height })); } catch {}
         this.evictCache();
       }
       return result;
@@ -1066,8 +1067,8 @@ export class LocalEnhancer {
     try {
       job.phase = 'transcoding';
       job.startedAt = Date.now();
-      const { duration, height, subtitle, fps, matrix } = await enh.probe(job.path, null, false);
-      job.mode = enh.label(height, job.fast, job.targetH, job.engine);
+      const { duration, height, lines, subtitle, fps, matrix } = await enh.probe(job.path, null, false);
+      job.mode = enh.label(lines ?? height, job.fast, job.targetH, job.engine);
       work = fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-local-'));
       let burn = '';
       if (subtitle != null && await enh.extractSubtitles(job.path, null, false, work, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
@@ -1158,6 +1159,7 @@ export class Queue {
     await this.castor.start(info.link, session.url, { delivery: 'DELIVERY_SERVE', enhanceId: session.id, enhanceMode: session.mode, duration: session.duration });
     if (oldId && oldId !== session.id) this.enhancer.stop(oldId);
     this.pending = null;
+    info.mode = session.mode;
     this.onCast?.(info);
   }
   // Começa um preparo do qual dá para desistir em qualquer etapa (baixando, lendo ou gravando).
@@ -1239,7 +1241,8 @@ export class Queue {
     job.queued = false;
     this.showProgress(job);
     try {
-      const { id, url } = await this.waitFor(job, true);
+      const { id, url, mode } = await this.waitFor(job, true);
+      info.mode = mode;
       const session = this.enhancer.sessions.get(id);
       this.onCast?.(info);
       // shortcut: a sessão fica aberta até o próximo Assistir no PC; se pesar, o player avisa ao fechar.
@@ -1355,7 +1358,7 @@ export class Queue {
       const sess = prep?.id ? this.enhancer.sessions.get(prep.id) : null;
       return { title: it.title ?? null, number: it.number ?? null,
         preparing: !!prep && !prep.session, ready: !!prep?.session,
-        progress: prep?.session ? 100 : (sess?.progress ?? 0), error: prep?.error ?? null };
+        progress: prep?.session ? 100 : (sess?.progress ?? 0), mode: (prep?.session ?? sess)?.mode ?? null, error: prep?.error ?? null };
     });
   }
 }
@@ -1415,7 +1418,7 @@ function isLocalSocket(req) {
 export function createApp({ castor, auth, page, enhancer, history = new History() }) {
   const queue = enhancer ? new Queue({ castor, enhancer }) : null;
   const local = enhancer ? new LocalEnhancer({ enhancer }) : null;
-  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast, audio: info.audio });
+  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast, audio: info.audio, mode: info.mode });
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
     const send = (code, body, type = 'application/json; charset=utf-8') => {
@@ -1520,7 +1523,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
           const item = queueItem(link, body, resolved, action === 'cast');
-          if (action === 'watch') return send(200, JSON.stringify({ ok: true, file: await queue.watch(item) }));
+          if (action === 'watch') return send(200, JSON.stringify({ ok: true, file: await queue.watch(item), mode: item.mode ?? null }));
           await queue.playNow(item);
         } else {
           queue?.cancelAll();

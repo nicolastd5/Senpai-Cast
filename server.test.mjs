@@ -552,7 +552,7 @@ test('fila: toca o 1º, prepara o próximo em background e avança ao terminar',
   assert.equal(calls.length, 1);
   assert.equal(q.items.length, 1);
   assert.ok(q.preparing);
-  assert.deepEqual(q.status()[0], { title: 'Ep2', number: 2, preparing: false, ready: true, progress: 100, error: null });
+  assert.deepEqual(q.status()[0], { title: 'Ep2', number: 2, preparing: false, ready: true, progress: 100, mode: 'C', error: null });
 
   await q.advance();
   assert.equal(calls.length, 2);
@@ -762,13 +762,14 @@ test('histórico: deduplica, persiste e limpa; último link fica salvo', () => {
   const h = new History(hfile);
   h.record({ link: 'https://a.com/x', episode: 'ep1', title: 'Ep 1', number: 1, enhance: true, fast: false });
   h.record({ link: 'https://a.com/x', episode: 'ep2', title: 'Ep 2', number: 2 });
-  h.record({ link: 'https://a.com/x', episode: 'ep1', title: 'Ep 1', number: 1, enhance: true });
+  h.record({ link: 'https://a.com/x', episode: 'ep1', title: 'Ep 1', number: 1, enhance: true, mode: '720p → 1080p' });
   assert.equal(h.items.length, 2);
   assert.equal(h.items[0].episode, 'ep1');
   assert.equal(h.lastLink, 'https://a.com/x');
   const h2 = new History(hfile);
   assert.equal(h2.items.length, 2);
   assert.equal(h2.items[0].title, 'Ep 1');
+  assert.equal(h2.items[0].mode, '720p → 1080p'); // original e saída ficam no histórico
   h2.clear();
   assert.equal(new History(hfile).items.length, 0);
   assert.equal(new History(hfile).lastLink, 'https://a.com/x');
