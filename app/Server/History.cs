@@ -1,7 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 sealed class HistoryItem
 {

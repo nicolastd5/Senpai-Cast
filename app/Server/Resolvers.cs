@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 sealed class Episode
 {
@@ -80,7 +80,7 @@ static class Resolvers
         catch { throw new Exception("O AnimeFire não respondeu. Tente de novo."); }
         var doc = JsonDocument.Parse(text);
         if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind == JsonValueKind.Null)
-            throw new Exception("O AnimeFire mudou a resposta. O MIDIATV pode precisar de atualização.");
+            throw new Exception("O AnimeFire mudou a resposta. O Senpai Cast pode precisar de atualização.");
         return data.Clone();
     }
 

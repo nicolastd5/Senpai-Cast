@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 sealed class CastState
 {

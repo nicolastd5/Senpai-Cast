@@ -43,7 +43,7 @@ export class Auth {
   save() { fs.writeFileSync(this.file, JSON.stringify({ salt: this.salt, hash: this.hash, secret: this.secret }, null, 2)); }
   get configured() { return Boolean(this.hash); }
   digest(password) { return createHmac('sha256', this.salt).update(password).digest('hex'); }
-  cookie() { return createHmac('sha256', this.secret).update('midiatv-v1').digest('hex'); }
+  cookie() { return createHmac('sha256', this.secret).update('senpaicast-v1').digest('hex'); }
   create(password) {
     if (this.configured) throw Object.assign(new Error('A senha já foi criada.'), { status: 409 });
     if (!/^\d{4}$/.test(password)) throw Object.assign(new Error('A senha precisa ter exatamente 4 números.'), { status: 400 });
@@ -65,11 +65,11 @@ export class Auth {
     this.lock.delete(ip);
   }
   valid(req) {
-    const cookie = /(?:^|;\s*)midiatv=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
+    const cookie = /(?:^|;\s*)senpaicast=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
     if (!cookie) return false;
     return timingSafeEqual(Buffer.from(cookie), Buffer.from(this.cookie()));
   }
-  loginCookie() { return `midiatv=${this.cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`; }
+  loginCookie() { return `senpaicast=${this.cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000`; }
 }
 
 // ---------- Histórico ----------
@@ -281,7 +281,7 @@ async function animefireApi(path) {
   if (res.status === 404) throw new Error('Não achei isso no AnimeFire. Confira o link.');
   if (!res.ok) throw new Error(`O AnimeFire recusou o pedido (${res.status}). Tente de novo.`);
   const { data } = await res.json().catch(() => ({}));
-  if (!data) throw new Error('O AnimeFire mudou a resposta. O MIDIATV pode precisar de atualização.');
+  if (!data) throw new Error('O AnimeFire mudou a resposta. O Senpai Cast pode precisar de atualização.');
   return data;
 }
 
@@ -537,7 +537,7 @@ export class Enhancer {
   // servidor (ex. OpenDrive) derruba a conexão lenta no meio → episódio parcial.
   // Baixamos o arquivo inteiro primeiro (rápido) e transcodificamos do local.
   async downloadSource(url, referer) {
-    const local = path.join(os.tmpdir(), `midiatv-src-${randomBytes(6).toString('hex')}.bin`);
+    const local = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.bin`);
     const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA,
       ...(referer ? ['-e', referer] : []), '-o', local, url];
     const code = await new Promise((resolve) => {
@@ -642,7 +642,7 @@ export class Enhancer {
     }
     const { duration, height, subtitle } = await this.probe(input, referer, hls);
     const { mode, shader } = this.chainFor(height, fast);
-    const dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-a4k-'));
+    const dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
     if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); }
     fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
     const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued, cached: !!cacheKey };
@@ -845,7 +845,7 @@ export class LocalEnhancer {
       const { duration, height, subtitle } = await enh.probe(job.path, null, false);
       const { vf, shaders, mode } = enh.localUpscale(height, job.fast, job.targetH ?? 1080);
       job.mode = mode;
-      work = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-local-'));
+      work = fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-local-'));
       for (const [name, content] of Object.entries(shaders)) fs.writeFileSync(path.join(work, name), content);
       let burn = '';
       if (subtitle != null && await enh.extractSubtitles(job.path, null, false, work, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
@@ -1247,11 +1247,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   castor.enhancer = enhancer;
   const server = createApp({ castor, auth, enhancer, history: new History(HISTORY_FILE), page: () => fs.readFileSync(PAGE, 'utf8') });
   server.on('error', (error) => {
-    console.error(error.code === 'EADDRINUSE' ? `A porta ${PORT} já está em uso. O MIDIATV já deve estar aberto.` : error);
+    console.error(error.code === 'EADDRINUSE' ? `A porta ${PORT} já está em uso. O Senpai Cast já deve estar aberto.` : error);
     process.exit(1);
   });
   server.listen(PORT, HOST, () => {
-    console.log(`MIDIATV no ar: http://localhost:${PORT}`);
+    console.log(`Senpai Cast no ar: http://localhost:${PORT}`);
     console.log('No celular, use o endereço que o Castor mostra na rede (porta ' + PORT + ').');
   });
   const refresh = () => castor.findTv().catch(() => {});
@@ -1265,9 +1265,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (file !== 'server.mjs' || fs.existsSync(self)) return;
     try {
       execSync('git restore -- server.mjs', { cwd: path.dirname(self) });
-      console.log('[MIDIATV] server.mjs tinha sumido; restaurado do git.');
+      console.log('[Senpai Cast] server.mjs tinha sumido; restaurado do git.');
     } catch (error) {
-      console.error('[MIDIATV] Não consegui restaurar o server.mjs:', error.message);
+      console.error('[Senpai Cast] Não consegui restaurar o server.mjs:', error.message);
     }
   });
 }

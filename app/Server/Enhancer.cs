@@ -5,7 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 sealed class Session
 {
@@ -115,7 +115,7 @@ sealed class Enhancer
 
     public async Task<string?> DownloadSource(string url, string? referer)
     {
-        var local = Path.Combine(Path.GetTempPath(), $"midiatv-src-{Guid.NewGuid():N}.bin");
+        var local = Path.Combine(Path.GetTempPath(), $"senpaicast-src-{Guid.NewGuid():N}.bin");
         var args = new List<string> { "-sL", "--fail", "--retry", "3", "--retry-delay", "2", "-A", Resolvers.BrowserUa };
         if (referer != null) args.AddRange(new[] { "-e", referer });
         args.AddRange(new[] { "-o", local, url });
@@ -241,7 +241,7 @@ sealed class Enhancer
         }
         var (duration, height2, subtitle) = await Probe(input, referer, hls);
         var (mode2, shader) = ChainFor(height2, fast);
-        var dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "midiatv-a4k-" + Guid.NewGuid().ToString("N"));
+        var dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
         if (cacheKey != null) { if (Directory.Exists(dir2)) Directory.Delete(dir2, true); Directory.CreateDirectory(dir2); }
         else Directory.CreateDirectory(dir2);
         File.WriteAllText(Path.Combine(dir2, "anime4k.glsl"), shader);

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#123039">
-<title>MIDIATV</title>
+<title>Senpai Cast</title>
 <style>
   /* As quatro cores são as teclas coloridas do controle remoto e têm papel fixo:
      verde = passar, vermelho = parar/remover, amarelo = melhorar imagem, azul = fila. */
@@ -219,7 +219,7 @@
   </main>
 
   <header class="top" id="top" hidden>
-    <div class="brand">MIDIATV</div>
+    <div class="brand">Senpai Cast</div>
     <nav class="tabs" aria-label="Seções">
       <button type="button" id="tabtv" aria-current="page">Na TV</button>
       <button type="button" id="tabpc">Arquivos do PC <span id="jobbadge"></span></button>
@@ -368,7 +368,7 @@ const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
 const inApp = !!(window.chrome && window.chrome.webview);
 const openPlayer = (files) => { if (inApp) window.chrome.webview.postMessage({ action: 'player', files }); };
 const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…' };
-const OFFLINE = 'O PC não respondeu. Veja se o MIDIATV está aberto nele.';
+const OFFLINE = 'O PC não respondeu. Veja se o Senpai Cast está aberto nele.';
 let state = {}, dragging = false, offline = false, prefilled = false;
 $('jelly').href = `http://${location.hostname}:8096`;
 

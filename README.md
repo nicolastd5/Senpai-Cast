@@ -6,8 +6,6 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 
 ![Tela principal: a TV com o episódio que está passando, a fila e os já assistidos](docs/screenshot.png)
 
-> O aplicativo ainda aparece com o nome antigo, **MIDIATV**, na janela, no executável e nos arquivos.
-
 ## O que ele faz
 
 - **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Em outras páginas, o Castor tenta achar o vídeo sozinho.
@@ -36,8 +34,8 @@ O aplicativo baixa sozinho o ffmpeg, o Castor e o Node.js na primeira execução
 ```powershell
 git clone https://github.com/nicolastd5/Senpai-Cast.git
 cd Senpai-Cast
-dotnet publish app\MIDIATV.csproj -c Release -r win-x64 --self-contained false -o dist
-.\dist\MIDIATV.exe
+dotnet publish app\SenpaiCast.csproj -c Release -r win-x64 --self-contained false -o dist
+.\dist\SenpaiCast.exe
 ```
 
 Mantenha a pasta `dist` dentro do projeto: o executável procura ali perto a interface e os filtros do Anime4K.
@@ -56,7 +54,7 @@ O mesmo servidor existe em Node.js (22 ou mais novo), aberto no navegador em vez
 
 ```powershell
 npm install
-& ".\Iniciar MIDIATV.cmd"
+& ".\Iniciar Senpai Cast.cmd"
 ```
 
 ## Como usar
@@ -116,6 +114,22 @@ node --test server.test.mjs
 
 O Senpai Cast não hospeda nem distribui vídeos e não tem ligação com os sites citados. Use com conteúdo que você tem direito de assistir. Serviços com proteção DRM, como Netflix e Crunchyroll, não funcionam.
 
+## Créditos
+
+O Senpai Cast junta o trabalho de outros projetos de código aberto. O essencial é mérito deles:
+
+| Projeto | Autoria | O que faz aqui | Licença |
+|---|---|---|---|
+| [Anime4K](https://github.com/bloc97/Anime4K) | bloc97 | Os filtros que melhoram a imagem | MIT |
+| [Castor](https://github.com/stupside/castor) | stupside | Acha o vídeo nas páginas e envia para a TV | MIT |
+| [FFmpeg](https://ffmpeg.org/) | Equipe do FFmpeg | Lê, converte e grava os vídeos | LGPL/GPL |
+| [libplacebo](https://github.com/haasn/libplacebo) | Niklas Haas e colaboradores | Roda os filtros na placa de vídeo | LGPL 2.1 |
+| [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) | BtbN | O FFmpeg pronto para Windows que o aplicativo baixa | MIT (scripts), GPL (versão baixada) |
+| [LibVLC](https://www.videolan.org/vlc/libvlc.html) e [LibVLCSharp](https://github.com/videolan/libvlcsharp) | VideoLAN | O player que assiste e compara | LGPL 2.1 |
+| [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | Kazuhiko Arase | O QR code para abrir no celular | MIT |
+
+O aplicativo também usa [.NET](https://dotnet.microsoft.com/) e [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), da Microsoft, e [Node.js](https://nodejs.org/), da OpenJS Foundation.
+
 ## Licença
 
-[MIT](LICENSE). O repositório inclui os filtros do [Anime4K](anime4k/LICENSE) e o [gerador de QR code](https://github.com/kazuhikoarase/qrcode-generator) de Kazuhiko Arase, também MIT. O envio para a TV é feito pelo [Castor](https://www.npmjs.com/package/@castor-dev/cli), e o player usa o [LibVLC](https://www.videolan.org/vlc/libvlc.html) (LGPL).
+O código do Senpai Cast usa a licença [MIT](LICENSE). Os filtros do Anime4K (`anime4k/`) e o `qrcode.js` estão incluídos no repositório com os avisos originais dos autores. Os demais projetos são baixados na instalação e seguem as próprias licenças.

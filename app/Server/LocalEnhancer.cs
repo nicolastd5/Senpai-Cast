@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 sealed class LocalJob
 {
@@ -116,7 +116,7 @@ sealed class LocalEnhancer
             var (duration, height, subtitle) = await _enh.Probe(job.Path, null, false);
             var (vf, _, shaders, mode) = _enh.LocalUpscale(height, job.Fast, job.TargetH);
             job.Mode = mode;
-            work = Path.Combine(Path.GetTempPath(), "midiatv-local-" + Guid.NewGuid().ToString("N"));
+            work = Path.Combine(Path.GetTempPath(), "senpaicast-local-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
             foreach (var kv in shaders) File.WriteAllText(Path.Combine(work, kv.Key), kv.Value);
             var burn = "";

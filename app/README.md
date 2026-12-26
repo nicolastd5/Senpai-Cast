@@ -1,7 +1,7 @@
-# MIDIATV — app nativo (Windows)
+# Senpai Cast — app nativo (Windows)
 
-Janela nativa com a interface do MIDIATV + ícone na bandeja. Substitui a experiência
-do `Iniciar MIDIATV.cmd` (que continua intacto na raiz) por um aplicativo de verdade,
+Janela nativa com a interface do Senpai Cast + ícone na bandeja. Substitui a experiência
+do `Iniciar Senpai Cast.cmd` (que continua intacto na raiz) por um aplicativo de verdade,
 sem janela de console.
 
 ## O que ele faz
@@ -20,10 +20,10 @@ sem janela de console.
   **trocar servidor embutido↔Node**, Dependências…, Reiniciar servidor, Sair. Fechar a
   janela só esconde na bandeja (servidor continua). **Sair** derruba servidor + Castor.
 - Instância única (mutex): abrir de novo avisa que já está aberto.
-- Log em `%LOCALAPPDATA%\MIDIATV\app.log`.
+- Log em `%LOCALAPPDATA%\SenpaiCast\app.log`.
 
 ## Dependências (Setup)
-O que o MIDIATV precisa pra rodar e como o Setup resolve (tudo portátil em `tools/`):
+O que o Senpai Cast precisa pra rodar e como o Setup resolve (tudo portátil em `tools/`):
 | Componente | Pra quê | Fonte |
 |---|---|---|
 | ffmpeg + ffprobe (Vulkan/libplacebo) | melhoria Anime4K | BtbN/FFmpeg-Builds (win64-gpl) → `tools/ffmpeg/` |
@@ -41,14 +41,14 @@ histórico, etc.) estão no servidor C# (`Server/`), portadas fielmente do `serv
 — que continua na raiz como referência/fallback e pro `.cmd`.
 
 ## Rodar
-Execute `dist\MIDIATV.exe` (ou o atalho **MIDIATV** na área de trabalho).
+Execute `dist\SenpaiCast.exe` (ou o atalho **Senpai Cast** na área de trabalho).
 Requer o runtime **.NET 10 Desktop** e o **WebView2 Runtime**.
 
 ## Compilar / publicar
 ```cmd
-dotnet publish app\MIDIATV.csproj -c Release -r win-x64 --self-contained false -o dist
+dotnet publish app\SenpaiCast.csproj -c Release -r win-x64 --self-contained false -o dist
 ```
-Publica em **pasta** (`dist\MIDIATV.exe` + DLLs + `libvlc\win-x64`). O player usa LibVLC,
+Publica em **pasta** (`dist\SenpaiCast.exe` + DLLs + `libvlc\win-x64`). O player usa LibVLC,
 que precisa da pasta `libvlc/` ao lado do exe — por isso não é single-file. O target
 `RemoveLibVLCx86` descarta o libvlc win-x86 (só usamos x64). Para rodar sem .NET instalado,
 troque `--self-contained false` por `true`.
@@ -60,7 +60,7 @@ O ícone (`app.ico`) é gerado por `make-icon.ps1` (System.Drawing, multi-tamanh
 **comparar original × melhorado** lado a lado com playback sincronizado (ou A/B). Controles:
 espaço = play/pause, ←/→ = ±10s, F = tela cheia, A = alterna A/B. Abre pelo menu "Player…" da
 bandeja, pelos botões "Assistir"/"Comparar com o original" nos jobs prontos (via ponte WebView2), ou
-`MIDIATV.exe --player "original.mkv" "melhorado.mp4"` (1 arquivo = assistir, 2 = comparar).
+`SenpaiCast.exe --player "original.mkv" "melhorado.mp4"` (1 arquivo = assistir, 2 = comparar).
 
 ## Estrutura
 - `Program.cs` — entry point + instância única.

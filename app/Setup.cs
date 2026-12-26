@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.IO.Compression;
 
-namespace MIDIATV;
+namespace SenpaiCast;
 
-// Verifica e instala (portátil, em tools/) o que o MIDIATV precisa pra rodar:
+// Verifica e instala (portátil, em tools/) o que o Senpai Cast precisa pra rodar:
 // Node.js (servidor), ffmpeg com Vulkan/libplacebo (Anime4K) e Castor (npm).
 // Nada é instalado no sistema — tudo fica dentro da pasta do projeto.
 sealed class Setup
@@ -62,11 +62,11 @@ sealed class Setup
         while ((n = await src.ReadAsync(buf, ct)) > 0) await fs.WriteAsync(buf.AsMemory(0, n), ct);
     }
 
-    static string TempDir() => Path.Combine(Path.GetTempPath(), "midiatv-" + Guid.NewGuid().ToString("N"));
+    static string TempDir() => Path.Combine(Path.GetTempPath(), "senpaicast-" + Guid.NewGuid().ToString("N"));
 
     async Task InstallNode(CancellationToken ct)
     {
-        var zip = Path.Combine(Path.GetTempPath(), "midiatv-node.zip");
+        var zip = Path.Combine(Path.GetTempPath(), "senpaicast-node.zip");
         await Download(NodeUrl, zip, ct);
         var tmp = TempDir();
         ZipFile.ExtractToDirectory(zip, tmp);
@@ -78,7 +78,7 @@ sealed class Setup
 
     async Task InstallFfmpeg(CancellationToken ct)
     {
-        var zip = Path.Combine(Path.GetTempPath(), "midiatv-ffmpeg.zip");
+        var zip = Path.Combine(Path.GetTempPath(), "senpaicast-ffmpeg.zip");
         await Download(FfmpegUrl, zip, ct);
         var tmp = TempDir();
         ZipFile.ExtractToDirectory(zip, tmp);

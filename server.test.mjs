@@ -7,7 +7,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
-const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
+const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
 const calls = [];
 const castor = {
@@ -51,7 +51,7 @@ test('senha, bloqueios e comandos', async () => {
 
   assert.match((await send('/api/state')).body, /"login":true/);
   assert.equal((await send('/api/stop', { body: {} })).status, 401);
-  assert.equal((await send('/api/stop', { body: {}, cookie: `midiatv=${'0'.repeat(64)}` })).status, 401);
+  assert.equal((await send('/api/stop', { body: {}, cookie: `senpaicast=${'0'.repeat(64)}` })).status, 401);
 
   assert.equal((await send('/api/cast', { body: { url: 'file:///c:/x' }, cookie })).status, 400);
   assert.equal((await send('/api/seek', { body: { position: 'x' }, cookie })).status, 400);
@@ -142,7 +142,7 @@ test('AnimeFire: lista de episódios e envio do escolhido', async (t) => {
     const body = api[u.pathname];
     return { ok: !!body, status: body ? 200 : 404, json: async () => body ?? {} };
   };
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
   const link = 'https://animefire.one/anime/abc123';
 
   const r = await send('/api/cast', { body: { url: link }, cookie });
@@ -182,7 +182,7 @@ test('AnimeFire: escolha de áudio dublado/legendado com fallback', async (t) =>
     const body = api[new URL(url).pathname];
     return { ok: !!body, status: body ? 200 : 404, json: async () => body ?? {} };
   };
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
   const link = 'https://animefire.one/anime/dubleg';
   const cast = (episode, audio) => send('/api/cast', { body: { url: link, episode, ...(audio ? { audio } : {}) }, cookie });
 
@@ -203,7 +203,7 @@ test('AnimeFire: escolha de áudio dublado/legendado com fallback', async (t) =>
 });
 
 test('LocalEnhancer: navega pastas, filtra vídeos e lista unidades', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'midiatv-local-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'senpaicast-local-'));
   mkdirSync(path.join(root, 'Sub'));
   mkdirSync(path.join(root, '$Recycle.Bin')); // pasta de sistema: some da navegação
   writeFileSync(path.join(root, 'ep1.mkv'), 'x');
@@ -239,7 +239,7 @@ test('Anime4K: upscale local multipasse até o alvo (sem o teto de 1080p da TV)'
 });
 
 test('LocalEnhancer: valida arquivo, destino, fila e cancelamento', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'midiatv-local-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'senpaicast-local-'));
   const vid = path.join(root, 'ep1.mkv');
   writeFileSync(vid, 'x');
   const local = new LocalEnhancer({ enhancer: { ffmpeg: 'ffmpeg' } });
@@ -323,7 +323,7 @@ test('AnimesOnline: lista, episódio escolhido e link direto de episódio', asyn
     else if (u.hostname === 'www.blogger.com') body = bloggerHtml;
     return { ok: !!body, status: body ? 200 : 404, text: async () => body ?? '' };
   };
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
 
   const r = await send('/api/cast', { body: { url: animeUrl }, cookie });
   assert.equal(r.status, 200);
@@ -374,7 +374,7 @@ test('Infinite Fansub: lista e envio do link direto', async (t) => {
     const body = u.hostname === 'infinitefansub.com' && u.pathname.startsWith('/projeto/') ? html : null;
     return { ok: !!body, status: body ? 200 : 404, text: async () => body ?? '' };
   };
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
 
   const r = await send('/api/cast', { body: { url: proj }, cookie });
   assert.equal(r.status, 200);
@@ -400,7 +400,7 @@ test('Anime4K: duração conhecida não é apagada por playhead sem duração', 
 
 test('Anime4K: Enhancer.file valida nome e sessão', () => {
   const enh = new Enhancer({ port: 8090 });
-  const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-a4k-file-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-a4k-file-'));
   try {
     writeFileSync(path.join(dir, 'index.m3u8'), '#EXTM3U');
     const id = 'ab'.repeat(8);
@@ -454,7 +454,7 @@ test('Anime4K: bestVariant escolhe a maior resolução do master HLS', async (t)
 });
 
 test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (t) => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-a4k-app-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-a4k-app-'));
   const calls = [];
   const castor = { device: { name: 'TV' }, cast: null,
     async start(...a) { calls.push(['cast', ...a]); },
@@ -470,7 +470,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   let port;
   await new Promise((r) => app.listen(0, '127.0.0.1', () => { port = app.address().port; r(); }));
   t.after(() => { app.close(); rmSync(dir, { recursive: true, force: true }); });
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
   const go = (url, body, range) => new Promise((resolve, reject) => {
     const headers = { Host: `127.0.0.1:${port}`, 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${port}`, Cookie: cookie };
     if (range) headers.Range = range;
@@ -652,7 +652,7 @@ test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limp
   assert.equal(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', false, 'dublado'));
   assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false, 'dublado'), cacheKeyFor('https://x/anime/a', 'ep1', false, 'legendado'));
 
-  const cacheDir = mkdtempSync(path.join(tmpdir(), 'midiatv-cache-'));
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'senpaicast-cache-'));
   const enh = new Enhancer({ port: 8090, cacheDir });
   try {
     const key = cacheKeyFor('https://x/v.mkv', undefined, false);
@@ -714,7 +714,7 @@ test('seek relativo via API: cliques seguidos somam do alvo e clampam', async ()
   const app = createApp({ castor: k, auth, page: () => '<html>' });
   let p;
   await new Promise((r) => app.listen(0, '127.0.0.1', () => { p = app.address().port; r(); }));
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
   const go = (body) => new Promise((resolve, reject) => {
     const req = http.request({ port: p, host: '127.0.0.1', path: '/api/seek', method: 'POST',
       headers: { Host: `127.0.0.1:${p}`, 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${p}`, Cookie: cookie } },
@@ -758,7 +758,7 @@ test('histórico na API: cast grava, state expõe e limpar esvazia', async () =>
   const app = createApp({ castor: castor2, auth, page: () => '<html>', history: hist });
   let p;
   await new Promise((r) => app.listen(0, '127.0.0.1', () => { p = app.address().port; r(); }));
-  const cookie = `midiatv=${auth.cookie()}`;
+  const cookie = `senpaicast=${auth.cookie()}`;
   const go = (url, body) => new Promise((resolve, reject) => {
     const req = http.request({ port: p, host: '127.0.0.1', path: url, method: body === undefined ? 'GET' : 'POST',
       headers: { Host: `127.0.0.1:${p}`, 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${p}`, Cookie: cookie } },

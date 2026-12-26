@@ -1,6 +1,6 @@
-using MIDIATV.Server;
+using SenpaiCast.Server;
 
-namespace MIDIATV;
+namespace SenpaiCast;
 
 // Contexto do app: bandeja + janela. Sobe o Castor e o servidor HTTP — por padrão
 // o servidor C# embutido (sem Node); o modo Node (server.mjs) fica como alternativa.
@@ -22,10 +22,10 @@ sealed class MidiContext : ApplicationContext
         _root = FindRoot();
         _services = new Services(_root);
         _setup = new Setup(_root);
-        _modeFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIDIATV", "server-mode.txt");
+        _modeFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "server-mode.txt");
         _mode = File.Exists(_modeFile) && File.ReadAllText(_modeFile).Trim() == "node" ? "node" : "embedded";
 
-        _tray = new NotifyIcon { Text = "MIDIATV — clique para abrir", Visible = true, Icon = TryIcon() };
+        _tray = new NotifyIcon { Text = "Senpai Cast — clique para abrir", Visible = true, Icon = TryIcon() };
         var menu = new ContextMenuStrip();
         menu.Items.Add("Mostrar janela", null, (_, _) => ShowWindow());
         menu.Items.Add("Abrir no navegador", null, (_, _) => MidiForm.OpenBrowser());

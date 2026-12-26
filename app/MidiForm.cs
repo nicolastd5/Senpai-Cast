@@ -3,9 +3,9 @@ using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-namespace MIDIATV;
+namespace SenpaiCast;
 
-// Janela nativa com a interface do MIDIATV (a mesma página do remote do celular).
+// Janela nativa com a interface do Senpai Cast (a mesma página do remote do celular).
 // Fechar a janela só esconde na bandeja; o servidor continua rodando.
 sealed class MidiForm : Form
 {
@@ -14,7 +14,7 @@ sealed class MidiForm : Form
 
     public MidiForm()
     {
-        Text = "MIDIATV";
+        Text = "Senpai Cast";
         ClientSize = new Size(1200, 800);
         MinimumSize = new Size(940, 620);
         StartPosition = FormStartPosition.CenterScreen;
@@ -32,7 +32,7 @@ sealed class MidiForm : Form
     {
         try
         {
-            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIDIATV", "WebView2");
+            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "WebView2");
             var env = await CoreWebView2Environment.CreateAsync(null, userData);
             await _web.EnsureCoreWebView2Async(env);
             var s = _web.CoreWebView2.Settings;
@@ -45,7 +45,7 @@ sealed class MidiForm : Form
         }
         catch (Exception e)
         {
-            MessageBox.Show("Não consegui abrir a janela: " + e.Message + "\nVou abrir no navegador.", "MIDIATV", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show("Não consegui abrir a janela: " + e.Message + "\nVou abrir no navegador.", "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             OpenBrowser();
             Hide();
         }

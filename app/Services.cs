@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Net.Sockets;
 
-namespace MIDIATV;
+namespace SenpaiCast;
 
-// Sobe e supervisiona o que o "Iniciar MIDIATV.cmd" faz, mas sem console:
+// Sobe e supervisiona o que o "Iniciar Senpai Cast.cmd" faz, mas sem console:
 // Castor (media :8410 + api :8091) e o servidor Node (:8090) com auto-restart
 // e auto-restauração do server.mjs via git. Processos ocultos, saída drenada.
 sealed class Services : IDisposable
@@ -17,7 +17,7 @@ sealed class Services : IDisposable
     public Services(string root)
     {
         Root = root;
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIDIATV");
+        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast");
         Directory.CreateDirectory(dir);
         _logFile = Path.Combine(dir, "app.log");
     }
@@ -113,7 +113,7 @@ sealed class Services : IDisposable
                 Note("Servidor parou. Reiniciando em 2s…");
                 Task.Delay(2000).ContinueWith(_ => StartNode());
             };
-            Note("Servidor MIDIATV iniciado (:8090).");
+            Note("Servidor Senpai Cast iniciado (:8090).");
         }
         catch (Exception e) { Note("Falha ao iniciar o servidor: " + e.Message); }
     }

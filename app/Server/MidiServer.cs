@@ -11,7 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 // Porte do createApp/host HTTP: mesmo contrato de API do server.mjs, pra que a
 // index.html funcione igual. Roda embutido no app nativo (sem Node).

@@ -7,13 +7,13 @@
     <UseWPF>false</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>MIDIATV</AssemblyName>
-    <RootNamespace>MIDIATV</RootNamespace>
+    <AssemblyName>SenpaiCast</AssemblyName>
+    <RootNamespace>SenpaiCast</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <Version>1.0.0</Version>
-    <Product>MIDIATV</Product>
-    <AssemblyTitle>MIDIATV</AssemblyTitle>
-    <Description>Controle do MIDIATV na TV — janela nativa + bandeja.</Description>
+    <Product>Senpai Cast</Product>
+    <AssemblyTitle>Senpai Cast</AssemblyTitle>
+    <Description>Controle do Senpai Cast na TV — janela nativa + bandeja.</Description>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 

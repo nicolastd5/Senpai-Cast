@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 // Porte fiel do Auth do server.mjs: senha de 4 números (HMAC-SHA256 com salt),
 // cookie assinado com secret, rate-limit por IP e criação só pelo socket local.
@@ -30,7 +30,7 @@ sealed class Auth
     static string RandomHex(int bytes) => Convert.ToHexString(RandomNumberGenerator.GetBytes(bytes)).ToLowerInvariant();
     static string Hmac(string key, string data) => Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(data))).ToLowerInvariant();
     string Digest(string password) => Hmac(Salt!, password);
-    public string Cookie() => Hmac(Secret, "midiatv-v1");
+    public string Cookie() => Hmac(Secret, "senpaicast-v1");
 
     void Save() => File.WriteAllText(_file, JsonSerializer.Serialize(new { salt = Salt, hash = Hash, secret = Secret }, new JsonSerializerOptions { WriteIndented = true }));
 
@@ -61,14 +61,14 @@ sealed class Auth
 
     public bool Valid(string? cookieHeader)
     {
-        var m = Regex.Match(cookieHeader ?? "", @"(?:^|;\s*)midiatv=([a-f0-9]{64})(?:;|$)");
+        var m = Regex.Match(cookieHeader ?? "", @"(?:^|;\s*)senpaicast=([a-f0-9]{64})(?:;|$)");
         if (!m.Success) return false;
         var a = Encoding.UTF8.GetBytes(m.Groups[1].Value);
         var b = Encoding.UTF8.GetBytes(Cookie());
         return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
     }
 
-    public string LoginCookie() => $"midiatv={Cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000";
+    public string LoginCookie() => $"senpaicast={Cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000";
 }
 
 sealed class HttpErr : Exception

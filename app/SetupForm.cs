@@ -1,4 +1,4 @@
-namespace MIDIATV;
+namespace SenpaiCast;
 
 // Tela de dependências: mostra o que falta e instala tudo (portátil) com um clique.
 // Aparece na primeira execução (se faltar algo) e pelo menu "Dependências…" da bandeja.
@@ -11,12 +11,12 @@ sealed class SetupForm : Form
     readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 23, 31), ForeColor = Color.FromArgb(147, 161, 176), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
     readonly Button _install = new() { Text = "⬇ Instalar automaticamente", AutoSize = true };
     readonly Button _recheck = new() { Text = "Verificar novamente", AutoSize = true };
-    readonly Button _start = new() { Text = "▶ Iniciar MIDIATV", AutoSize = true };
+    readonly Button _start = new() { Text = "▶ Iniciar Senpai Cast", AutoSize = true };
 
     public SetupForm(Setup setup, Action onReady, Func<bool>? readyCheck = null)
     {
         _setup = setup; _onReady = onReady; _readyCheck = readyCheck ?? (() => setup.Ready);
-        Text = "MIDIATV — Dependências";
+        Text = "Senpai Cast — Dependências";
         ClientSize = new Size(640, 560);
         MinimumSize = new Size(560, 460);
         StartPosition = FormStartPosition.CenterScreen;
@@ -39,7 +39,7 @@ sealed class SetupForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
-        var title = new Label { Text = "O MIDIATV precisa de alguns componentes. Tudo é instalado dentro da pasta do projeto (portátil), sem mexer no sistema.", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(147, 161, 176), AutoEllipsis = true };
+        var title = new Label { Text = "O Senpai Cast precisa de alguns componentes. Tudo é instalado dentro da pasta do projeto (portátil), sem mexer no sistema.", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(147, 161, 176), AutoEllipsis = true };
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(_list, 0, 1);
         layout.Controls.Add(_log, 0, 2);
@@ -98,7 +98,7 @@ sealed class SetupForm : Form
         try
         {
             await _setup.InstallAsync(prog);
-            _log.AppendText("\r\nTudo pronto! Clique em “Iniciar MIDIATV”.\r\n");
+            _log.AppendText("\r\nTudo pronto! Clique em “Iniciar Senpai Cast”.\r\n");
         }
         catch (Exception e)
         {

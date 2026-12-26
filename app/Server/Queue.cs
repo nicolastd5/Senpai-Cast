@@ -1,4 +1,4 @@
-namespace MIDIATV.Server;
+namespace SenpaiCast.Server;
 
 sealed class QueueItem
 {

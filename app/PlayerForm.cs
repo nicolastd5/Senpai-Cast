@@ -1,7 +1,7 @@
 using LibVLCSharp.Shared;
 using LibVLCSharp.WinForms;
 
-namespace MIDIATV;
+namespace SenpaiCast;
 
 // Player nativo (LibVLC): assiste qualquer arquivo e compara original × melhorado
 // lado a lado com playback sincronizado (ou A/B). Janela separada, redimensionável.
@@ -28,7 +28,7 @@ sealed class PlayerForm : Form
     public PlayerForm((string path, string label)[] files)
     {
         _compare = files.Length >= 2;
-        Text = _compare ? "MIDIATV — Comparar qualidade" : "MIDIATV — Player";
+        Text = _compare ? "Senpai Cast — Comparar qualidade" : "Senpai Cast — Player";
         ClientSize = new Size(_compare ? 1280 : 960, 720);
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;

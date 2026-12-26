@@ -52,6 +52,6 @@ foreach ($p in $pngs) {
 }
 foreach ($p in $pngs) { $bw.Write($p[1]) }
 $bw.Flush()
-[System.IO.File]::WriteAllBytes("D:\MIDIATV\app\app.ico", $out.ToArray())
+[System.IO.File]::WriteAllBytes("$PSScriptRoot\app.ico", $out.ToArray())
 $bw.Dispose(); $out.Dispose()
-Write-Host "app.ico gerado:" (Get-Item "D:\MIDIATV\app\app.ico").Length "bytes"
+Write-Host "app.ico gerado:" (Get-Item "$PSScriptRoot\app.ico").Length "bytes"
