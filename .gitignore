@@ -10,4 +10,5 @@ Thumbs.db
 app/bin/
 app/obj/
 dist/
+tools/
 .qwen/

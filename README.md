@@ -41,7 +41,7 @@ celular/PC ──HTTP──> server.mjs (Node, :8090) ──> Castor (:8091 API 
 
 ## Rodar
 
-**App nativo (recomendado):** execute `dist/MIDIATV.exe` (ou o atalho na área de trabalho). Requer [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) e [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+**App nativo (recomendado):** execute `dist/MIDIATV.exe` (ou o atalho na área de trabalho). Requer [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) e [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Na primeira execução, uma tela de **Setup baixa e instala automaticamente** o que faltar (Node.js, ffmpeg com Vulkan/libplacebo e o Castor) — tudo portátil, dentro da pasta `tools/`, sem mexer no sistema.
 
 **Launcher clássico:** `Iniciar MIDIATV.cmd` (sobe Castor + servidor em loop e abre o navegador).
 

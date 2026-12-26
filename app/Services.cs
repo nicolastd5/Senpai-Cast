@@ -95,7 +95,11 @@ sealed class Services : IDisposable
         }
         try
         {
-            var p = Process.Start(Psi("node", "server.mjs"));
+            var nodeExe = Path.Combine(Root, "tools", "node", "node.exe");
+            var psi = Psi(File.Exists(nodeExe) ? nodeExe : "node", "server.mjs");
+            // tools/ na frente do PATH: o servidor acha o ffmpeg/ffprobe portáteis.
+            psi.EnvironmentVariables["PATH"] = Path.Combine(Root, "tools", "ffmpeg") + ";" + Path.Combine(Root, "tools", "node") + ";" + Environment.GetEnvironmentVariable("PATH");
+            var p = Process.Start(psi);
             if (p == null) { Note("Não consegui iniciar o node."); return; }
             _node = p;
             p.EnableRaisingEvents = true;
