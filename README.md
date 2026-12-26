@@ -29,19 +29,20 @@ O MIDIATV pega um link de anime/vídeo (ou um arquivo já baixado no PC), resolv
 ## Como funciona
 
 ```
-celular/PC ──HTTP──> server.mjs (Node, :8090) ──> Castor (:8091 API / :8410 media) ──> TV
+celular/PC ──HTTP──> servidor (:8090) ──> Castor (:8091 API / :8410 media) ──> TV
                           │
                           └── ffmpeg + Anime4K (Vulkan/NVENC) ──> HLS / MP4 melhorado
 ```
 
-- **`server.mjs`** — servidor HTTP em Node puro (sem framework): resolve os links, transcodifica com Anime4K, gerencia fila/cache/histórico e fala com o Castor.
-- **`index.html`** — a interface (desktop + mobile), servida pelo próprio servidor.
+- **`app/Server/`** — servidor HTTP **em C#** (ASP.NET Core), embutido no app nativo. É o **padrão: não precisa de Node**. Resolve os links, transcodifica com Anime4K, gerencia fila/cache/histórico e fala com o Castor.
+- **`server.mjs`** — a mesma lógica em Node puro, mantida como **alternativa** (modo Node pelo menu da bandeja) e pro launcher `.cmd`.
+- **`index.html`** — a interface (desktop + mobile), servida pelo servidor.
 - **Castor** (`@castor-dev/cli`) — entrega o stream pra TV (DLNA/Chromecast).
-- **`app/`** — aplicativo nativo Windows (.NET 10, WinForms + WebView2) que sobe/supervisiona o servidor e o Castor e mostra a UI numa janela com bandeja.
+- **`app/`** — aplicativo nativo Windows (.NET 10, WinForms + WebView2): janela + bandeja, Setup de dependências e o servidor embutido.
 
 ## Rodar
 
-**App nativo (recomendado):** execute `dist/MIDIATV.exe` (ou o atalho na área de trabalho). Requer [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) e [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Na primeira execução, uma tela de **Setup baixa e instala automaticamente** o que faltar (Node.js, ffmpeg com Vulkan/libplacebo e o Castor) — tudo portátil, dentro da pasta `tools/`, sem mexer no sistema.
+**App nativo (recomendado):** execute `dist/MIDIATV.exe` (ou o atalho na área de trabalho). Requer [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) e [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). O servidor é **embutido em C# — não precisa de Node**. Na primeira execução, uma tela de **Setup baixa e instala automaticamente** o que faltar (ffmpeg com Vulkan/libplacebo e o Castor; Node só se você quiser o modo Node alternativo) — tudo portátil, dentro da pasta `tools/`, sem mexer no sistema.
 
 **Launcher clássico:** `Iniciar MIDIATV.cmd` (sobe Castor + servidor em loop e abre o navegador).
 

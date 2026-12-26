@@ -1,0 +1,239 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace MIDIATV.Server;
+
+// Porte do createApp/host HTTP: mesmo contrato de API do server.mjs, pra que a
+// index.html funcione igual. Roda embutido no app nativo (sem Node).
+sealed class MidiServer
+{
+    static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never };
+    readonly string _root;
+    readonly int _port;
+    readonly Auth _auth;
+    readonly History _history;
+    readonly Castor _castor;
+    readonly Enhancer _enh;
+    readonly Queue _queue;
+    readonly LocalEnhancer _local;
+    WebApplication? _app;
+
+    public MidiServer(string root, int port = 8090, string castorApi = "http://127.0.0.1:8091")
+    {
+        _root = root; _port = port;
+        _auth = new Auth(Path.Combine(root, "senha.json"));
+        _history = new History(Path.Combine(root, "history.json"));
+        _castor = new Castor(castorApi);
+        _enh = new Enhancer(root, port);
+        _castor.Enhancer = _enh;
+        _queue = new Queue(_castor, _enh);
+        _local = new LocalEnhancer(_enh);
+        _queue.OnCast = info => _history.Record(info.Link, info.Episode, info.Title, info.Number, true, info.Fast, info.Audio);
+    }
+
+    public async Task StartAsync()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.SetMinimumLevel(LogLevel.Warning);
+        builder.WebHost.UseUrls($"http://0.0.0.0:{_port}");
+        builder.Services.ConfigureHttpJsonOptions(o => { o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase; o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never; });
+        _app = builder.Build();
+        MapRoutes(_app);
+        await _app.StartAsync();
+        _ = Task.Run(async () => { try { while (true) { await Task.Delay(15000); await _castor.FindTv(); } } catch { } });
+    }
+
+    public async Task StopAsync() { if (_app != null) await _app.StopAsync(); }
+
+    static string LanAddress()
+    {
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address)) return ua.Address.ToString();
+        return "localhost";
+    }
+
+    static HashSet<string> LocalHostnames()
+    {
+        var names = new HashSet<string> { "localhost", "127.0.0.1", "::1", "[::1]" };
+        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            foreach (var ua in ni.GetIPProperties().UnicastAddresses) names.Add(ua.Address.ToString());
+        return names;
+    }
+
+    static bool IsLocalSocket(HttpContext ctx)
+    {
+        var ip = ctx.Connection.RemoteIpAddress;
+        if (ip == null) return false;
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        return IPAddress.IsLoopback(ip);
+    }
+
+    static IResult Send(object? body, int status = 200) => Results.Json(body, Json, statusCode: status);
+
+    static string? Str(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    static bool Bool(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+    static double? Num(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+
+    void MapRoutes(WebApplication app)
+    {
+        app.MapGet("/", (HttpContext ctx) => Page(ctx));
+        app.MapGet("/index.html", (HttpContext ctx) => Page(ctx));
+        app.MapGet("/qrcode.js", () => Results.File(Path.Combine(_root, "qrcode.js"), "application/javascript; charset=utf-8"));
+        app.MapGet("/favicon.ico", () => Results.StatusCode(204));
+        app.MapGet("/hls/{id}/{name}", (string id, string name) =>
+        {
+            if (!Regex.IsMatch(id, @"^[a-f0-9]{16}$")) return Results.NotFound();
+            var file = _enh.HlsFile(id, name);
+            if (file == null) return Results.NotFound();
+            var type = name.EndsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t";
+            return Results.File(file, type);
+        });
+
+        app.MapGet("/api/state", (HttpContext ctx) =>
+        {
+            if (!_auth.Configured) return Send(new { setup = IsLocalSocket(ctx) ? "here" : "on-pc" });
+            if (!_auth.Valid(ctx.Request.Headers.Cookie)) return Send(new { login = true });
+            _castor.TickEnhance();
+            var main = _enh.Sessions.Values.FirstOrDefault(s => s.Phase == "transcoding" && !s.Queued);
+            var ci = _enh.CacheInfo();
+            return Send(new
+            {
+                tv = _castor.DeviceName,
+                cast = _castor.Cast,
+                enhancing = main != null ? new { progress = main.Progress, mode = main.Mode } : null,
+                queue = _queue.Status(),
+                autoPlay = _queue.AutoPlay,
+                pending = _queue.Pending != null ? new { title = _queue.Pending.Value.info.Title, number = _queue.Pending.Value.info.Number } : null,
+                cache = new { count = ci.count, bytes = ci.bytes },
+                local = _local.Status(),
+                history = _history.Items,
+                lastLink = _history.LastLink,
+                phoneUrl = $"http://{LanAddress()}:{_port}",
+            });
+        });
+
+        app.MapGet("/api/local/list", (HttpContext ctx) =>
+        {
+            if (!_auth.Valid(ctx.Request.Headers.Cookie)) return Send(new { login = true });
+            try { return Send(_local.List(ctx.Request.Query["path"])); }
+            catch { return Send(new { error = "Não consegui abrir essa pasta." }, 400); }
+        });
+
+        app.MapPost("/api/{**rest}", async (HttpContext ctx) =>
+        {
+            var url = ctx.Request.Path.Value ?? "";
+            try
+            {
+                var host = ctx.Request.Host.Host;
+                if (!LocalHostnames().Contains(host)) throw new HttpErr(403, "Endereço não autorizado.");
+                var origin = ctx.Request.Headers.Origin.ToString();
+                if (origin.Length > 0 && new Uri(origin).Host != host) throw new HttpErr(403, "Origem não autorizada.");
+                if (!ctx.Request.ContentType?.StartsWith("application/json") == true) throw new HttpErr(415, "Envie JSON.");
+                JsonElement body;
+                try { body = await ctx.Request.ReadFromJsonAsync<JsonElement>(); } catch { throw new HttpErr(400, "JSON inválido."); }
+                if (body.ValueKind == JsonValueKind.Undefined) body = JsonDocument.Parse("{}").RootElement;
+
+                if (url == "/api/setup" || url == "/api/login")
+                {
+                    var password = Str(body, "password") ?? "";
+                    if (url == "/api/setup") { if (!IsLocalSocket(ctx)) throw new HttpErr(403, "Crie a senha pelo PC."); _auth.Create(password); }
+                    else _auth.Login(ctx.Connection.RemoteIpAddress?.ToString() ?? "?", password);
+                    ctx.Response.Headers.SetCookie = _auth.LoginCookie();
+                    return Send(new { ok = true });
+                }
+                if (!_auth.Valid(ctx.Request.Headers.Cookie)) throw new HttpErr(401, "Entre com a senha.");
+
+                if (url == "/api/queue")
+                {
+                    var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    _history.Link(link);
+                    var episode = Str(body, "episode");
+                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"));
+                    if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
+                    if (resolved.StreamUrl == null) throw new HttpErr(400, "A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
+                    _queue.Add(new QueueItem { Link = link, Episode = episode, StreamUrl = resolved.StreamUrl, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"), Fast = Bool(body, "fast"), Audio = Str(body, "audio"), CacheKey = Resolvers.CacheKeyFor(link, episode, Bool(body, "fast"), Str(body, "audio")) });
+                    return Send(new { ok = true, queued = true });
+                }
+                if (url == "/api/queue/clear") { _queue.Clear(); return Send(new { ok = true }); }
+                if (url == "/api/queue/remove") { _queue.Remove((int)(Num(body, "index") ?? 0)); return Send(new { ok = true }); }
+                if (url == "/api/queue/next") { await _queue.Skip(); return Send(new { ok = true }); }
+                if (url == "/api/start") { var ok = await _queue.StartPending(); return Send(ok ? new { ok = true } : new { error = "Nada pronto pra iniciar." }, ok ? 200 : 400); }
+                if (url == "/api/autoplay") { _queue.AutoPlay = Bool(body, "value"); return Send(new { ok = true, autoPlay = _queue.AutoPlay }); }
+                if (url == "/api/cache/clear") { return Send(new { ok = true, freed = _enh.ClearCache() }); }
+                if (url == "/api/history/clear") { _history.Clear(); return Send(new { ok = true }); }
+                if (url == "/api/local/enhance") { var id = _local.Add(Str(body, "path") ?? "", Bool(body, "fast"), (int)(Num(body, "quality") ?? 1080)); return Send(new { ok = true, id }); }
+                if (url == "/api/local/cancel") { _local.Cancel(Str(body, "id") ?? ""); return Send(new { ok = true }); }
+                if (url == "/api/local/clear") { _local.ClearDone(); return Send(new { ok = true }); }
+
+                var action = Regex.Match(url, @"^/api/(cast|pause|resume|stop|seek)$");
+                if (!action.Success) throw new HttpErr(404, "Não encontrado.");
+                var act = action.Groups[1].Value;
+                if (act == "cast")
+                {
+                    var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    _history.Link(link);
+                    var episode = Str(body, "episode");
+                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"));
+                    if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
+                    if (Bool(body, "enhance"))
+                    {
+                        if (resolved.StreamUrl == null) throw new HttpErr(400, "A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
+                        await _queue.PlayNow(new QueueItem { Link = link, Episode = episode, StreamUrl = resolved.StreamUrl, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"), Fast = Bool(body, "fast"), Audio = Str(body, "audio"), CacheKey = Resolvers.CacheKeyFor(link, episode, Bool(body, "fast"), Str(body, "audio")) });
+                    }
+                    else
+                    {
+                        _queue.Clear(); _enh.Stop();
+                        if (resolved.StreamUrl != null) await _castor.Start(link, resolved.StreamUrl, resolved.Delivery);
+                        else await _castor.Start(link, null);
+                        _history.Record(link, episode, Str(body, "title"), Num(body, "number"), false, false, Str(body, "audio"));
+                    }
+                }
+                else if (act == "seek")
+                {
+                    var c = _castor.Cast;
+                    var position = Num(body, "position") ?? double.NaN;
+                    var by = Num(body, "by");
+                    if (by != null)
+                    {
+                        var basePos = c?.SeekTarget != null && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - c.SeekAt < 10_000 ? c.SeekTarget : c?.Position;
+                        if (basePos == null) throw new HttpErr(400, "O vídeo ainda não tem posição pra pular.");
+                        position = Math.Max(0, basePos.Value + by.Value);
+                    }
+                    if (double.IsNaN(position) || position < 0) throw new HttpErr(400, "Posição inválida.");
+                    if (c?.Duration != null) position = Math.Min(position, c.Duration.Value);
+                    await _castor.Control("seek", position);
+                }
+                else
+                {
+                    await _castor.Control(act);
+                    if (act == "stop") { _queue.Clear(); _enh.Stop(_castor.Cast?.EnhanceId); }
+                }
+                return Send(new { ok = true });
+            }
+            catch (Exception e)
+            {
+                var status = e is HttpErr he ? he.Status : (e is TimeoutException || e.Message.Contains("fetch failed") ? 502 : 400);
+                var message = status == 502 ? "O Castor não respondeu. Ele está aberto?" : e.Message;
+                return Send(new { error = message }, status);
+            }
+        });
+    }
+
+    IResult Page(HttpContext ctx)
+    {
+        ctx.Response.Headers.ContentSecurityPolicy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'none'";
+        ctx.Response.Headers.CacheControl = "no-store";
+        return Results.Content(File.ReadAllText(Path.Combine(_root, "index.html")), "text/html; charset=utf-8");
+    }
+}

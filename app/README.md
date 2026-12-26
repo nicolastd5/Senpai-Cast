@@ -10,14 +10,15 @@ sem janela de console.
   Node.js, ffmpeg com Vulkan/libplacebo e o Castor (`npm install`). Sem mexer no sistema.
 - Sobe o **Castor** (`castor.exe media-server` :8410 e `api-server` :8091) escondido,
   só se as portas não estiverem já no ar.
-- Sobe o **servidor Node** (`node server.mjs` :8090) escondido, com **auto-restart**
-  (reinicia 2s após parar) e **auto-restauração** do `server.mjs` via git se sumir.
-  Se já houver um servidor na 8090 (ex.: o `.cmd` aberto), usa a instância existente.
+- **Servidor HTTP embutido em C#** (`Server/`, ASP.NET Core) na :8090 — **não precisa
+  de Node**. É o padrão. Tem o mesmo contrato de API do `server.mjs`, então a
+  `index.html` funciona igual. O **modo Node** (`node server.mjs`, com auto-restart +
+  auto-restauração via git) fica como alternativa pelo menu da bandeja.
 - Abre uma **janela WebView2** com a mesma página do remote do celular
   (`http://localhost:8090`). O remote do celular continua igual.
 - **Bandeja**: clique duplo abre a janela; menu = Mostrar janela, Abrir no navegador,
-  Dependências…, Reiniciar servidor, Sair. Fechar a janela só esconde na bandeja
-  (servidor continua). **Sair** derruba o servidor e o Castor que ele iniciou.
+  **trocar servidor embutido↔Node**, Dependências…, Reiniciar servidor, Sair. Fechar a
+  janela só esconde na bandeja (servidor continua). **Sair** derruba servidor + Castor.
 - Instância única (mutex): abrir de novo avisa que já está aberto.
 - Log em `%LOCALAPPDATA%\MIDIATV\app.log`.
 
@@ -25,18 +26,19 @@ sem janela de console.
 O que o MIDIATV precisa pra rodar e como o Setup resolve (tudo portátil em `tools/`):
 | Componente | Pra quê | Fonte |
 |---|---|---|
-| Node.js | roda o `server.mjs` | nodejs.org (zip win-x64) → `tools/node/` |
 | ffmpeg + ffprobe (Vulkan/libplacebo) | melhoria Anime4K | BtbN/FFmpeg-Builds (win64-gpl) → `tools/ffmpeg/` |
 | Castor | envia pra TV (DLNA/Chromecast) | `npm install` (`@castor-dev/cli`) |
-| git (opcional) | auto-restauração do `server.mjs` | se ausente, só degrada a resiliência |
+| Node.js | só pro **modo Node** (alternativo) | nodejs.org (zip win-x64) → `tools/node/` |
+| git (opcional) | auto-restauração no modo Node | se ausente, só degrada a resiliência |
 
-O servidor prefere o ffmpeg de `tools/ffmpeg` (`toolBin`); o app usa o node de
-`tools/node` e põe `tools/` na frente do PATH do processo filho. Se já houver
-Node/ffmpeg no sistema, o Setup reaproveita e não baixa de novo.
+No **modo embutido (padrão)** só ffmpeg + Castor são necessários — o servidor é C#.
+O servidor prefere o ffmpeg de `tools/ffmpeg` (`ToolBin`); o modo Node usa o node de
+`tools/node` e põe `tools/` na frente do PATH. Se já houver ffmpeg/Node no sistema, o
+Setup reaproveita e não baixa de novo.
 
-Todas as funções do app web (cast, Anime4K, fila, dublado/legendado, melhoria de
-arquivos locais, histórico, etc.) vêm do `server.mjs`/`index.html` — o app nativo é
-o gerenciador + janela, não uma reimplementação.
+Todas as funções (cast, Anime4K, fila, dublado/legendado, melhoria de arquivos locais,
+histórico, etc.) estão no servidor C# (`Server/`), portadas fielmente do `server.mjs`
+— que continua na raiz como referência/fallback e pro `.cmd`.
 
 ## Rodar
 Execute `dist\MIDIATV.exe` (ou o atalho **MIDIATV** na área de trabalho).
@@ -55,7 +57,10 @@ O ícone (`app.ico`) é gerado por `make-icon.ps1` (System.Drawing, multi-tamanh
 ## Estrutura
 - `Program.cs` — entry point + instância única.
 - `MidiContext.cs` — bandeja + janela + acha a raiz do projeto (sobe a partir do exe até `server.mjs`).
-- `Services.cs` — sobe/supervisiona Castor e Node (portas, auto-restart, git restore, kill da árvore ao sair; prefere node/ffmpeg de `tools/`).
+- `Services.cs` — sobe/supervisiona Castor e o modo Node (portas, auto-restart, git restore, kill da árvore; prefere node/ffmpeg de `tools/`).
 - `MidiForm.cs` — janela WebView2 (fecha → esconde na bandeja).
-- `Setup.cs` — checa dependências e baixa/instala portátil (Node, ffmpeg, Castor) em `tools/`.
+- `Setup.cs` — checa dependências e baixa/instala portátil (ffmpeg, Castor, Node) em `tools/`.
 - `SetupForm.cs` — tela de dependências (status + "Instalar automaticamente" + log).
+- `Server/` — **servidor HTTP embutido em C#** (porte do `server.mjs`): `Auth`, `History`,
+  `Castor` (protocolo Connect + Watch), `Resolvers` (acha o vídeo a partir do link),
+  `Enhancer` (Anime4K/ffmpeg/cache/HLS), `LocalEnhancer`, `Queue`, `MidiServer` (rotas ASP.NET Core).

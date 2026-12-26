@@ -6,15 +6,16 @@ sealed class SetupForm : Form
 {
     readonly Setup _setup;
     readonly Action _onReady;
+    readonly Func<bool> _readyCheck;
     readonly ListView _list = new() { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.None, Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 23, 31), ForeColor = Color.FromArgb(238, 242, 246), BorderStyle = BorderStyle.None };
     readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 23, 31), ForeColor = Color.FromArgb(147, 161, 176), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
     readonly Button _install = new() { Text = "⬇ Instalar automaticamente", AutoSize = true };
     readonly Button _recheck = new() { Text = "Verificar novamente", AutoSize = true };
     readonly Button _start = new() { Text = "▶ Iniciar MIDIATV", AutoSize = true };
 
-    public SetupForm(Setup setup, Action onReady)
+    public SetupForm(Setup setup, Action onReady, Func<bool>? readyCheck = null)
     {
-        _setup = setup; _onReady = onReady;
+        _setup = setup; _onReady = onReady; _readyCheck = readyCheck ?? (() => setup.Ready);
         Text = "MIDIATV — Dependências";
         ClientSize = new Size(640, 560);
         MinimumSize = new Size(560, 460);
@@ -86,8 +87,8 @@ sealed class SetupForm : Form
         AddRow("ffmpeg + Vulkan/libplacebo", _setup.HasFfmpeg, _setup.HasFfmpeg ? "instalado" : "necessário — melhoria Anime4K");
         AddRow("Castor", _setup.HasCastor, _setup.HasCastor ? "instalado" : "necessário — envia para a TV");
         AddRow("git (opcional)", _setup.HasGit, _setup.HasGit ? "instalado" : "ausente — só afeta a auto-restauração");
-        _start.Enabled = _setup.Ready;
-        _install.Enabled = !_setup.Ready;
+        _start.Enabled = _readyCheck();
+        _install.Enabled = !_readyCheck();
     }
 
     async Task Install()

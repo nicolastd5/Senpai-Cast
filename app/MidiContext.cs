@@ -1,47 +1,95 @@
+using MIDIATV.Server;
+
 namespace MIDIATV;
 
-// Contexto do app: ícone na bandeja + janela. Sobe os serviços ao iniciar e
-// derruba tudo ao sair. Achar a raiz do projeto (server.mjs) a partir do exe.
+// Contexto do app: bandeja + janela. Sobe o Castor e o servidor HTTP — por padrão
+// o servidor C# embutido (sem Node); o modo Node (server.mjs) fica como alternativa.
 sealed class MidiContext : ApplicationContext
 {
     readonly Services _services;
     readonly Setup _setup;
     readonly NotifyIcon _tray;
+    readonly string _root;
+    readonly string _modeFile;
+    readonly ToolStripMenuItem _modeItem;
     MidiForm? _form;
     SetupForm? _setupForm;
+    MidiServer? _server;
+    string _mode;
 
     public MidiContext()
     {
-        var root = FindRoot();
-        _services = new Services(root);
-        _setup = new Setup(root);
-        _tray = new NotifyIcon { Text = "MIDIATV — clique para abrir", Visible = true, Icon = TryIcon() };
+        _root = FindRoot();
+        _services = new Services(_root);
+        _setup = new Setup(_root);
+        _modeFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MIDIATV", "server-mode.txt");
+        _mode = File.Exists(_modeFile) && File.ReadAllText(_modeFile).Trim() == "node" ? "node" : "embedded";
 
+        _tray = new NotifyIcon { Text = "MIDIATV — clique para abrir", Visible = true, Icon = TryIcon() };
         var menu = new ContextMenuStrip();
         menu.Items.Add("Mostrar janela", null, (_, _) => ShowWindow());
         menu.Items.Add("Abrir no navegador", null, (_, _) => MidiForm.OpenBrowser());
+        _modeItem = new ToolStripMenuItem();
+        _modeItem.Click += (_, _) => SwitchMode();
+        menu.Items.Add(_modeItem);
         menu.Items.Add("Dependências…", null, (_, _) => OpenSetup());
-        menu.Items.Add("Reiniciar servidor", null, (_, _) => _services.RestartNode());
+        menu.Items.Add("Reiniciar servidor", null, (_, _) => RestartServer());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Sair", null, (_, _) => Exit());
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ShowWindow();
+        UpdateModeItem();
 
-        // Primeira execução sem os componentes: mostra o Setup antes de subir tudo.
-        if (_setup.Ready) { StartServices(); ShowWindow(); }
+        if (ReadyForMode()) { StartServices(); ShowWindow(); }
         else OpenSetup();
     }
+
+    // No modo embutido o Node é opcional (o servidor é C#); só ffmpeg + Castor bastam.
+    bool ReadyForMode() => _mode == "embedded" ? _setup.HasFfmpeg && _setup.HasCastor : _setup.Ready;
+
+    void UpdateModeItem() => _modeItem.Text = _mode == "embedded" ? "Servidor: embutido (C#) — trocar p/ Node" : "Servidor: Node — trocar p/ embutido (C#)";
 
     void StartServices()
     {
         _services.StartCastor();
-        _services.StartNode();
+        StartHttpServer();
     }
+
+    void StartHttpServer()
+    {
+        try
+        {
+            if (_mode == "embedded")
+            {
+                _server = new MidiServer(_root, 8090);
+                _server.StartAsync().GetAwaiter().GetResult();
+            }
+            else _services.StartNode();
+        }
+        catch (Exception e) { System.Diagnostics.Debug.WriteLine("Servidor: " + e.Message); }
+    }
+
+    void StopHttpServer()
+    {
+        if (_server != null) { try { _server.StopAsync().GetAwaiter().GetResult(); } catch { } _server = null; }
+        else _services.StopNode();
+    }
+
+    void SwitchMode()
+    {
+        StopHttpServer();
+        _mode = _mode == "embedded" ? "node" : "embedded";
+        try { File.WriteAllText(_modeFile, _mode); } catch { }
+        UpdateModeItem();
+        if (ReadyForMode()) StartHttpServer(); else OpenSetup();
+    }
+
+    void RestartServer() { StopHttpServer(); StartHttpServer(); }
 
     void OpenSetup()
     {
         if (_setupForm != null && !_setupForm.IsDisposed) { _setupForm.Activate(); return; }
-        _setupForm = new SetupForm(_setup, () => { StartServices(); ShowWindow(); });
+        _setupForm = new SetupForm(_setup, () => { StartServices(); ShowWindow(); }, ReadyForMode);
         _setupForm.Show();
     }
 
@@ -69,7 +117,8 @@ sealed class MidiContext : ApplicationContext
 
     void Exit()
     {
-        _services.Stop();
+        StopHttpServer();
+        _services.StopCastor();
         _tray.Visible = false;
         _tray.Dispose();
         _form?.Dispose();

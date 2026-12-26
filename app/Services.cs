@@ -10,7 +10,7 @@ sealed class Services : IDisposable
 {
     public string Root { get; }
     Process? _node, _media, _api;
-    bool _stopping;
+    bool _nodeStopping;
     readonly string _logFile;
     public event Action<string>? Log;
 
@@ -77,7 +77,7 @@ sealed class Services : IDisposable
 
     public void StartNode()
     {
-        if (_stopping) return;
+        _nodeStopping = false;
         if (_node != null && !_node.HasExited) return;
         // Se já há um servidor na 8090 (ex.: o .cmd ainda aberto), usa ele em vez
         // de subir outro e entrar em loop de "porta em uso".
@@ -109,7 +109,7 @@ sealed class Services : IDisposable
             p.BeginErrorReadLine();
             p.Exited += (_, _) =>
             {
-                if (_stopping) return;
+                if (_nodeStopping) return;
                 Note("Servidor parou. Reiniciando em 2s…");
                 Task.Delay(2000).ContinueWith(_ => StartNode());
             };
@@ -124,11 +124,24 @@ sealed class Services : IDisposable
         if (_node == null || _node.HasExited) StartNode();
     }
 
+    public void StopNode()
+    {
+        _nodeStopping = true;
+        try { if (_node != null && !_node.HasExited) _node.Kill(entireProcessTree: true); } catch { }
+        _node = null;
+    }
+
+    public void StopCastor()
+    {
+        foreach (var p in new[] { _media, _api })
+            try { if (p != null && !p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+        _media = _api = null;
+    }
+
     public void Stop()
     {
-        _stopping = true;
-        foreach (var p in new[] { _node, _media, _api })
-            try { if (p != null && !p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+        StopNode();
+        StopCastor();
         Note("Encerrado pelo usuário.");
     }
 
