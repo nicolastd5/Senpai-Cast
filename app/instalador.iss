@@ -9,6 +9,8 @@ AppPublisherURL=https://github.com/nicolastd5/Senpai-Cast
 DefaultDirName={localappdata}\Programs\Senpai Cast
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; O app aberto no fim da instalação herdaria essa trava e não acharia o ffmpeg do winget, que é um link.
+RedirectionGuard=no
 ArchitecturesAllowed=x64compatible
 AppMutex=SenpaiCast.SingleInstance
 SetupIconFile=app.ico
