@@ -12,9 +12,12 @@ sealed class MidiForm : Form
     readonly WebView2 _web = new() { Dock = DockStyle.Fill };
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
-    public MidiForm()
+    readonly ContextMenuStrip _menu;
+
+    public MidiForm(ContextMenuStrip menu, string title)
     {
-        Text = "Senpai Cast";
+        _menu = menu;
+        Text = title;
         ClientSize = new Size(1200, 800);
         MinimumSize = new Size(940, 620);
         StartPosition = FormStartPosition.CenterScreen;
@@ -65,14 +68,22 @@ sealed class MidiForm : Form
         try { Process.Start(new ProcessStartInfo { FileName = "http://localhost:8090", UseShellExecute = true }); } catch { }
     }
 
-    // Ponte pra UI web abrir o player nativo (só existe dentro do WebView2).
+    // Ponte pra UI web abrir o player nativo e o menu do app (só existe dentro do WebView2).
     void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var root = doc.RootElement;
-            if (root.TryGetProperty("action", out var act) && act.GetString() == "player" && root.TryGetProperty("files", out var files))
+            var action = root.TryGetProperty("action", out var a) ? a.GetString() : null;
+            // A página roda em outro processo: o menu não percebe sozinho o clique fora nem recebe o teclado.
+            if (action == "closemenu") _menu.Close();
+            if (action == "menu")
+            {
+                _menu.Show(_web, new Point(root.GetProperty("x").GetInt32(), root.GetProperty("y").GetInt32()), ToolStripDropDownDirection.BelowLeft);
+                _menu.Focus();
+            }
+            if (action == "player" && root.TryGetProperty("files", out var files))
             {
                 var list = new List<(string, string)>();
                 foreach (var f in files.EnumerateArray())

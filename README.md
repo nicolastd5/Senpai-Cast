@@ -32,9 +32,11 @@ A melhoria de imagem grava o vídeo com a placa NVIDIA, a AMD ou o processador, 
 
 ## Instalar
 
-1. Baixe o `SenpaiCast-win-x64.zip` da [versão mais nova](https://github.com/nicolastd5/Senpai-Cast/releases/latest).
-2. Extraia em uma pasta sua, como `C:\SenpaiCast`. Evite `Arquivos de Programas`, onde o aplicativo não consegue se atualizar.
-3. Abra `dist\SenpaiCast.exe`.
+Baixe o [`SenpaiCast-Setup.exe`](https://github.com/nicolastd5/Senpai-Cast/releases/latest/download/SenpaiCast-Setup.exe) e abra. Não precisa de administrador.
+
+O instalador não tem assinatura digital paga, então o Windows pode mostrar "O Windows protegeu o computador". Se você baixou desta página, clique em **Mais informações** e em **Executar assim mesmo**.
+
+Prefere sem instalador? Baixe o [`SenpaiCast-win-x64.zip`](https://github.com/nicolastd5/Senpai-Cast/releases/latest/download/SenpaiCast-win-x64.zip), extraia em uma pasta sua, como `C:\SenpaiCast`, e abra `dist\SenpaiCast.exe`. Evite `Arquivos de Programas`, onde o aplicativo não consegue se atualizar.
 
 Na primeira vez:
 
@@ -76,7 +78,7 @@ Em **Na TV**, cole o link e escolha **Passar na TV** ou **Pôr na fila**. Se o l
 
 Em **Arquivos do PC**, escolha a resolução e clique em um vídeo para criar a cópia melhorada.
 
-Fechar a janela só a esconde perto do relógio. Para encerrar, use **Sair** no menu do ícone.
+Fechar a janela só a esconde perto do relógio. Para encerrar, use **Sair** no menu do ícone ou no botão **Menu** da janela.
 
 ## Segurança
 
@@ -120,7 +122,7 @@ dotnet run tests/updater.cs
 dotnet run tests/servidor.cs
 ```
 
-Para publicar uma versão, envie uma tag como `v1.2.0`. O GitHub testa, compila e publica o pacote que os aplicativos baixam.
+Para publicar uma versão, envie uma tag como `v1.2.0`. O GitHub testa, compila e publica o instalador e o pacote que os aplicativos baixam.
 
 ## Sobre o conteúdo
 

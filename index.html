@@ -227,6 +227,7 @@
     </nav>
     <div id="tv" role="status"><span id="tvname"></span></div>
     <button type="button" id="phonebtn" popovertarget="phone" hidden>Usar o celular</button>
+    <button type="button" id="menubtn" aria-haspopup="menu" hidden>Menu</button>
   </header>
   <section id="phone" popover aria-label="Usar o celular como controle">
     <h2>Controle pelo celular</h2>
@@ -355,6 +356,13 @@ const hostOf = (u) => { try { return new URL(u).hostname; } catch { return u; } 
 const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
 const inApp = !!(window.chrome && window.chrome.webview);
 const openPlayer = (files) => { if (inApp) window.chrome.webview.postMessage({ action: 'player', files }); };
+// O menu é o mesmo da bandeja, desenhado pelo app: player, dependências, atualização, versão e sair.
+$('menubtn').hidden = !inApp;
+if (inApp) document.addEventListener('pointerdown', () => window.chrome.webview.postMessage({ action: 'closemenu' }));
+$('menubtn').onclick = (e) => {
+  const r = e.currentTarget.getBoundingClientRect(), k = devicePixelRatio;
+  window.chrome.webview.postMessage({ action: 'menu', x: Math.round(r.right * k), y: Math.round((r.bottom + 4) * k) });
+};
 const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…' };
 const OFFLINE = 'O PC não respondeu. Veja se o Senpai Cast está aberto nele.';
 let state = {}, dragging = false, offline = false, prefilled = false;

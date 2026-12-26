@@ -9,6 +9,8 @@ sealed class MidiContext : ApplicationContext
     readonly Services _services;
     readonly Setup _setup;
     readonly NotifyIcon _tray;
+    readonly ContextMenuStrip _menu; // o mesmo na bandeja e no botão Menu da janela
+    readonly string _title;
     readonly string _root;
     readonly string _modeFile;
     readonly ToolStripMenuItem _modeItem;
@@ -29,8 +31,11 @@ sealed class MidiContext : ApplicationContext
         _modeFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "server-mode.txt");
         _mode = File.Exists(_modeFile) && File.ReadAllText(_modeFile).Trim() == "node" ? "node" : "embedded";
 
-        _tray = new NotifyIcon { Text = "Senpai Cast — clique para abrir", Visible = true, Icon = TryIcon() };
-        var menu = new ContextMenuStrip();
+        _title = "Senpai Cast " + _updater.Current.ToString(3);
+        _tray = new NotifyIcon { Text = _title + " — clique para abrir", Visible = true, Icon = TryIcon() };
+        var menu = _menu = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkMenu()), ForeColor = Color.White, ShowImageMargin = false };
+        menu.Items.Add(new ToolStripLabel(_title) { ForeColor = Color.Silver });
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Mostrar janela", null, (_, _) => ShowWindow());
         menu.Items.Add("Abrir no navegador", null, (_, _) => MidiForm.OpenBrowser());
         menu.Items.Add("Player…", null, (_, _) => OpenPlayerDialog());
@@ -150,7 +155,7 @@ sealed class MidiContext : ApplicationContext
 
     void ShowWindow()
     {
-        if (_form == null || _form.IsDisposed) _form = new MidiForm();
+        if (_form == null || _form.IsDisposed) _form = new MidiForm(_menu, _title);
         _form.Show();
         _form.WindowState = FormWindowState.Normal;
         _form.Activate();
@@ -158,12 +163,29 @@ sealed class MidiContext : ApplicationContext
 
     void Exit(bool reopen = false)
     {
+        // Some da tela antes: o servidor pode levar até 2 s para largar um pedido em andamento.
+        _tray.Visible = false;
+        _form?.Hide();
         StopHttpServer();
         _services.StopCastor();
-        _tray.Visible = false;
         _tray.Dispose();
         _form?.Dispose();
         try { if (_updater.Ready != null) _updater.StartInstall(reopen); } catch { }
         Application.ExitThread();
     }
+}
+
+// As cores da página, para o menu não destoar da janela.
+sealed class DarkMenu : ProfessionalColorTable
+{
+    static readonly Color Back = Color.FromArgb(0x26, 0x26, 0x29), Hover = Color.FromArgb(0x3a, 0x3a, 0x3f);
+    public override Color ToolStripDropDownBackground => Back;
+    public override Color ImageMarginGradientBegin => Back;
+    public override Color ImageMarginGradientMiddle => Back;
+    public override Color ImageMarginGradientEnd => Back;
+    public override Color MenuItemSelected => Hover;
+    public override Color MenuItemBorder => Hover;
+    public override Color MenuBorder => Hover;
+    public override Color SeparatorDark => Hover;
+    public override Color SeparatorLight => Hover;
 }

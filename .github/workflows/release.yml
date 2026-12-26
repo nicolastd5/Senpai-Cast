@@ -27,6 +27,24 @@ jobs:
       - run: cp -r index.html qrcode.js server.mjs config.yaml package.json package-lock.json "Iniciar Senpai Cast.cmd" anime4k LICENSE README.md pacote/
       - run: Compress-Archive -Path pacote/* -DestinationPath SenpaiCast-win-x64.zip
         shell: pwsh
-      - run: gh release create "$GITHUB_REF_NAME" SenpaiCast-win-x64.zip --generate-notes
+      - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersao=$($env:GITHUB_REF_NAME.TrimStart("v"))" app\instalador.iss'
+        shell: pwsh
+      - name: Instala, abre e desinstala
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = "$env:RUNNER_TEMP\Senpai Cast"; $exe = "$dir\dist\SenpaiCast.exe"
+          Start-Process .\SenpaiCast-Setup.exe '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"" -Wait
+          foreach ($f in 'index.html', 'server.mjs', 'config.yaml', 'anime4k') { if (!(Test-Path "$dir\$f")) { throw "faltou $f" } }
+          $version = (Get-Item $exe).VersionInfo.FileVersion
+          if ($version -ne "$($env:GITHUB_REF_NAME.TrimStart('v')).0") { throw "versão errada: $version" }
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { throw "o app fechou sozinho ($($app.ExitCode))" }
+          $app.Refresh(); "aberto: $($app.MainWindowTitle) $version"
+          $app.Kill(); $app.WaitForExit()
+          Start-Process "$dir\unins000.exe" '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          if (Test-Path "$dir\dist") { throw 'a desinstalação deixou o aplicativo' }
+      - run: gh release create "$GITHUB_REF_NAME" SenpaiCast-Setup.exe SenpaiCast-win-x64.zip --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
