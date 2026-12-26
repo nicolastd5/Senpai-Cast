@@ -5,3 +5,9 @@ history.json
 *.log
 .DS_Store
 Thumbs.db
+
+# App nativo .NET (fonte em app/; binários são gerados no build)
+app/bin/
+app/obj/
+dist/
+.qwen/
