@@ -14,8 +14,8 @@ sealed class MidiForm : Form
     public MidiForm()
     {
         Text = "MIDIATV";
-        ClientSize = new Size(460, 860);
-        MinimumSize = new Size(380, 560);
+        ClientSize = new Size(1200, 800);
+        MinimumSize = new Size(940, 620);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = Color.FromArgb(16, 21, 28);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
