@@ -28,6 +28,8 @@ sealed class Resolved
 // + Blogger/googlevideo), Infinite Fansub (od.lk/OpenDrive) e link de arquivo.
 static class Resolvers
 {
+    // Sites aprovados pelos agentes (sites.json); o MidiServer instala a loja ao abrir.
+    public static SiteStore? Sites;
     public const string BrowserUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
     static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -143,10 +145,16 @@ static class Resolvers
             if (ep.Success) return (name, origin, "episode", ep.Groups[1].Value);
             return null;
         }
+        var s = Sites?.ForHost(u.Host);
+        if (s is { Kind: "wp" })
+        {
+            var m = Regex.Match(u.AbsolutePath, @"^/(anime|episodio)/([^/]+)/?$", RegexOptions.IgnoreCase);
+            if (m.Success) return (s.Name, s.Origin, m.Groups[1].Value.ToLowerInvariant() == "anime" ? "anime" : "episode", m.Groups[2].Value);
+        }
         return null;
     }
 
-    static async Task<string> FetchHtml(string url, string? referer, string name)
+    internal static async Task<string> FetchHtml(string url, string? referer, string name)
     {
         try
         {
@@ -159,7 +167,7 @@ static class Resolvers
         catch { throw new Exception($"{name} não respondeu. Tente de novo."); }
     }
 
-    static async Task<string> BloggerStream(string bloggerUrl, string referer)
+    internal static async Task<string> BloggerStream(string bloggerUrl, string referer)
     {
         var html = await FetchHtml(bloggerUrl, referer, "O Blogger");
         var decoded = html.Replace("&quot;", "\"").Replace("&amp;", "&").Replace("&#39;", "'");
@@ -211,13 +219,18 @@ static class Resolvers
         }).ToList();
     }
 
+    internal static string PageTitle(string html, string fallback)
+    {
+        var raw = Regex.Match(html, @"<meta property=""og:title"" content=""([^""]*)""").Groups[1].Value;
+        if (raw.Length == 0) return fallback;
+        var title = Regex.Replace(raw, @"\s*online\s*$", "", RegexOptions.IgnoreCase).Trim();
+        return title.Length > 0 ? title : raw;
+    }
+
     static async Task<object> WpEpisodes(string name, string origin, string animeUrl)
     {
         var html = await FetchHtml(animeUrl, null, name);
-        var raw = Regex.Match(html, @"<meta property=""og:title"" content=""([^""]*)""").Groups[1].Value;
-        if (raw.Length == 0) raw = "Anime";
-        var title = Regex.Replace(raw, @"\s*online\s*$", "", RegexOptions.IgnoreCase).Trim();
-        if (title.Length == 0) title = raw;
+        var title = PageTitle(html, "Anime");
         var episodes = ParseEpisodes(html, new Uri(animeUrl).GetLeftPart(UriPartial.Authority));
         if (episodes.Count == 0) throw new Exception($"Não achei episódios nesse anime no {name}.");
         return new { title, episodes };
@@ -271,6 +284,41 @@ static class Resolvers
         return new { title, episodes };
     }
 
+    // ---------- Links diretos (sites aprovados pelo agente) ----------
+    public static bool IsDirectVideo(string url)
+    {
+        var u = new Uri(url);
+        return Regex.IsMatch(u.Host, @"^(www\.)?od\.lk$") || Regex.IsMatch(u.AbsolutePath, @"\.(mp4|m4v|mkv|webm|mov|avi|ts|m3u8|mpd)$", RegexOptions.IgnoreCase);
+    }
+
+    public static List<Episode> ParseDirectLinks(string html, string origin)
+    {
+        var found = new List<Episode>();
+        var seen = new HashSet<string>();
+        foreach (Match m in Regex.Matches(html, @"<a\b[^>]*href=[""']([^""']+)[""'][^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase))
+        {
+            string href;
+            try { href = new Uri(new Uri(origin), m.Groups[1].Value).AbsoluteUri; } catch { continue; }
+            if (!IsDirectVideo(href) || !seen.Add(href)) continue;
+            var text = Regex.Replace(m.Groups[2].Value, @"<[^>]*>", " ").Trim();
+            double? number = null;
+            var nm = Regex.Match(href, @"(?<![a-z])(?:episodio|episode|ep)[-_. ]?(\d+)", RegexOptions.IgnoreCase);
+            if (nm.Success) number = double.Parse(nm.Groups[1].Value);
+            else { var nt = Regex.Match(text, @"\d+"); if (nt.Success) number = double.Parse(nt.Value); }
+            var title = Regex.Replace(text, @"^epis[oó]dio\s+\d+\s*[-–:]?\s*", "", RegexOptions.IgnoreCase).Trim();
+            found.Add(new Episode { Id = href, Season = 1, Number = number ?? found.Count + 1, Title = title.Length > 0 ? title : null });
+        }
+        return found;
+    }
+
+    static async Task<object> DirectEpisodes(string name, string pageUrl)
+    {
+        var html = await FetchHtml(pageUrl, null, name);
+        var episodes = ParseDirectLinks(html, new Uri(pageUrl).GetLeftPart(UriPartial.Authority));
+        if (episodes.Count == 0) throw new Exception($"Não achei links de vídeo nessa página no {name}.");
+        return new { title = PageTitle(html, name), episodes };
+    }
+
     // ---------- resolveLink ----------
     public static async Task<Resolved> ResolveLink(string link, string? episode, string? audio)
     {
@@ -299,12 +347,31 @@ static class Resolvers
             if (odUrl == null || !Regex.IsMatch(new Uri(odUrl).Host, @"^(www\.)?od\.lk$")) throw new HttpErr(400, "Episódio inválido.");
             return new Resolved { StreamUrl = odUrl, Referer = "https://infinitefansub.com/" };
         }
+        var learned = Sites?.ForHost(new Uri(link).Host);
+        if (learned is { Kind: "direct" })
+        {
+            if (episode == null) return new Resolved { Choose = await DirectEpisodes(learned.Name, link) };
+            var dUrl = ParseLink(episode);
+            if (dUrl == null || !IsDirectVideo(dUrl)) throw new HttpErr(400, "Episódio inválido.");
+            return new Resolved { StreamUrl = dUrl, Referer = link };
+        }
         var host = new Uri(link).Host;
         if (Regex.IsMatch(host, @"^(www\.)?animefire\.one$")) throw new HttpErr(400, "No AnimeFire, cole o link de um anime (a página com a lista de episódios).");
         if (WpSites.Any(s => s.host.IsMatch(host))) throw new HttpErr(400, "Cole o link de um anime ou de um episódio desse site.");
         if (Regex.IsMatch(host, @"^(www\.)?infinitefansub\.com$")) throw new HttpErr(400, "No Infinite Fansub, cole o link de um projeto (a página com os episódios).");
         var sf = SourceFor(link);
         var streamUrl = sf.GetType().GetProperty("stream") != null ? link : null;
+        if (streamUrl == null && Sites != null)
+        {
+            // Site desconhecido: os agentes avaliam na hora. Aprovando o acesso aos
+            // episódios, o site entra na lista e o link resolve como os nativos.
+            try
+            {
+                var probe = await SiteAgents.Probe(link, Sites);
+                if (probe.Ok && Sites.ForHost(host) != null) return await ResolveLink(link, episode, audio);
+            }
+            catch { }
+        }
         return new Resolved { StreamUrl = streamUrl };
     }
 

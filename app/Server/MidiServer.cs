@@ -26,6 +26,7 @@ sealed class MidiServer
     readonly Enhancer _enh;
     readonly Queue _queue;
     readonly LocalEnhancer _local;
+    readonly SiteStore _sites;
     WebApplication? _app;
 
     public MidiServer(string root, int port = 8090, string castorApi = "http://127.0.0.1:8091")
@@ -33,6 +34,8 @@ sealed class MidiServer
         _root = root; _port = port;
         _auth = new Auth(Path.Combine(root, "senha.json"));
         _history = new History(Path.Combine(root, "history.json"));
+        _sites = new SiteStore(Path.Combine(root, "sites.json"));
+        Resolvers.Sites = _sites;
         _castor = new Castor(castorApi);
         _enh = new Enhancer(root, port);
         _castor.Enhancer = _enh;
@@ -164,6 +167,7 @@ sealed class MidiServer
                 cache = new { count = ci.count, bytes = ci.bytes },
                 local = _local.Status(),
                 history = _history.Items,
+                sites = _sites.PublicList(),
                 lastLink = _history.LastLink,
                 phoneUrl = $"http://{LanAddress()}:{_port}",
             });
@@ -218,6 +222,17 @@ sealed class MidiServer
                 if (url == "/api/autoplay") { _queue.AutoPlay = Bool(body, "value"); return Send(new { ok = true, autoPlay = _queue.AutoPlay }); }
                 if (url == "/api/cache/clear") { return Send(new { ok = true, freed = _enh.ClearCache() }); }
                 if (url == "/api/history/clear") { _history.Clear(); return Send(new { ok = true }); }
+                if (url == "/api/sites/probe")
+                {
+                    var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    return Send(await SiteAgents.Probe(link, _sites));
+                }
+                if (url == "/api/sites/check")
+                {
+                    var s = _sites.ForHost(Str(body, "host") ?? "") ?? throw new HttpErr(400, "Esse site não está na lista.");
+                    return Send(await SiteAgents.Probe(s.Sample, _sites));
+                }
+                if (url == "/api/sites/remove") { _sites.Remove(Str(body, "host") ?? ""); return Send(new { ok = true }); }
                 if (url == "/api/local/enhance") { var id = _local.Add(Str(body, "path") ?? "", Bool(body, "fast"), (int)(Num(body, "quality") ?? 1080), Str(body, "engine") == "esrgan" ? "esrgan" : "anime4k"); return Send(new { ok = true, id }); }
                 if (url == "/api/local/cancel") { _local.Cancel(Str(body, "id") ?? ""); return Send(new { ok = true }); }
                 if (url == "/api/local/clear") { _local.ClearDone(); return Send(new { ok = true }); }

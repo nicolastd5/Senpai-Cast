@@ -35,6 +35,9 @@ async Task Answer(HttpListenerContext c)
     var url = c.Request.RawUrl!; var body = new StreamReader(c.Request.InputStream).ReadToEnd(); var reply = "{}";
     if (url == "/lento.mp4") { await Task.Delay(1500); c.Response.StatusCode = 404; }
     if (url == "/erro.mp4") c.Response.StatusCode = 404;
+    // Site falso para os agentes de avaliação: página com links diretos de vídeo.
+    if (url == "/site/anime/z") { c.Response.ContentType = "text/html"; reply = """<html><head><meta property="og:site_name" content="Fansub Teste"></head><body><a href="http://localhost:18091/site/ep1.mp4">Episódio 1</a><a href="http://localhost:18091/site/ep2.mp4">Episódio 2</a></body></html>"""; }
+    if (url.StartsWith("/site/ep")) { c.Response.StatusCode = 206; reply = "video"; }
     if (url.EndsWith("Watch")) { await watch.Task; reply = ""; }
     if (url.EndsWith("Seek")) lock (seeks) seeks.Add(body);
     if (url.EndsWith("/Cast")) { lock (casts) casts.Add(body); reply = """{"castId":"c1"}"""; }
@@ -110,6 +113,10 @@ Task Drive() => Task.Run(async () =>
     Check((await State()).GetProperty("enhancing").ValueKind == JsonValueKind.Object, "mostra a melhoria enquanto baixa");
     Check((await http.PostAsJsonAsync(Web + "/api/stop", new { })).IsSuccessStatusCode && (await casting).IsSuccessStatusCode, "Parar cancela a melhoria antes de chegar à TV");
     Check((await State()).GetProperty("enhancing").ValueKind == JsonValueKind.Null, "nada continua melhorando depois de Parar");
+    var pr = await http.PostAsJsonAsync(Web + "/api/sites/probe", new { url = Api + "/site/anime/z" });
+    var pj = await pr.Content.ReadFromJsonAsync<JsonElement>();
+    Check(pr.IsSuccessStatusCode && pj.GetProperty("ok").GetBoolean() && pj.GetProperty("site").GetProperty("kind").GetString() == "direct", "agentes avaliam o site e cadastram sozinho");
+    Check((await State()).GetProperty("sites").EnumerateArray().Any(s => s.GetProperty("host").GetString() == "localhost" && !s.GetProperty("builtin").GetBoolean()), "lista de sites mostra o cadastrado");
     _ = http.PostAsJsonAsync(Web + "/api/cast", new { url = Api + "/lento.mp4", enhance = true }).ContinueWith(_ => { });
     await Task.Delay(200); // sai com um pedido aberto
 });
@@ -183,6 +190,30 @@ File.WriteAllText(video, "não é vídeo"); File.WriteAllText(good, "cópia boa"
 var local = new LocalEnhancer(new Enhancer(root, ffmpeg: "nao-existe", ffprobe: "nao-existe"));
 local.Add(video, false, 1080);
 Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(good) == "cópia boa", "falhar preserva a cópia melhorada que já existia");
+
+// Agentes de sites: parsing, persistência e o site cadastrado resolvendo como nativo.
+{
+    var html = """<html><head><meta property="og:site_name" content="Fansub Legal"></head><body><a href="https://od.lk/abc">Episódio 1</a><a href="/v/anime-episodio-2.mp4">2</a><a href="/pagina/2">próxima</a></body></html>""";
+    var eps = Resolvers.ParseDirectLinks(html, "https://fansub.example");
+    Check(eps.Count == 2 && eps[0].Id == "https://od.lk/abc" && eps[1].Number == 2, "agente de links diretos acha os episódios");
+    Check(Resolvers.IsDirectVideo("https://od.lk/x") && !Resolvers.IsDirectVideo("https://x.com/pagina"), "só link de vídeo conta");
+    Check(Resolvers.ParseEpisodes("""<div class="episode-card" data-episode-number="1" data-episode-title="Começo"><a href="/episodio/anime-episodio-1">1</a></div>""", "https://x.to").Count == 1, "agente WordPress lê o layout de cartões");
+
+    var store = new SiteStore(Path.Combine(root, "sites.json"));
+    Check(store.ForHost("localhost") != null && store.ForHost("www.localhost") != null, "o cadastro da rota persistiu e www. não duplica");
+    Resolvers.Sites = store;
+    var choose = await Resolvers.ResolveLink(Api + "/site/anime/z", null, null);
+    Check(choose.Choose != null && JsonSerializer.Serialize(choose.Choose).Contains("ep1.mp4"), "site cadastrado resolve a lista de episódios");
+    var one = await Resolvers.ResolveLink(Api + "/site/anime/z", Api + "/site/ep2.mp4", null);
+    Check(one.StreamUrl == Api + "/site/ep2.mp4", "episódio escolhido no site cadastrado vira stream direto");
+    try { await Resolvers.ResolveLink(Api + "/site/anime/z", "https://evil.com/pagina", null); Check(false, "episódio que não é vídeo é recusado"); }
+    catch (HttpErr e) { Check(e.Message.Contains("Episódio inválido"), "episódio que não é vídeo é recusado"); }
+
+    store.Remove("localhost");
+    Check(new SiteStore(Path.Combine(root, "sites.json")).ForHost("localhost") == null, "remover persiste");
+    var auto = await Resolvers.ResolveLink(Api + "/site/anime/z", null, null);
+    Check(auto.Choose != null && store.ForHost("localhost") != null, "link desconhecido passa pelos agentes e cadastra na hora");
+}
 
 // Usa a internet: instala o Castor como a tela Dependências, com o npm que já está no PC.
 var clean = Directory.CreateDirectory(Path.Combine(root, "pasta nova")).FullName;

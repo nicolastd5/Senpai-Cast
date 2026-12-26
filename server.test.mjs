@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -16,7 +16,7 @@ const castor = {
   async control(a, p) { calls.push([a, p]); },
 };
 const auth = new Auth(file);
-const app = createApp({ castor, auth, page: () => '<html>' });
+const app = createApp({ castor, auth, page: () => '<html>', sites: new SiteStore(path.join(dir, 'sites-app.json')) });
 let port;
 before(() => new Promise((r) => app.listen(0, '127.0.0.1', () => { port = app.address().port; r(); })));
 after(() => { app.close(); rmSync(dir, { recursive: true }); });
@@ -1069,4 +1069,143 @@ test('ao abrir, apaga só o que ficou pela metade', () => {
   new Enhancer({ cacheDir }).cleanLeftovers(dir);
   assert.deepEqual([readdirSync(cacheDir), readdirSync(dir).sort()], [['pronto'], ['cache', 'outro.txt']]);
   rmSync(dir, { recursive: true, force: true });
+});
+
+// ---- Agentes de avaliação de sites ----
+// Resposta falsa de vídeo: status 206 com um pedaço, como um servidor que aceita Range.
+const videoRes = () => ({
+  status: 206,
+  headers: new Headers({ 'content-type': 'video/mp4' }),
+  body: { getReader: () => ({ read: async () => ({ value: new Uint8Array([1, 2, 3]), done: false }), cancel: async () => {} }) },
+});
+const htmlRes = (body) => ({ ok: !!body, status: body ? 200 : 404, text: async () => body ?? '', headers: new Headers() });
+
+test('agentes: links diretos viram lista de episódios', () => {
+  assert.ok(isDirectVideo('https://od.lk/abc'));
+  assert.ok(isDirectVideo('https://x.com/v/ep.MP4?t=1'));
+  assert.ok(!isDirectVideo('https://x.com/pagina'));
+  const html = `<html><head><meta property="og:site_name" content="Fansub Legal"></head><body>
+    <a href="https://od.lk/abc123">Episódio 1</a>
+    <a href="/videos/anime-episodio-2.mp4">2</a>
+    <a href="/pagina/2">próxima</a>
+    <a href="https://od.lk/abc123">repetido</a></body></html>`;
+  const eps = parseDirectLinks(html, 'https://fansub.example');
+  assert.equal(eps.length, 2);
+  assert.equal(eps[0].id, 'https://od.lk/abc123');
+  assert.equal(eps[0].title, null); // "Episódio 1" é rótulo, não título
+  assert.equal(eps[1].id, 'https://fansub.example/videos/anime-episodio-2.mp4');
+  assert.equal(eps[1].number, 2);
+});
+
+test('agentes: SiteStore persiste, normaliza www e remove', () => {
+  const file = path.join(dir, 'sites-persist.json');
+  const s1 = new SiteStore(file);
+  s1.upsert('www.Exemplo.TO', 'Exemplo', 'wp', 'https://exemplo.to', 'https://exemplo.to/anime/x', 3);
+  const s2 = new SiteStore(file);
+  assert.equal(s2.forHost('exemplo.to').name, 'Exemplo');
+  assert.ok(s2.forHost('www.exemplo.to'));
+  assert.equal(s2.publicList().filter((s) => s.builtin).length, 4);
+  s2.remove('exemplo.to');
+  assert.equal(new SiteStore(file).forHost('exemplo.to'), null);
+});
+
+test('agentes: avaliam WordPress + Blogger e cadastram o site sozinho', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const sites = new SiteStore();
+  const pages = {
+    'https://novo.to/anime/novo': `<html><head><meta property="og:site_name" content="Animes Novo"></head><body>
+      <div class="episode-card" data-episode-number="1" data-episode-title="Começo"><a href="/episodio/novo-episodio-1">1</a></div>
+      <div class="episode-card" data-episode-number="2"><a href="/episodio/novo-episodio-2">2</a></div></body></html>`,
+    'https://novo.to/episodio/novo-episodio-1': '<iframe src="https://www.blogger.com/video.g?token=abc"></iframe>',
+    'https://www.blogger.com/video.g?token=abc': 'var urls = ["https://redirector.googlevideo.com/videoplayback?id=x\\u0026itag=22\\u0026source=blogger"];',
+  };
+  global.fetch = async (url) => String(url).startsWith('https://redirector.googlevideo.com/') ? videoRes() : htmlRes(pages[String(url)]);
+
+  const r = await probeSite('https://novo.to/anime/novo', sites);
+  assert.ok(r.ok);
+  assert.equal(r.site.kind, 'wp');
+  assert.equal(r.site.name, 'Animes Novo');
+  assert.equal(r.site.episodes, 2);
+  assert.ok(sites.forHost('www.novo.to'));
+  assert.ok(r.report.every((v) => v.ok));
+
+  // Cadastrado, resolve como os nativos: lista pra escolher e stream do escolhido.
+  const choose = await resolveLink('https://novo.to/anime/novo', undefined, undefined, sites);
+  assert.equal(choose.choose.episodes.length, 2);
+  const one = await resolveLink('https://novo.to/anime/novo', 'https://novo.to/episodio/novo-episodio-1', undefined, sites);
+  assert.ok(one.streamUrl.startsWith('https://redirector.googlevideo.com/'));
+  assert.equal(one.delivery, 'DELIVERY_SERVE');
+  assert.equal((await resolveLink('https://novo.to/episodio/novo-episodio-1', undefined, undefined, sites)).delivery, 'DELIVERY_SERVE');
+
+  // Link desconhecido passa pelos agentes na hora e já volta com a lista.
+  const auto = await resolveLink('https://novo.to/anime/novo', undefined, undefined, new SiteStore());
+  assert.equal(auto.choose.episodes.length, 2);
+
+  // Página sem vídeo: reprova e não cadastra.
+  pages['https://vazio.to/anime/x'] = '<html><body>nada aqui</body></html>';
+  const bad = await probeSite('https://vazio.to/anime/x', sites);
+  assert.ok(!bad.ok);
+  assert.ok(bad.report.length >= 2);
+  assert.equal(sites.forHost('vazio.to'), null);
+
+  // Site nativo não precisa de cadastro.
+  const nat = await probeSite('https://animefire.one/anime/abc', sites);
+  assert.ok(nat.ok && nat.site === null && nat.report[0].agent === 'native');
+});
+
+test('agentes: avaliam links diretos e o episódio escolhido vira stream', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const sites = new SiteStore();
+  const pages = {
+    'https://direto.to/anime/show': `<html><head><meta property="og:site_name" content="Fansub Direto"></head><body>
+      <a href="https://od.lk/ep1">Episódio 1</a><a href="/v/show-episodio-2.mp4">2</a><a href="/pagina/2">próxima</a></body></html>`,
+  };
+  global.fetch = async (url) => {
+    const u = String(url);
+    if (u.startsWith('https://od.lk/') || u.endsWith('.mp4')) return videoRes();
+    return htmlRes(pages[u]);
+  };
+  const r = await probeSite('https://direto.to/anime/show', sites);
+  assert.ok(r.ok && r.site.kind === 'direct' && r.site.episodes === 2);
+  const choose = await resolveLink('https://direto.to/anime/show', undefined, undefined, sites);
+  assert.equal(choose.choose.episodes[1].number, 2);
+  const one = await resolveLink('https://direto.to/anime/show', 'https://od.lk/ep1', undefined, sites);
+  assert.equal(one.streamUrl, 'https://od.lk/ep1');
+  await assert.rejects(resolveLink('https://direto.to/anime/show', 'https://evil.com/pagina', undefined, sites), /Episódio inválido/);
+  // Vídeo que não abre reprova o agente (não cadastra).
+  global.fetch = async (url) => String(url).startsWith('https://od.lk/') ? { status: 403, headers: new Headers(), body: null } : htmlRes(pages[String(url)]);
+  const blocked = await probeSite('https://direto.to/anime/show', new SiteStore());
+  assert.ok(!blocked.ok && blocked.report.some((v) => v.agent === 'direct' && !v.ok));
+});
+
+test('rota /api/sites: avaliar, conferir, remover e listar no estado', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const pages = {
+    'https://rota.to/anime/x': '<html><body><a href="https://rota.to/v/ep-1.mp4">Episódio 1</a><a href="https://rota.to/v/ep-2.mp4">Episódio 2</a></body></html>',
+  };
+  global.fetch = async (url) => String(url).endsWith('.mp4') ? videoRes() : htmlRes(pages[String(url)]);
+  const cookie = `senpaicast=${auth.cookie()}`;
+
+  assert.equal((await send('/api/sites/probe', { body: { url: 'não é link' }, cookie })).status, 400);
+  const r = await send('/api/sites/probe', { body: { url: 'https://rota.to/anime/x' }, cookie });
+  assert.equal(r.status, 200);
+  const d = JSON.parse(r.body);
+  assert.ok(d.ok && d.site.kind === 'direct');
+
+  const st = JSON.parse((await send('/api/state', { cookie })).body);
+  assert.ok(st.sites.some((s) => s.host === 'rota.to' && !s.builtin && s.ok));
+  assert.ok(st.sites.some((s) => s.host === 'animefire.one' && s.builtin));
+
+  // O link avaliado já passa pela fila de escolha como os nativos.
+  const cast = await send('/api/cast', { body: { url: 'https://rota.to/anime/x' }, cookie });
+  assert.equal(JSON.parse(cast.body).choose.episodes.length, 2);
+
+  assert.ok(JSON.parse((await send('/api/sites/check', { body: { host: 'rota.to' }, cookie })).body).ok);
+  assert.equal((await send('/api/sites/check', { body: { host: 'nao.existe' }, cookie })).status, 400);
+  assert.equal((await send('/api/sites/remove', { body: { host: 'rota.to' }, cookie })).status, 200);
+  const st2 = JSON.parse((await send('/api/state', { cookie })).body);
+  assert.ok(!st2.sites.some((s) => s.host === 'rota.to'));
 });

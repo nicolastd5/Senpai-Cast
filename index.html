@@ -112,6 +112,17 @@
   }
   #cache { display:flex; align-items:center; gap:.5rem; margin-top:1.2rem; }
 
+  /* ---- Sites suportados ---- */
+  #sitelist .row { padding:.3rem 0; }
+  #sitelist .name { flex:1; }
+  #siteprobe { margin-top:.8rem; }
+  #siteprobe input { flex:1; min-width:0; }
+  #sitereport { display:grid; gap:.25rem; margin-top:.6rem; }
+  #sitereport:empty { display:none; }
+  .verdict { display:flex; gap:.5rem; align-items:baseline; flex-wrap:wrap; }
+  .verdict .ok { color:var(--green); }
+  .verdict .bad { color:var(--red); }
+
   #eps { background:var(--panel); border-radius:10px; padding:1rem; }
   #eplist { max-height:56dvh; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:2px .5rem; }
   #eplist h3 { grid-column:1/-1; font-size:.95rem; font-weight:600; color:var(--dim); margin:.7rem 0 .2rem .8rem; }
@@ -329,6 +340,16 @@
         <button type="button" id="next" class="plain" hidden>Pôr outro episódio desta série</button>
         <label class="check"><input type="checkbox" id="autoplay">Começar assim que ficar pronto</label>
       </div>
+      <section aria-label="Sites suportados">
+        <div class="head"><h2>Sites suportados</h2></div>
+        <div id="sitelist" class="list"></div>
+        <form id="siteprobe" class="sendrow">
+          <input id="siteurl" type="url" inputmode="url" placeholder="Link de um site novo" aria-label="Link do site para avaliar" autocomplete="off" required>
+          <button class="go" id="sitego">Avaliar</button>
+        </form>
+        <p class="hint">Os agentes testam se dá para listar e tocar os episódios. Se der, o site entra na lista sozinho.</p>
+        <div id="sitereport" aria-live="polite"></div>
+      </section>
     </section>
   </main>
 
@@ -499,6 +520,7 @@ function render() {
   $('autoplay').checked = state.autoPlay !== false;
   renderQueue(state.queue ?? [], state.pending);
   renderHistory(state.history ?? []);
+  renderSites(state.sites ?? []);
   const cache = state.cache;
   $('cache').hidden = !cache?.count;
   if (cache?.count) $('cacheinfo').textContent = `${cache.count} ${cache.count === 1 ? 'episódio melhorado ocupa' : 'episódios melhorados ocupam'} ${fmtSize(cache.bytes)}`;
@@ -614,6 +636,41 @@ function renderHistory(hist) {
     return row;
   }));
 }
+
+// ---- Sites suportados: nativos + os que os agentes aprovaram ----
+const SITE_KINDS = { api: 'API própria', wp: 'WordPress + Blogger', direct: 'Links diretos' };
+function renderSites(sites) {
+  if (!changed($('sitelist'), sites)) return;
+  $('sitelist').replaceChildren(...sites.map((s) => {
+    const row = el('div', 'row'), name = el('div', 'name', s.name);
+    const status = s.builtin ? 'nativo' : s.ok ? `${s.episodes ?? 0} ${(s.episodes ?? 0) === 1 ? 'episódio' : 'episódios'}, funcionando` : 'falhou na última avaliação';
+    name.append(el('small', '', [s.host, SITE_KINDS[s.kind] ?? s.kind, status].join(' · ')));
+    row.append(name);
+    if (!s.builtin) {
+      const test = el('button', 'plain', 'Testar');
+      test.onclick = () => runProbe({ host: s.host }, test);
+      const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Remover site: ${s.name}`);
+      rm.onclick = () => post('sites/remove', { host: s.host });
+      row.append(test, rm);
+    }
+    return row;
+  }));
+}
+async function runProbe(body, btn) {
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Avaliando…';
+  $('sitereport').replaceChildren(el('p', 'hint', 'Os agentes estão testando o acesso aos episódios…'));
+  const data = await post(body.host ? 'sites/check' : 'sites/probe', body);
+  btn.disabled = false; btn.textContent = label;
+  if (!data) { $('sitereport').replaceChildren(); return; }
+  $('sitereport').replaceChildren(...data.report.map((r) => {
+    const row = el('div', 'verdict');
+    row.append(el('strong', r.ok ? 'ok' : 'bad', r.ok ? '✓' : '✗'), el('span', '', r.name), el('span', 'hint', r.detail));
+    return row;
+  }));
+  if (data.ok && data.site) $('siteurl').value = '';
+}
+$('siteprobe').onsubmit = (e) => { e.preventDefault(); runProbe({ url: $('siteurl').value }, $('sitego')); };
 
 // ---- Escolha de episódio (path: 'cast', 'watch' ou 'queue', conforme o botão usado) ----
 function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); }
