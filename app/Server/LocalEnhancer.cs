@@ -109,6 +109,9 @@ sealed class LocalEnhancer
 
     async Task Run(LocalJob job)
     {
+        // Grava ao lado e só troca no fim: falhar ou cancelar não toca na cópia que já existia.
+        var partial = Path.ChangeExtension(job.OutPath, ".parcial.mp4");
+        void Check() { if (job.Phase == "cancelled") throw new Exception("Cancelado."); }
         string? work = null;
         try
         {
@@ -121,14 +124,17 @@ sealed class LocalEnhancer
             foreach (var kv in shaders) File.WriteAllText(Path.Combine(work, kv.Key), kv.Value);
             var burn = "";
             if (subtitle != null && await _enh.ExtractSubtitles(job.Path, null, false, work, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
+            var encoder = await _enh.Encoder();
+            Check();
             Directory.CreateDirectory(Path.GetDirectoryName(job.OutPath)!);
             var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-i", job.Path, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", vf + burn, "-map", "0:v:0", "-map", "0:a:0?" };
-            args.AddRange(await _enh.Encoder());
-            args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", "-y", job.OutPath, "-progress", "pipe:1" });
+            args.AddRange(encoder);
+            args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", "-y", partial, "-progress", "pipe:1" });
             var psi = new ProcessStartInfo { FileName = _enh.Ffmpeg, WorkingDirectory = work, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var a in args) psi.ArgumentList.Add(a);
             using var proc = Process.Start(psi)!;
             job.Proc = proc;
+            if (job.Phase == "cancelled") proc.Kill(true); // cancelado enquanto o processo abria
             var errTail = new System.Text.StringBuilder();
             proc.ErrorDataReceived += (_, e) => { if (e.Data != null) { errTail.Append(e.Data); if (errTail.Length > 4000) errTail.Remove(0, errTail.Length - 4000); } };
             proc.BeginErrorReadLine();
@@ -140,13 +146,15 @@ sealed class LocalEnhancer
             };
             proc.BeginOutputReadLine();
             await proc.WaitForExitAsync();
-            if (proc.ExitCode != 0 || !File.Exists(job.OutPath)) { var t = errTail.ToString(); throw new Exception($"Não consegui melhorar a imagem. {(t.Length > 300 ? t[^300..] : t)}"); }
+            if (proc.ExitCode != 0 || !File.Exists(partial)) { var t = errTail.ToString(); throw new Exception($"Não consegui melhorar a imagem. {(t.Length > 300 ? t[^300..] : t)}"); }
+            Check();
+            File.Move(partial, job.OutPath, true);
             job.Phase = "ready"; job.Progress = 100;
         }
         catch (Exception e)
         {
             if (job.Phase != "cancelled") { job.Phase = "failed"; job.Error = e.Message; }
-            try { if (File.Exists(job.OutPath)) File.Delete(job.OutPath); } catch { }
+            try { File.Delete(partial); } catch { }
         }
         finally
         {

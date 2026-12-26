@@ -3,193 +3,195 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#123039">
+<meta name="theme-color" content="#1a1a1c">
 <title>Senpai Cast</title>
 <style>
-  /* As quatro cores são as teclas coloridas do controle remoto e têm papel fixo:
-     verde = passar, vermelho = parar/remover, amarelo = melhorar imagem, azul = fila. */
   :root {
     color-scheme:dark;
-    --wall:#123039; --shelf:#1a414c; --shelf2:#235360; --edge:#2f6472; --screen:#061519; --well:#0c252c;
-    --text:#eef6f4; --dim:#a9c5c8;
-    --green:#5bd48a; --red:#ff7465; --yellow:#ffcf40; --blue:#74b8ff; --ink:#06201a;
-    --display:Bahnschrift,"DIN Alternate","Roboto Condensed","sans-serif-condensed",system-ui,sans-serif;
+    --bg:#1a1a1c; --panel:#242427; --raise:#323236; --line:#3d3d42;
+    --text:#f3f3f4; --dim:#adadb5; --accent:#ffb938; --ink:#231700; --red:#ff8577; --green:#62cf8c;
   }
-  * { box-sizing:border-box; }
+  * { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
   [hidden] { display:none !important; }
   html { scrollbar-gutter:stable; }
-  body { margin:0; min-height:100dvh; background:var(--wall); color:var(--text); font:16px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
-  * { scrollbar-width:thin; scrollbar-color:var(--edge) transparent; }
+  body { margin:0; min-height:100dvh; background:var(--bg); color:var(--text); font:15px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
   h1, h2, h3, p { margin:0; }
-  h2 { font:600 1.3rem/1.2 var(--display); }
+  h1 { font-size:1.35rem; line-height:1.25; font-weight:600; }
+  h2 { font-size:1.05rem; line-height:1.3; font-weight:600; }
   a { color:var(--text); text-underline-offset:3px; }
   .hint { color:var(--dim); font-size:.9rem; }
-  .ico { width:1.25em; height:1.25em; flex:none; fill:currentColor; }
-  :focus-visible { outline:3px solid var(--text); outline-offset:2px; }
+  .ico { width:1.2em; height:1.2em; flex:none; fill:currentColor; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
-  /* ---- Botões ---- */
-  button { font:inherit; font-weight:600; color:inherit; background:var(--shelf2); border:0; border-radius:8px; min-height:44px; padding:.5rem 1rem; cursor:pointer; touch-action:manipulation; display:inline-flex; align-items:center; justify-content:center; gap:.55rem; }
-  button:hover:not(:disabled) { background:var(--edge); }
+  /* ---- Botões e campos ---- */
+  button { font:inherit; font-weight:600; color:inherit; background:var(--raise); border:0; border-radius:6px; min-height:40px; padding:.4rem 1rem; cursor:pointer; touch-action:manipulation; display:inline-flex; align-items:center; justify-content:center; gap:.5rem; white-space:nowrap; }
+  button:hover:not(:disabled) { background:var(--line); }
   button:disabled { opacity:.5; cursor:default; }
-  .key::before { content:""; width:20px; height:9px; border-radius:3px; background:var(--k); flex:none; }
-  .k-green { --k:var(--green); } .k-red { --k:var(--red); } .k-yellow { --k:var(--yellow); } .k-blue { --k:var(--blue); }
-  button.go { background:var(--green); color:var(--ink); font-weight:700; }
-  button.go:hover:not(:disabled) { background:#7be3a3; }
-  button.plain { background:none; color:var(--dim); padding:.3rem .6rem; min-height:36px; font-size:.9rem; text-decoration:underline; text-underline-offset:3px; }
-  button.plain { white-space:nowrap; }
-  button.plain:hover:not(:disabled) { background:none; color:var(--text); }
-
-  /* ---- Campos ---- */
-  input:not([type=range],[type=checkbox],[type=radio]) { width:100%; min-height:48px; padding:.6rem .9rem; font:inherit; color:inherit; background:var(--well); border:2px solid var(--edge); border-radius:8px; }
+  button.go { background:var(--accent); color:var(--ink); }
+  button.go:hover:not(:disabled) { background:#ffca66; }
+  button.plain { background:none; color:var(--dim); font-weight:400; font-size:.9rem; padding:.2rem .5rem; min-height:32px; }
+  button.plain:hover:not(:disabled) { background:var(--raise); color:var(--text); }
+  button.stop { color:var(--red); }
+  button.icon { padding:0; width:36px; min-height:36px; background:none; color:var(--dim); flex:none; }
+  button.icon:hover:not(:disabled) { background:var(--line); color:var(--text); }
+  input:not([type=range],[type=checkbox],[type=radio]) { width:100%; min-height:44px; padding:.5rem .8rem; font:inherit; color:inherit; background:var(--panel); border:1px solid #74747c; border-radius:6px; }
   input::placeholder { color:var(--dim); opacity:1; }
-  .check { display:inline-flex; align-items:center; gap:.6rem; min-height:44px; cursor:pointer; }
-  .check input { width:1.25rem; height:1.25rem; margin:0; accent-color:var(--k,var(--green)); flex:none; }
-  .seg { display:inline-flex; border:0; margin:0; padding:3px; background:var(--well); border-radius:8px; min-width:0; }
+  .check { display:inline-flex; align-items:center; gap:.5rem; min-height:36px; cursor:pointer; }
+  .check input { width:1.1rem; height:1.1rem; margin:0; accent-color:var(--accent); flex:none; }
+  .seg { display:inline-flex; border:0; margin:0; padding:2px; background:var(--panel); border-radius:6px; min-width:0; }
   .seg label { position:relative; cursor:pointer; }
   .seg input { position:absolute; inset:0; opacity:0; margin:0; cursor:pointer; }
-  .seg span { display:block; padding:.45rem .9rem; border-radius:6px; color:var(--dim); font-weight:600; }
-  .seg input:checked + span { background:var(--shelf2); color:var(--text); }
-  .seg input:focus-visible + span { outline:3px solid var(--text); }
+  .seg span { display:block; padding:.3rem .8rem; border-radius:4px; color:var(--dim); }
+  .seg input:checked + span { background:var(--line); color:var(--text); }
+  .seg input:focus-visible + span { outline:2px solid var(--accent); }
 
   /* ---- Topo ---- */
-  .top { display:flex; align-items:center; gap:1.25rem; padding:.9rem 2rem; max-width:1500px; margin:0 auto; }
-  .brand { font:700 1.35rem/1 var(--display); }
+  .top, .view, #msg { width:min(100% - 4rem,1500px); margin-inline:auto; }
+  .top { display:flex; align-items:center; gap:1.5rem; min-height:64px; }
+  .brand { font-weight:700; font-size:1.1rem; white-space:nowrap; }
   .tabs { display:flex; gap:.25rem; }
-  .tabs button { background:none; color:var(--dim); padding:.5rem .9rem; border-radius:0; border-bottom:3px solid transparent; }
-  .tabs button:hover:not(:disabled) { background:none; color:var(--text); }
-  .tabs [aria-current=page] { color:var(--text); border-bottom-color:var(--text); }
-  #jobbadge { color:var(--yellow); font-variant-numeric:tabular-nums; }
-  #tv { margin-left:auto; display:flex; align-items:center; gap:.55rem; color:var(--dim); min-width:0; overflow-wrap:anywhere; }
-  #tv::before { content:""; width:.6rem; height:.6rem; border-radius:50%; border:2px solid var(--dim); flex:none; }
-  #tv.on { color:var(--text); }
+  .tabs button { background:none; color:var(--dim); }
+  .tabs [aria-current=page] { background:var(--raise); color:var(--text); }
+  #jobbadge { color:var(--accent); font-variant-numeric:tabular-nums; }
+  #tv { margin-left:auto; display:flex; align-items:center; gap:.5rem; color:var(--dim); min-width:0; }
+  #tv::before { content:""; width:.55rem; height:.55rem; border-radius:50%; border:2px solid var(--dim); flex:none; }
+  #tvname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #tv.on::before { background:var(--green); border-color:var(--green); }
-  #phone { position:fixed; inset:4.4rem 2rem auto auto; width:19rem; margin:0; padding:1.25rem; color:inherit; background:var(--shelf); border:2px solid var(--edge); border-radius:12px; box-shadow:0 20px 60px #03121888; }
-  #qr { background:#fff; border-radius:6px; padding:.8rem; margin:.9rem 0; }
+  #phone { position:fixed; inset:4rem 2rem auto auto; width:17rem; margin:0; padding:1.1rem; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:10px; box-shadow:0 16px 40px #0008; }
+  #qr { background:#fff; border-radius:4px; padding:.7rem; margin:.8rem 0; }
   #qr svg { display:block; width:100%; height:auto; }
   #phoneurl { overflow-wrap:anywhere; color:var(--text); }
-
-  #msg { max-width:calc(1500px - 4rem); margin:0 auto 1rem; width:calc(100% - 4rem); padding:.8rem 1rem; border-radius:8px; background:#4a2529; border-left:6px solid var(--red); overflow-wrap:anywhere; }
+  #msg { margin-bottom:1rem; padding:.7rem 1rem; border-radius:6px; background:#44282a; overflow-wrap:anywhere; }
   #msg:empty { display:none; }
 
-  /* ---- A TV ---- */
-  .set { --glow:transparent; position:relative; margin-bottom:26px; }
-  .set::before { content:""; position:absolute; inset:-6px; border-radius:30px; background:var(--glow); filter:blur(46px); opacity:.42; transition:background .8s; }
-  .set::after { content:""; position:absolute; left:50%; bottom:-16px; width:34%; height:16px; transform:translateX(-50%); background:#081b20; clip-path:polygon(12% 0,88% 0,100% 100%,0 100%); }
-  .set[data-on=off] .glass, .set[data-on=failed] .glass { min-height:clamp(330px,64dvh,680px); }
-  .set[data-on=busy] { --glow:var(--blue); }
-  .set[data-on=enhancing], .set[data-on=paused] { --glow:var(--yellow); }
-  .set[data-on=playing] { --glow:var(--green); }
-  .set[data-on=failed] { --glow:var(--red); }
-  .glass { position:relative; min-height:clamp(330px,52dvh,560px); display:flex; flex-direction:column; justify-content:center; gap:1.4rem; padding:2.2rem 2.4rem; background:var(--screen); border:10px solid #081b20; border-bottom-width:16px; border-radius:14px; }
-  .big { font:600 clamp(1.7rem,3.4vw,2.7rem)/1.1 var(--display); text-wrap:balance; overflow-wrap:anywhere; }
-  #tvnote { margin-top:.6rem; color:var(--dim); overflow-wrap:anywhere; }
-
-  #send { display:flex; flex-direction:column; gap:.8rem; }
-  .sendrow { display:flex; gap:.6rem; }
-  .sendrow input { flex:1; min-width:0; }
-  .sendrow button { flex:none; min-height:48px; }
-  .opts { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem 1.5rem; }
-  #rack { margin-top:2.2rem; }
-  #rack:empty { display:none; }
-
-  /* ---- Tocando ---- */
-  #site { color:var(--dim); margin-top:.5rem; overflow-wrap:anywhere; }
-  #phase { color:var(--dim); font-weight:600; margin-bottom:.4rem; }
-  .times { display:flex; justify-content:space-between; font:600 1.1rem var(--display); font-variant-numeric:tabular-nums; }
-  input[type=range] { --p:0%; appearance:none; width:100%; height:32px; margin:0; background:linear-gradient(to right,var(--text) var(--p),var(--shelf2) 0) center/100% 8px no-repeat; cursor:pointer; }
-  input[type=range]::-webkit-slider-thumb { appearance:none; width:22px; height:22px; border-radius:50%; background:var(--text); }
-  input[type=range]::-moz-range-thumb { width:22px; height:22px; border:0; border-radius:50%; background:var(--text); }
-  .transport { display:flex; justify-content:center; gap:.8rem; margin-top:.4rem; }
-  .transport button { min-height:60px; min-width:92px; font:600 1.15rem var(--display); }
-  .transport #toggle { min-width:170px; }
-  .keys { display:flex; flex-wrap:wrap; justify-content:center; gap:.5rem; }
-  .keys button { background:none; }
-  .keys button:hover:not(:disabled) { background:var(--shelf); }
-  .track { height:8px; border-radius:4px; background:var(--shelf2); overflow:hidden; }
-  .track div { height:100%; width:0; background:var(--yellow); transition:width .4s; }
-  #enhprog { display:grid; gap:.9rem; }
-
-  /* ---- Colunas ---- */
-  .view { display:grid; grid-template-columns:minmax(0,1fr) clamp(290px,28vw,340px); gap:2.5rem; align-items:start; max-width:1500px; margin:0 auto; padding:1rem 2rem 3rem; }
+  /* ---- Conteúdo ---- */
+  .view { display:grid; grid-template-columns:minmax(0,1fr) clamp(280px,24vw,360px); gap:2rem 2.5rem; align-items:start; padding:.5rem 0 3rem; }
+  body:has(#player:not([hidden])) .view { padding-bottom:9rem; }
+  .wide { grid-column:1/-1; }
   .col { display:grid; gap:2rem; min-width:0; }
-  .head { display:flex; align-items:center; justify-content:space-between; gap:.5rem; min-height:36px; margin-bottom:.5rem; }
-  .list { display:grid; gap:2px; border-radius:10px; overflow:hidden auto; }
-  .row { display:flex; align-items:center; gap:.7rem; padding:.6rem .5rem .6rem .9rem; background:var(--shelf); min-width:0; }
-  .row .name { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .row small { display:block; color:var(--dim); font-size:.85rem; }
-  .row .num { font:600 1.3rem/1 var(--display); min-width:1.6rem; }
-  .icon { padding:0; width:40px; min-height:40px; background:none; flex:none; }
-  #histlist .row { padding:0 .4rem 0 0; }
-  #histlist .again { flex:1; justify-content:flex-start; text-align:left; background:none; font-weight:500; padding:.6rem .4rem .6rem .9rem; min-width:0; border-radius:0; }
-  .add { background:none; min-height:40px; padding:.3rem .6rem; font-size:.9rem; flex:none; gap:.4rem; }
-  #histlist .row:hover { background:var(--shelf2); }
-  #histlist .again:focus-visible, .file:focus-visible { outline-offset:-3px; }
-  #histlist { max-height:46dvh; }
-  #pending { background:var(--shelf); border-radius:10px; padding:1rem; display:grid; gap:.8rem; margin-bottom:.8rem; }
-  #cache { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
+  .head { display:flex; align-items:center; justify-content:space-between; gap:.5rem; min-height:32px; margin-bottom:.5rem; }
+  .sendrow { display:flex; gap:.5rem; }
+  .sendrow input { flex:1; min-width:0; }
+  .sendrow button { min-height:44px; }
+  .opts { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem 1.4rem; margin-top:.6rem; }
+  #sendhint { margin-left:auto; }
+  #failed { color:var(--red); margin-top:.6rem; overflow-wrap:anywhere; }
 
-  #eplist { max-height:60dvh; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px; }
-  #eplist h3 { grid-column:1/-1; font:600 1.05rem var(--display); color:var(--dim); margin:.7rem 0 .2rem; }
-  .ep { justify-content:flex-start; text-align:left; background:var(--shelf); font-weight:500; padding:.6rem .8rem; }
-  .ep .num { font:600 1.4rem/1 var(--display); min-width:2rem; }
+  .list { display:grid; }
+  .row { display:flex; align-items:center; gap:.7rem; min-width:0; border-radius:6px; }
+  .num { color:var(--dim); font-variant-numeric:tabular-nums; }
+  .name { min-width:0; overflow-wrap:anywhere; }
+  .row small { display:block; color:var(--dim); font-size:.85rem; }
+  #qlist .row { padding:.35rem 0 .35rem .8rem; }
+  #qlist .row:first-child { background:var(--panel); }
+  #qlist .num { min-width:1.6rem; }
+  #qlist .name { flex:1; }
+  #pending { background:var(--panel); border-radius:6px; padding:.8rem; display:grid; gap:.7rem; margin-bottom:.6rem; }
+
+  #history { container-type:inline-size; }
+  #histlist .row { padding-right:.4rem; }
+  #histlist .row:hover { background:var(--panel); }
+  .again { flex:1; min-width:0; min-height:44px; padding:.4rem .8rem; background:none; font-weight:400; text-align:left; white-space:normal; display:grid; grid-template-columns:1.8rem minmax(0,1fr); justify-content:stretch; gap:0 .8rem; }
+  .again:hover:not(:disabled) { background:none; }
+  .again .name { font-weight:600; }
+  .again .meta { grid-column:2; display:flex; flex-wrap:wrap; gap:0 .9rem; color:var(--dim); font-size:.87rem; }
+  .again .meta span:empty { display:none; }
+  @container (min-width:720px) {
+    .again { grid-template-columns:1.8rem minmax(0,1fr) 9.5rem 5.5rem 8.5rem 3rem; }
+    .again .meta { display:contents; }
+    .again .meta span { color:var(--dim); font-size:.9rem; }
+    .again .meta span:empty { display:block; }
+  }
+  #cache { display:flex; align-items:center; gap:.5rem; margin-top:1.2rem; }
+
+  #eps { background:var(--panel); border-radius:10px; padding:1rem; }
+  #eplist { max-height:56dvh; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:2px .5rem; }
+  #eplist h3 { grid-column:1/-1; font-size:.95rem; font-weight:600; color:var(--dim); margin:.7rem 0 .2rem .8rem; }
+  .ep { justify-content:flex-start; text-align:left; white-space:normal; background:none; font-weight:400; padding:.4rem .8rem; }
+  .ep .num { min-width:1.8rem; }
   .ep small { display:block; color:var(--dim); }
+
+  /* ---- Tocador: barra embaixo no PC, cartão no topo no celular ---- */
+  #player { position:fixed; z-index:4; inset:auto 0 0; min-height:92px; padding:.7rem 2rem; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr); align-items:center; gap:2rem; background:var(--panel); border-top:1px solid var(--line); }
+  #now { font-weight:600; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
+  #site { color:var(--dim); font-size:.9rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .transport { display:flex; justify-content:center; gap:.5rem; }
+  #toggle { min-width:8.2rem; }
+  .seek { display:flex; align-items:center; gap:.7rem; color:var(--dim); font-size:.87rem; font-variant-numeric:tabular-nums; }
+  input[type=range] { --p:0%; appearance:none; flex:1; min-width:0; height:26px; margin:0; background:linear-gradient(to right,var(--accent) var(--p),var(--line) 0) center/100% 4px no-repeat; cursor:pointer; }
+  input[type=range]::-webkit-slider-thumb { appearance:none; width:14px; height:14px; border-radius:50%; background:var(--text); }
+  input[type=range]::-moz-range-thumb { width:14px; height:14px; border:0; border-radius:50%; background:var(--text); }
+  .acts { display:flex; justify-content:flex-end; gap:.5rem; }
+  .track { height:4px; border-radius:2px; background:var(--line); overflow:hidden; }
+  .track div { height:100%; width:0; background:var(--accent); transition:width .4s; }
 
   /* ---- Arquivos do PC ---- */
   .places { display:flex; flex-wrap:wrap; gap:.4rem; margin:1rem 0 .6rem; }
-  .places button { min-height:38px; padding:.3rem .9rem; font-size:.95rem; }
-  .bar { display:flex; align-items:center; gap:.5rem; margin-bottom:.6rem; }
+  .places button { min-height:34px; padding:.2rem .8rem; font-weight:400; }
+  .pathrow { display:flex; align-items:center; gap:.4rem; margin-bottom:.4rem; }
   #localup svg { transform:rotate(90deg); }
   #localpath { flex:1; display:flex; flex-wrap:wrap; align-items:center; min-width:0; color:var(--dim); }
-  #localpath button { background:none; min-height:34px; padding:.1rem .4rem; font-weight:500; overflow-wrap:anywhere; text-align:left; }
-  #localpath button:last-child { font-weight:700; color:var(--text); }
+  #localpath button { background:none; min-height:32px; padding:.1rem .4rem; font-weight:400; white-space:normal; overflow-wrap:anywhere; text-align:left; }
+  #localpath button:last-child { font-weight:600; color:var(--text); }
   #localpath button:hover { text-decoration:underline; }
-  #localsearch { max-width:15rem; min-height:44px; }
-  #locallist { max-height:max(300px,calc(100dvh - 19rem)); }
-  .file { width:100%; border-radius:0; justify-content:flex-start; text-align:left; background:var(--shelf); font-weight:500; min-height:48px; padding:.5rem .9rem; }
-  .file .name { flex:1; min-width:0; overflow-wrap:anywhere; }
-  .file .ico { color:var(--dim); }
-  .file .size { color:var(--dim); font-size:.9rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
-  .file .do { display:inline-flex; align-items:center; gap:.5rem; font-weight:600; }
-  .nothing { padding:1.4rem .9rem; background:var(--shelf); color:var(--dim); }
+  #localsearch { max-width:15rem; min-height:38px; }
+  .file { width:100%; justify-content:flex-start; text-align:left; white-space:normal; background:none; font-weight:400; min-height:44px; padding:.4rem .8rem; }
+  .file:hover:not(:disabled) { background:var(--panel); }
+  .file .name { flex:1; }
+  .file .ico, .file .size { color:var(--dim); }
+  .file .size { font-size:.9rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .file .do { color:var(--accent); font-weight:600; }
+  .nothing { padding:1.2rem .8rem; color:var(--dim); }
   .field { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.4rem 1rem; }
-  #localjobs { display:grid; gap:2px; border-radius:10px; overflow:hidden; }
-  .job { display:grid; gap:.5rem; padding:.9rem; background:var(--shelf); overflow-wrap:anywhere; min-width:0; }
+  #localjobs { display:grid; gap:.5rem; }
+  .job { display:grid; gap:.4rem; padding:.8rem; background:var(--panel); border-radius:6px; overflow-wrap:anywhere; min-width:0; }
   .job strong { font-weight:600; }
-  .job .acts { display:flex; flex-wrap:wrap; gap:.4rem; }
-  .job .acts button { min-height:38px; padding:.3rem .8rem; }
+  .job .acts { justify-content:flex-start; flex-wrap:wrap; margin-top:.2rem; }
+  .job .acts button { min-height:34px; padding:.2rem .8rem; }
 
   /* ---- Senha ---- */
-  .gate { max-width:27rem; margin:0 auto; padding:14dvh 1.25rem 2rem; }
-  .gate .glass { min-height:0; }
-  #auth label { display:block; }
+  .gate { width:min(100% - 2rem,21rem); margin:0 auto; padding:16dvh 0 2rem; }
+  .gate .brand { margin-bottom:1.5rem; }
+  #auth { display:grid; gap:.8rem; }
+  #auth #pw { font-size:1.5rem; letter-spacing:.5em; text-align:center; text-indent:.5em; }
+  #auth button { min-height:46px; }
   #pwhint:empty { display:none; }
-  #auth #pw { font:600 2rem var(--display); letter-spacing:.5em; text-align:center; text-indent:.5em; }
-  #auth button { width:100%; min-height:52px; }
 
   @media (max-width:860px) {
-    .top { padding:.9rem 1rem; gap:.75rem; }
-    .tabs { position:fixed; z-index:5; inset:auto 0 0; gap:0; background:var(--shelf); padding-bottom:env(safe-area-inset-bottom); }
-    .tabs button { flex:1; min-height:58px; border-bottom:0; border-top:3px solid transparent; }
-    .tabs [aria-current=page] { border-top-color:var(--text); }
-    #msg { width:calc(100% - 2rem); }
-    .view { grid-template-columns:minmax(0,1fr); gap:2rem; padding:.5rem 1rem 7rem; }
-    .set .glass, .set[data-on] .glass { min-height:0; padding:1.6rem 1.1rem; border-width:6px; border-bottom-width:12px; }
-    .sendrow { flex-wrap:wrap; }
-    .sendrow input { flex:1 0 100%; }
-    .sendrow button { flex:1; }
-    .transport button { min-width:0; flex:1; min-height:68px; padding:.5rem .2rem; white-space:nowrap; }
-    .keys { flex-wrap:nowrap; align-items:stretch; }
-    .keys button { flex:1 1 0; flex-direction:column; justify-content:flex-start; padding:.6rem .2rem; font-size:.95rem; line-height:1.2; }
-    .keys .key::before { width:44px; height:14px; border-radius:4px; }
-    .transport #toggle { min-width:0; flex:1.7; }
-    #histlist, #locallist, #eplist { max-height:none; }
+    body { font-size:16px; }
+    .top, .view, #msg { width:calc(100% - 2rem); }
+    .top { min-height:56px; gap:.75rem; }
+    .tabs { position:fixed; z-index:5; inset:auto 0 0; gap:0; background:var(--panel); border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+    .tabs button { flex:1; min-height:56px; border-radius:0; }
+    .tabs [aria-current=page] { background:none; box-shadow:inset 0 3px var(--accent); }
+    .view, body:has(#player:not([hidden])) .view { grid-template-columns:minmax(0,1fr); gap:2rem; padding-bottom:6.5rem; }
+    #viewtv .col { order:-1; }
+    #viewtv #send { order:-2; }
     #viewpc .aside { order:-1; }
     #localjobs { max-height:38dvh; overflow-y:auto; }
-    .bar { flex-wrap:wrap; }
+    .sendrow { flex-wrap:wrap; }
+    .sendrow input { flex:1 0 100%; }
+    .sendrow button { flex:1; min-height:48px; }
+    #sendhint { margin-left:0; }
+    .check { min-height:44px; }
+    button.icon { width:44px; min-height:44px; }
+    .pathrow { flex-wrap:wrap; }
     #localsearch { max-width:none; }
-    #phone { inset:4.4rem 1rem auto auto; }
+    #eplist { max-height:none; }
+    #phone { inset:3.6rem 1rem auto auto; }
+    #player { position:static; margin:0 1rem 1.5rem; padding:1.1rem; border:0; border-radius:10px; grid-template-columns:minmax(0,1fr); gap:1.1rem; }
+    body[data-view=pc] #player { display:none; }
+    #now { font-size:1.25rem; line-height:1.25; -webkit-line-clamp:3; }
+    #site { white-space:normal; }
+    #controls { display:flex; flex-direction:column-reverse; gap:.7rem; }
+    .transport button { flex:1; min-height:64px; font-size:1.05rem; padding:.4rem; }
+    .transport #toggle { flex:1.6; min-width:0; }
+    input[type=range] { height:40px; background-size:100% 6px; }
+    input[type=range]::-webkit-slider-thumb { width:22px; height:22px; }
+    input[type=range]::-moz-range-thumb { width:22px; height:22px; }
+    #player .acts button { flex:1; min-height:48px; }
   }
-  @media (prefers-reduced-motion:reduce) { * { transition:none !important; scroll-behavior:auto !important; } }
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
 </style>
 </head>
 <body>
@@ -204,18 +206,17 @@
   </svg>
 
   <main class="gate" id="gate" hidden>
-    <div class="set"><div class="glass">
-      <form id="auth" hidden style="display:grid;gap:1rem">
-        <label for="pw" id="pwlabel" class="big">Digite a senha</label>
-        <input id="pw" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" title="4 números" autocomplete="current-password" required>
-        <button class="go" id="pwgo">Entrar</button>
-        <p class="hint" id="pwhint"></p>
-      </form>
-      <div id="onpc" hidden>
-        <h1 class="big">Falta criar a senha</h1>
-        <p id="tvnote-pc" class="hint" style="margin-top:.8rem">No PC, abra <strong>http://localhost:8090</strong> e crie a senha. Depois volte aqui.</p>
-      </div>
-    </div></div>
+    <p class="brand">Senpai Cast</p>
+    <form id="auth" hidden>
+      <label for="pw"><h1 id="pwlabel">Digite a senha</h1></label>
+      <input id="pw" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" title="4 números" autocomplete="current-password" required>
+      <button class="go" id="pwgo">Entrar</button>
+      <p class="hint" id="pwhint"></p>
+    </form>
+    <div id="onpc" hidden>
+      <h1>Falta criar a senha</h1>
+      <p class="hint">No PC, abra <strong>http://localhost:8090</strong> e crie a senha. Depois volte aqui.</p>
+    </div>
   </main>
 
   <header class="top" id="top" hidden>
@@ -224,7 +225,7 @@
       <button type="button" id="tabtv" aria-current="page">Na TV</button>
       <button type="button" id="tabpc">Arquivos do PC <span id="jobbadge"></span></button>
     </nav>
-    <div id="tv" role="status"></div>
+    <div id="tv" role="status"><span id="tvname"></span></div>
     <button type="button" id="phonebtn" popovertarget="phone" hidden>Usar o celular</button>
   </header>
   <section id="phone" popover aria-label="Usar o celular como controle">
@@ -235,72 +236,68 @@
 
   <p id="msg" role="alert"></p>
 
-  <main id="viewtv" class="view" hidden>
-    <div class="col">
-      <div>
-        <div class="set" id="set"><div class="glass">
-          <div id="idle">
-            <h1 class="big">Cole um link para passar na TV</h1>
-            <p id="tvnote"></p>
-          </div>
-          <div id="tvslot">
-            <form id="send">
-              <div class="sendrow">
-                <input id="link" type="url" inputmode="url" placeholder="https://…" aria-label="Link do vídeo" autocomplete="off" required>
-                <button class="go" id="sendgo" value="cast">Passar na TV</button>
-                <button class="key k-blue" id="sendq" value="queue">Pôr na fila</button>
-              </div>
-              <div class="opts">
-                <label class="check k-yellow" title="Anime4K, processado na placa de vídeo"><input type="checkbox" id="enhance">Melhorar imagem</label>
-                <label class="check k-yellow" title="Termina antes, com menos qualidade"><input type="checkbox" id="fast">Modo rápido</label>
-                <fieldset class="seg" aria-label="Áudio">
-                  <label><input type="radio" name="audio" value="dublado"><span>Dublado</span></label>
-                  <label><input type="radio" name="audio" value="legendado"><span>Legendado</span></label>
-                </fieldset>
-              </div>
-              <p class="hint" id="sendhint"></p>
-            </form>
-          </div>
-
-          <div id="enhprog" hidden>
-            <p id="enhlabel" class="big"></p>
-            <div class="track"><div id="enhbar"></div></div>
-            <p class="hint">O PC processa o episódio inteiro antes de enviar.</p>
-          </div>
-
-          <section id="player" aria-label="Controle da TV" style="display:grid;gap:1.4rem" hidden>
-            <div>
-              <p id="phase" role="status"></p>
-              <h1 id="now" class="big"></h1>
-              <p id="site"></p>
-            </div>
-            <div id="controls">
-              <input id="bar" type="range" min="0" step="1" aria-label="Posição do vídeo">
-              <div class="times"><span id="pos"></span><span id="dur"></span></div>
-              <div class="transport">
-                <button type="button" id="back" aria-label="Voltar 30 segundos">−30 s</button>
-                <button type="button" id="toggle" class="go"></button>
-                <button type="button" id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
-              </div>
-            </div>
-            <div class="keys">
-              <button type="button" id="stop" class="key k-red">Parar</button>
-              <button type="button" id="skip" class="key k-green">Pular para o próximo</button>
-              <button type="button" id="next" class="key k-blue">Pôr outro na fila</button>
-            </div>
-          </section>
-        </div></div>
-        <div id="rack"></div>
-      </div>
-
-      <section id="eps" hidden aria-label="Escolher episódio">
-        <div class="head"><h2 id="epstitle"></h2><button type="button" id="epsclose" class="plain">Fechar</button></div>
-        <div id="eplist"></div>
-      </section>
+  <section id="player" aria-label="Controle da TV" hidden>
+    <div>
+      <p id="now" role="status"></p>
+      <p id="site"></p>
     </div>
+    <div>
+      <div id="controls">
+        <div class="transport">
+          <button type="button" id="back" aria-label="Voltar 30 segundos">−30 s</button>
+          <button type="button" id="toggle" class="go"></button>
+          <button type="button" id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
+        </div>
+        <div class="seek">
+          <span id="pos"></span>
+          <input id="bar" type="range" min="0" step="1" aria-label="Posição do vídeo">
+          <span id="dur"></span>
+        </div>
+      </div>
+      <div id="enhprog" class="track" hidden><div id="enhbar"></div></div>
+    </div>
+    <div class="acts">
+      <button type="button" id="skip">Pular para o próximo</button>
+      <button type="button" id="stop" class="stop">Parar</button>
+    </div>
+  </section>
 
-    <div class="col">
-      <section aria-label="Fila de episódios">
+  <main id="viewtv" class="view" hidden>
+    <form id="send" class="wide">
+      <div class="sendrow">
+        <input id="link" type="url" inputmode="url" placeholder="Cole o link do episódio" aria-label="Link do vídeo" autocomplete="off" required>
+        <button class="go" id="sendgo" value="cast">Passar na TV</button>
+        <button id="sendq" value="queue">Pôr na fila</button>
+      </div>
+      <div class="opts">
+        <fieldset class="seg" aria-label="Áudio">
+          <label><input type="radio" name="audio" value="dublado"><span>Dublado</span></label>
+          <label><input type="radio" name="audio" value="legendado"><span>Legendado</span></label>
+        </fieldset>
+        <label class="check" title="Anime4K, processado na placa de vídeo"><input type="checkbox" id="enhance">Melhorar imagem</label>
+        <label class="check" title="Termina antes, com menos qualidade"><input type="checkbox" id="fast">Modo rápido</label>
+        <p class="hint" id="sendhint"></p>
+      </div>
+      <p id="failed" role="status" hidden></p>
+    </form>
+
+    <section id="eps" class="wide" hidden aria-label="Escolher episódio">
+      <div class="head"><h2 id="epstitle"></h2><button type="button" id="epsclose" class="plain">Fechar</button></div>
+      <div id="eplist"></div>
+    </section>
+
+    <section id="history" aria-label="Já assistidos">
+      <div class="head"><h2>Já assistidos</h2><button type="button" id="histclear" class="plain">Limpar histórico</button></div>
+      <div id="histlist" class="list"></div>
+      <p id="histempty" class="hint">Os episódios que você passar na TV aparecem aqui, para repetir com um clique.</p>
+      <div id="cache" hidden>
+        <p id="cacheinfo" class="hint" title="Episódios já melhorados tocam na hora ao repetir"></p>
+        <button type="button" id="cacheclear" class="plain">Liberar espaço</button>
+      </div>
+    </section>
+
+    <section class="col" aria-label="Fila de episódios">
+      <div>
         <div class="head"><h2>A seguir</h2><button type="button" id="qclear" class="plain" hidden>Limpar fila</button></div>
         <div id="pending" hidden>
           <p id="pendinglabel"></p>
@@ -308,27 +305,18 @@
         </div>
         <div id="qlist" class="list"></div>
         <p id="qempty" class="hint">A fila está vazia. O que você puser aqui é preparado enquanto o episódio atual passa.</p>
+        <button type="button" id="next" class="plain" hidden>Pôr outro episódio desta série</button>
         <label class="check"><input type="checkbox" id="autoplay">Começar assim que ficar pronto</label>
-      </section>
-
-      <section id="history" hidden aria-label="Já assistidos">
-        <div class="head"><h2>Já assistidos</h2><button type="button" id="histclear" class="plain">Limpar histórico</button></div>
-        <div id="histlist" class="list"></div>
-      </section>
-
-      <section id="cache" hidden aria-label="Episódios guardados">
-        <p id="cacheinfo" class="hint" title="Episódios já melhorados tocam na hora ao repetir"></p>
-        <button type="button" id="cacheclear" class="plain">Liberar espaço</button>
-      </section>
-    </div>
+      </div>
+    </section>
   </main>
 
   <main id="viewpc" class="view" hidden>
     <section aria-label="Escolher vídeo do PC" style="min-width:0">
-      <h1 class="big">Melhorar um vídeo do PC</h1>
-      <p class="hint" style="margin-top:.5rem">Escolha o vídeo. A cópia melhorada vai para a pasta “melhorados”, ao lado do original.</p>
+      <h1>Melhorar um vídeo do PC</h1>
+      <p class="hint">A cópia melhorada vai para a pasta “melhorados”, ao lado do original.</p>
       <div id="localshortcuts" class="places"></div>
-      <div class="bar">
+      <div class="pathrow">
         <button id="localup" type="button" class="icon" aria-label="Subir uma pasta"><svg class="ico"><use href="#i-back"/></svg></button>
         <nav id="localpath" aria-label="Caminho da pasta"></nav>
         <input id="localsearch" type="search" placeholder="Filtrar nesta pasta" aria-label="Filtrar nesta pasta" autocomplete="off">
@@ -346,7 +334,7 @@
             <label><input type="radio" name="localquality" value="2160"><span>4K</span></label>
           </fieldset>
         </div>
-        <label class="check k-yellow"><input type="checkbox" id="localfast"><span>Modo rápido, com menos qualidade</span></label>
+        <label class="check"><input type="checkbox" id="localfast"><span>Modo rápido, com menos qualidade</span></label>
       </section>
       <section id="jobs" hidden aria-label="Vídeos em andamento">
         <div class="head"><h2>Seus vídeos</h2><button type="button" id="localclear" class="plain" hidden>Limpar concluídos</button></div>
@@ -388,7 +376,7 @@ $('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked }
 // ---- Abas ----
 let view = 'tv';
 function show(v) {
-  view = v;
+  view = document.body.dataset.view = v;
   for (const t of ['tv', 'pc']) {
     if (t === v) $('tab' + t).setAttribute('aria-current', 'page'); else $('tab' + t).removeAttribute('aria-current');
   }
@@ -429,15 +417,6 @@ async function refresh() {
   render();
 }
 
-// Com a TV livre o formulário fica dentro dela; tocando, desce para baixo.
-function placeForm(slot) {
-  const form = $('send');
-  if (form.parentNode === slot) return;
-  const focused = form.contains(document.activeElement) ? document.activeElement : null;
-  slot.append(form);
-  focused?.focus({ preventScroll: true });
-}
-
 function render() {
   const inside = !state.setup && !state.login;
   $('gate').hidden = inside;
@@ -447,6 +426,7 @@ function render() {
   $('viewtv').hidden = !inside || view !== 'tv';
   $('viewpc').hidden = !inside || view !== 'pc';
   if (!inside) {
+    $('player').hidden = true;
     const creating = state.setup === 'here';
     $('pwlabel').textContent = creating ? 'Crie uma senha' : 'Digite a senha';
     $('pwgo').textContent = creating ? 'Criar senha' : 'Entrar';
@@ -454,7 +434,7 @@ function render() {
     $('pw').autocomplete = creating ? 'new-password' : 'current-password';
     return;
   }
-  $('tv').textContent = state.tv ?? 'Procurando a TV…';
+  $('tvname').textContent = state.tv ?? 'Procurando a TV…';
   $('tv').classList.toggle('on', !!state.tv);
   if (!prefilled) {
     if (state.lastLink && !$('link').value) $('link').value = state.lastLink;
@@ -479,29 +459,30 @@ function render() {
 }
 
 function renderTv(c, enh, q) {
-  const over = !c || c.phase === 'ended' || c.phase === 'failed';
-  const loading = !over && (c.phase !== 'casting' || c.position == null);
-  $('set').dataset.on = !over ? (loading ? 'busy' : c.paused ? 'paused' : 'playing') : enh ? 'enhancing' : c?.phase === 'failed' ? 'failed' : 'off';
-  $('idle').hidden = !over || !!enh;
-  $('player').hidden = over;
-  $('enhprog').hidden = !enh;
-  $('tvslot').hidden = !over || !!enh;
-  placeForm(over && !enh ? $('tvslot') : $('rack'));
+  const active = !!c && c.phase !== 'ended' && c.phase !== 'failed';
+  const loading = active && (c.phase !== 'casting' || c.position == null);
   $('sendhint').textContent = q.length ? 'Passar na TV agora esvazia a fila.' : 'Na fila, a imagem é sempre melhorada.';
-  if (enh) {
-    $('enhlabel').textContent = `Melhorando a imagem, ${enh.progress}%`;
-    $('enhbar').style.width = enh.progress + '%';
+  $('failed').textContent = [c?.phase === 'failed' ? `O último vídeo não abriu. ${c.error ?? ''}` : '', state.queueError].filter(Boolean).join(' ');
+  $('failed').hidden = !$('failed').textContent;
+  $('player').hidden = !active && !enh;
+  $('enhprog').hidden = active || !enh;
+  $('controls').hidden = !active || loading;
+  $('stop').hidden = !active && !enh;
+  $('next').hidden = !active;
+  $('skip').hidden = !active || !q.length;
+  if (enh) $('enhbar').style.width = enh.progress + '%';
+  if (!active) {
+    if (enh) {
+      $('now').textContent = `Melhorando a imagem, ${enh.progress}%`;
+      $('site').textContent = 'O PC processa o episódio inteiro antes de enviar.';
+    }
+    return;
   }
-  $('tvnote').textContent = c?.phase === 'failed' ? `O último vídeo não abriu. ${c.error ?? ''}` : c?.phase === 'ended' ? 'O último vídeo terminou.' : '';
-  if (over) return;
 
   // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
   const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
-  $('phase').textContent = loading ? '' : c.paused ? 'Pausado' : 'Passando na TV';
   $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : h?.title ? epName(h) : hostOf(c.url);
   $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : ''].filter(Boolean).join(', ');
-  $('controls').hidden = loading;
-  $('skip').hidden = !q.length;
   $('bar').disabled = !c.duration;
   if (!loading && !dragging) {
     $('bar').max = c.duration ?? 0;
@@ -537,14 +518,15 @@ function renderQueue(q, pending) {
 }
 
 function renderHistory(hist) {
-  $('history').hidden = !hist.length;
+  $('histclear').hidden = !hist.length;
+  $('histempty').hidden = !!hist.length;
   if (!changed($('histlist'), hist)) return;
   $('histlist').replaceChildren(...hist.map((it) => {
-    const row = el('div', 'row'), again = el('button', 'again'), name = el('span', 'name', it.title ? epName(it) : hostOf(it.link));
+    const row = el('div', 'row'), again = el('button', 'again'), name = el('span', 'name', it.title ?? hostOf(it.link)), meta = el('span', 'meta');
     const day = new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    name.append(el('small', '', [it.title && hostOf(it.link), day, it.audio, it.enhance && 'imagem melhorada'].filter(Boolean).join(', ')));
+    meta.append(...[it.title ? hostOf(it.link) : '', it.audio ?? '', it.enhance ? 'imagem melhorada' : '', day].map((t) => el('span', '', t)));
     again.title = 'Passar na TV de novo';
-    again.append(name);
+    again.append(el('span', 'num', it.number ?? ''), name, meta);
     const play = async (path) => {
       const payload = { url: it.link, enhance: it.enhance, fast: it.fast, audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
       if (it.episode != null) payload.episode = it.episode;
@@ -552,7 +534,7 @@ function renderHistory(hist) {
       if (data?.choose) showEpisodes(data.choose, it.link, path);
     };
     again.onclick = () => play('cast');
-    const add = el('button', 'add key k-blue', 'Fila'); add.title = 'Pôr na fila'; add.setAttribute('aria-label', `Pôr na fila: ${name.firstChild.textContent}`);
+    const add = el('button', 'plain', 'Pôr na fila'); add.setAttribute('aria-label', `Pôr na fila: ${name.textContent}`);
     add.onclick = () => play('queue');
     row.append(again, add);
     return row;
@@ -615,7 +597,7 @@ function renderLocalList() {
   list.replaceChildren();
   const item = (ic, label, onclick, size) => {
     const b = el('button', 'file'); b.append(icon(ic), el('span', 'name', label));
-    if (size != null) b.append(el('span', 'size', fmtSize(size)), el('span', 'do key k-yellow', 'Melhorar'));
+    if (size != null) b.append(el('span', 'size', fmtSize(size)), el('span', 'do', 'Melhorar'));
     b.onclick = onclick; list.append(b);
   };
   for (const d of data.drives ?? []) if (has({ name: d })) item('drive', d, () => loadLocal(d));
@@ -639,9 +621,9 @@ function renderLocalJobs(jobs) {
     row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:`Melhorando, ${j.progress}%`, ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
     if (j.mode && live(j)) row.append(el('span', 'hint', j.mode));
     if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
-    if (live(j)) act('Cancelar', 'key k-red', () => post('local/cancel', { id: j.id }));
+    if (live(j)) act('Cancelar', 'stop', () => post('local/cancel', { id: j.id }));
     if (j.phase === 'ready' && inApp) {
-      act('Assistir', 'key k-green', () => openPlayer([{ path: j.outPath, label: 'Melhorado' }]));
+      act('Assistir', 'go', () => openPlayer([{ path: j.outPath, label: 'Melhorado' }]));
       act('Comparar com o original', '', () => openPlayer([{ path: j.path, label: 'Original' }, { path: j.outPath, label: 'Melhorado' }]));
     }
     if (acts.children.length) row.append(acts);

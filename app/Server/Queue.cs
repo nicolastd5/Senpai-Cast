@@ -14,14 +14,16 @@ sealed class QueueItem
     public string? CacheKey { get; set; }
 }
 
-sealed class Prep
+// Um preparo do qual dá para desistir em qualquer etapa (baixando, lendo ou gravando).
+sealed class Job(QueueItem item, bool queued)
 {
-    public QueueItem Item { get; set; } = null!;
-    public string? Id { get; set; }
-    public Task<DoneResult>? Done { get; set; }
+    public QueueItem Item { get; } = item;
+    public volatile bool Queued = queued;
+    public volatile bool Cancelled;
+    public volatile string? Id;
     public DoneResult? Session { get; set; }
     public string? Error { get; set; }
-    public Task<PrepareResult>? Starting { get; set; }
+    public TaskCompletionSource<DoneResult> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
 
 // Porte da Queue: prepara o próximo em background enquanto um toca, avança no fim
@@ -31,10 +33,14 @@ sealed class Queue
     readonly Castor _castor;
     readonly Enhancer _enh;
     readonly List<QueueItem> _items = new();
-    Prep? _preparing;
+    readonly object _gate = new(); // telas, relógio e ffmpeg chegam por threads diferentes
+    Job? _preparing; // o próximo da fila, em segundo plano
+    Job? _job; // o que vai para a TV assim que ficar pronto
     bool _advancing;
     public bool AutoPlay { get; set; } = true;
     public (QueueItem info, DoneResult session)? Pending { get; private set; }
+    public string? Error { get; private set; }
+    public bool Busy => _job != null;
     public Action<QueueItem>? OnCast { get; set; }
 
     public Queue(Castor castor, Enhancer enh) { _castor = castor; _enh = enh; castor.OnEnded = () => _ = Advance(); }
@@ -48,12 +54,61 @@ sealed class Queue
         OnCast?.Invoke(info);
     }
 
+    Job Prepare(QueueItem item, bool queued = false)
+    {
+        var job = new Job(item, queued);
+        _ = Work(job);
+        return job;
+    }
+
+    async Task Work(Job job)
+    {
+        try
+        {
+            var it = job.Item;
+            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled);
+            job.Id = pr.Id;
+            if (job.Cancelled) _enh.Stop(pr.Id);
+            ShowProgress(job);
+            job.Session = await pr.Done;
+            job.Done.TrySetResult(job.Session);
+        }
+        catch (Exception e) { job.Error = e.Message; job.Done.TrySetException(e); }
+    }
+
+    void Cancel(Job job)
+    {
+        job.Cancelled = true;
+        if (job.Id != null) _enh.Stop(job.Id);
+        job.Done.TrySetCanceled();
+    }
+
+    // O preparo do próximo vira a barra de progresso principal quando chega a vez dele.
+    void ShowProgress(Job job) { if (job.Id != null && _enh.Sessions.TryGetValue(job.Id, out var s)) s.Queued = job.Queued; }
+
+    async Task Play(Job job)
+    {
+        lock (_gate) _job = job;
+        job.Queued = false;
+        ShowProgress(job);
+        try
+        {
+            var session = await job.Done.Task;
+            if (AutoPlay) await Cast(job.Item, session);
+            else Pending = (job.Item, session);
+            // Desistiu enquanto a TV abria o vídeo.
+            if (job.Cancelled && _castor.Cast?.EnhanceId == session.Id) await _castor.Control("stop");
+        }
+        finally { lock (_gate) if (_job == job) _job = null; }
+    }
+
     public async Task PlayNow(QueueItem info)
     {
-        Clear();
-        var session = await _enh.Start(info.StreamUrl, info.Referer, info.Format, info.Fast, info.CacheKey);
-        if (AutoPlay) await Cast(info, session);
-        else Pending = (info, session);
+        CancelAll();
+        var job = Prepare(info);
+        try { await Play(job); }
+        catch when (job.Cancelled) { }
+        finally { Kick(); }
     }
 
     public async Task<bool> StartPending()
@@ -61,13 +116,19 @@ sealed class Queue
         if (Pending == null) return false;
         var (info, session) = Pending.Value;
         await Cast(info, session);
+        Error = null;
         Pump();
         return true;
     }
 
     public void Add(QueueItem info)
     {
-        _items.Add(info);
+        lock (_gate) { _items.Add(info); Error = null; }
+        Kick();
+    }
+
+    void Kick()
+    {
         Pump();
         var c = _castor.Cast;
         if (c == null || c.Phase == "ended" || c.Phase == "failed") _ = Advance();
@@ -75,23 +136,8 @@ sealed class Queue
 
     void Pump()
     {
-        if (_preparing != null || _items.Count == 0) return;
-        var prep = new Prep { Item = _items[0] };
-        _preparing = prep;
-        prep.Starting = _enh.Prepare(prep.Item.StreamUrl, prep.Item.Referer, prep.Item.Format, queued: true, prep.Item.Fast, prep.Item.CacheKey);
-        _ = RunPrep(prep);
-    }
-
-    async Task RunPrep(Prep prep)
-    {
-        try
-        {
-            var pr = await prep.Starting!;
-            prep.Id = pr.Id; prep.Done = pr.Done;
-            var s = await pr.Done;
-            if (_preparing == prep) prep.Session = s;
-        }
-        catch (Exception e) { if (_preparing == prep) prep.Error = e.Message; }
+        lock (_gate)
+            if (_preparing == null && _job == null && _items.Count > 0) _preparing = Prepare(_items[0], queued: true);
     }
 
     public async Task Skip()
@@ -102,59 +148,94 @@ sealed class Queue
         await Advance(true);
     }
 
+    // Episódio que não dá para preparar é pulado, com aviso. Se quem falhou foi a TV,
+    // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder.
     async Task Advance(bool propagateError = false)
     {
-        if (_advancing || _items.Count == 0) return;
-        _advancing = true;
+        lock (_gate)
+        {
+            if (_advancing || _job != null || Pending != null || _items.Count == 0) return;
+            _advancing = true;
+        }
+        Exception? failure = null;
         try
         {
-            var item = _items[0]; _items.RemoveAt(0);
-            var prep = _preparing?.Item == item ? _preparing : null;
-            _preparing = null;
-            DoneResult? session = prep?.Session;
-            if (session == null && prep != null)
+            while (true)
             {
+                Job? early; Job job;
+                lock (_gate)
+                {
+                    if (_items.Count == 0 || _job != null) { _advancing = false; break; }
+                    var item = _items[0]; _items.RemoveAt(0);
+                    early = _preparing?.Item == item ? _preparing : null;
+                    _preparing = null;
+                    _job = job = early ?? Prepare(item);
+                }
                 try
                 {
-                    string id; Task<DoneResult> done;
-                    if (prep.Done != null) { id = prep.Id!; done = prep.Done; }
-                    else { var pr = await prep.Starting!; id = pr.Id; done = pr.Done; }
-                    if (_enh.Sessions.TryGetValue(id, out var s)) s.Queued = false;
-                    session = await done;
+                    try { await Play(job); }
+                    catch when (early != null && !job.Cancelled && job.Session == null)
+                    {
+                        job = Prepare(job.Item); // o preparo antecipado falhou: tenta mais uma vez
+                        await Play(job);
+                    }
+                    failure = null;
+                    break;
                 }
-                catch { }
+                catch (Exception e)
+                {
+                    if (job.Cancelled) continue;
+                    failure = e;
+                    Error = $"Não deu para passar “{job.Item.Title ?? "o episódio"}”. {e.Message}";
+                    if (job.Session != null) { Pending = (job.Item, job.Session); break; }
+                }
             }
-            session ??= await _enh.Start(item.StreamUrl, item.Referer, item.Format, item.Fast, item.CacheKey);
-            if (AutoPlay) await Cast(item, session);
-            else Pending = (item, session);
-            Pump();
         }
-        catch { if (propagateError) throw; }
-        finally { _advancing = false; }
+        finally { lock (_gate) _advancing = false; }
+        Pump();
+        if (failure != null && propagateError) throw failure;
     }
 
     public void Remove(int i)
     {
-        if (i < 0 || i >= _items.Count) return;
-        var item = _items[i]; _items.RemoveAt(i);
-        if (_preparing?.Item == item)
+        lock (_gate)
         {
-            if (_preparing.Id != null) _enh.Stop(_preparing.Id);
+            if (i < 0 || i >= _items.Count) return;
+            var item = _items[i]; _items.RemoveAt(i);
+            if (_preparing?.Item != item) return;
+            Cancel(_preparing);
             _preparing = null;
-            Pump();
         }
+        Pump();
     }
 
     public void Clear()
     {
-        _items.Clear();
-        if (_preparing?.Id != null) _enh.Stop(_preparing.Id);
-        _preparing = null;
-        if (Pending != null) _enh.Stop(Pending.Value.session.Id);
-        Pending = null;
+        lock (_gate)
+        {
+            _items.Clear();
+            if (_preparing != null) Cancel(_preparing);
+            _preparing = null;
+            if (Pending != null) _enh.Stop(Pending.Value.session.Id);
+            Pending = null;
+            Error = null;
+        }
     }
 
-    public object Status() => _items.Select(it =>
+    // Além da fila, desiste do que ia para a TV. Devolve se havia algo a desistir.
+    public bool CancelAll()
+    {
+        lock (_gate)
+        {
+            var job = _job;
+            _job = null;
+            Clear();
+            if (job != null) Cancel(job);
+            return job != null;
+        }
+    }
+
+    public object Status() { lock (_gate) return _items.Select(it =>
     {
         var prep = _preparing?.Item == it ? _preparing : null;
         var sess = prep?.Id != null && _enh.Sessions.TryGetValue(prep.Id, out var s) ? s : null;
@@ -167,5 +248,5 @@ sealed class Queue
             progress = prep?.Session != null ? 100 : (sess?.Progress ?? 0),
             error = prep?.Error,
         };
-    }).ToList();
+    }).ToList(); }
 }

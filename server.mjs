@@ -212,7 +212,10 @@ export class Castor {
         applyUpdate(cast, event);
       }
     }
+    if (cast.stopped) return;
     if (cast.phase !== 'failed') cast.phase = cast.enhanceId ? 'casting' : 'ended';
+    // Com melhoria, quem percebe o fim é o tickEnhance; aqui, o vídeo comum e o que falhou.
+    if (cast.phase !== 'casting' && this.cast === cast) this.onEnded?.();
   }
   async control(action, position) {
     const cast = this.cast;
@@ -221,7 +224,7 @@ export class Castor {
     const message = { castId: cast.id };
     let undo = null;
     if (action === 'seek') {
-      message.position = `${position}s`;
+      message.position = `${+position.toFixed(3)}s`; // o Castor recusa mais de 9 casas decimais
       // O alvo é marcado antes do comando: cliques seguidos de ±30s precisam
       // somar a partir do alvo anterior, não da posição que a TV ainda reporta.
       undo = { position: cast.position, offset: cast.offset, posBase: cast.posBase, tickAt: cast.tickAt, seekTarget: cast.seekTarget ?? null, seekAt: cast.seekAt ?? 0 };
@@ -230,9 +233,11 @@ export class Castor {
       if (cast.enhanceId) { cast.offset = position; cast.posBase = 0; cast.tickAt = Date.now(); }
       cast.position = position;
     }
+    if (action === 'stop') cast.stopped = true;
     try {
       await this.call(`CastService/${method}`, message);
     } catch (e) {
+      cast.stopped = false;
       if (undo) Object.assign(cast, undo);
       throw e;
     }
@@ -639,7 +644,7 @@ export class Enhancer {
     } catch {}
     return null;
   }
-  async prepare(sourceUrl, { referer, format, queued, fast, cacheKey } = {}) {
+  async prepare(sourceUrl, { referer, format, queued, fast, cacheKey, cancelled } = {}) {
     const id = randomBytes(8).toString('hex');
     if (cacheKey) {
       const dir = path.join(this.cacheDir, cacheKey);
@@ -662,17 +667,31 @@ export class Enhancer {
       if (!sourceTmp) throw new Error('Não consegui baixar o vídeo da fonte. Tente de novo.');
       input = sourceTmp;
     }
-    const { duration, height, subtitle } = await this.probe(input, referer, hls);
-    const { mode, shader } = this.chainFor(height, fast);
-    const encoder = await this.encoder();
-    const dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
-    if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); }
-    fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
-    const session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued, cached: !!cacheKey };
-    this.sessions.set(id, session);
-    this.current = id;
-    let burn = '';
-    if (subtitle != null && await this.extractSubtitles(input, referer, hls, dir, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
+    const dropSource = () => { if (sourceTmp) { try { fs.unlinkSync(sourceTmp); } catch {} } };
+    // shortcut: desistir não interrompe o download da fonte, só o descarta no fim; se pesar na rede, matar o curl.
+    const check = () => { if (cancelled?.()) throw new Error('Cancelado.'); };
+    let duration, height, mode, encoder, dir, session, burn = '';
+    try {
+      check();
+      const info = await this.probe(input, referer, hls);
+      ({ duration, height } = info);
+      const chain = this.chainFor(height, fast);
+      mode = chain.mode;
+      encoder = await this.encoder();
+      check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
+      dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
+      if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); fs.mkdirSync(dir, { recursive: true }); }
+      fs.writeFileSync(path.join(dir, 'anime4k.glsl'), chain.shader);
+      session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued, cached: !!cacheKey };
+      this.sessions.set(id, session);
+      this.current = id;
+      if (info.subtitle != null && await this.extractSubtitles(input, referer, hls, dir, info.subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
+      check();
+    } catch (e) {
+      dropSource();
+      this.stop(id);
+      throw e;
+    }
     const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
       ...this.sourceOptions(referer, hls), '-i', input,
       '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
@@ -700,8 +719,7 @@ export class Enhancer {
     });
     const done = new Promise((resolve, reject) => {
       let settled = false;
-      const cleanup = () => { if (sourceTmp) { try { fs.unlinkSync(sourceTmp); } catch {} } };
-      const fail = () => { if (settled) return; settled = true; cleanup(); this.stop(id); reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim())); };
+      const fail = () => { if (settled) return; settled = true; dropSource(); this.stop(id); reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim())); };
       proc.on('error', (e) => { err.tail = e.message; fail(); });
       proc.on('close', (code) => {
         if (settled) return;
@@ -710,7 +728,7 @@ export class Enhancer {
         const total = [...fs.readFileSync(playlist, 'utf8').matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + parseFloat(m[1]), 0);
         if (duration && total < duration * 0.9) { err.tail = `vídeo incompleto (${total.toFixed(0)}s de ${duration.toFixed(0)}s)`; fail(); return; }
         settled = true;
-        cleanup();
+        dropSource();
         session.phase = 'ready';
         session.progress = 100;
         if (cacheKey) {
@@ -721,10 +739,6 @@ export class Enhancer {
       });
     });
     return { id, session, done };
-  }
-  async start(sourceUrl, opts = {}) {
-    const { done } = await this.prepare(sourceUrl, opts);
-    return done;
   }
   stop(id = this.current) {
     const session = id && this.sessions.get(id);
@@ -862,6 +876,9 @@ export class LocalEnhancer {
   }
   async run(job) {
     const enh = this.enhancer;
+    // Grava ao lado e só troca no fim: falhar ou cancelar não toca na cópia que já existia.
+    const partial = job.outPath.replace(/\.mp4$/, '.parcial.mp4');
+    const check = () => { if (job.phase === 'cancelled') throw new Error('Cancelado.'); };
     let work = null;
     try {
       job.phase = 'transcoding';
@@ -872,15 +889,17 @@ export class LocalEnhancer {
       for (const [name, content] of Object.entries(shaders)) fs.writeFileSync(path.join(work, name), content);
       let burn = '';
       if (subtitle != null && await enh.extractSubtitles(job.path, null, false, work, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
+      const encoder = await enh.encoder();
+      check();
       fs.mkdirSync(path.dirname(job.outPath), { recursive: true });
       const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
         '-i', job.path,
         '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
         '-vf', vf + burn,
         '-map', '0:v:0', '-map', '0:a:0?',
-        ...await enh.encoder(),
+        ...encoder,
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
-        '-movflags', '+faststart', '-f', 'mp4', '-y', job.outPath,
+        '-movflags', '+faststart', '-f', 'mp4', '-y', partial,
         '-progress', 'pipe:1'];
       await new Promise((resolve, reject) => {
         const proc = spawn(this.ffmpeg, args, { cwd: work, windowsHide: true });
@@ -899,15 +918,17 @@ export class LocalEnhancer {
         });
         proc.on('error', (e) => reject(new Error(e.message)));
         proc.on('close', (code) => {
-          if (code !== 0 || !fs.existsSync(job.outPath)) reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim()));
+          if (code !== 0 || !fs.existsSync(partial)) reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim()));
           else resolve();
         });
       });
+      check();
+      fs.renameSync(partial, job.outPath);
       job.phase = 'ready';
       job.progress = 100;
     } catch (e) {
       if (job.phase !== 'cancelled') { job.phase = 'failed'; job.error = e.message; }
-      try { if (fs.existsSync(job.outPath)) fs.unlinkSync(job.outPath); } catch {}
+      try { fs.rmSync(partial, { force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
     } finally {
       job.proc = null;
       if (work) { try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {} }
@@ -965,10 +986,12 @@ export class Queue {
     this.castor = castor;
     this.enhancer = enhancer;
     this.items = [];
-    this.preparing = null;
+    this.preparing = null; // o próximo da fila, em segundo plano
+    this.job = null; // o que vai para a TV assim que ficar pronto
     this.advancing = false;
     this.autoPlay = true;
     this.pending = null;
+    this.error = null;
     this.onCast = null;
     castor.onEnded = () => this.advance();
   }
@@ -979,34 +1002,72 @@ export class Queue {
     this.pending = null;
     this.onCast?.(info);
   }
+  // Começa um preparo do qual dá para desistir em qualquer etapa (baixando, lendo ou gravando).
+  prepare(item, queued = false) {
+    const job = { item, queued, cancelled: false, id: null, session: null, error: null };
+    job.done = new Promise((resolve, reject) => {
+      job.cancel = () => {
+        job.cancelled = true;
+        if (job.id) this.enhancer.stop(job.id);
+        reject(new Error('Cancelado.'));
+      };
+      this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued, fast: item.fast, cacheKey: item.cacheKey, cancelled: () => job.cancelled })
+        .then(({ id, done }) => {
+          job.id = id;
+          if (job.cancelled) this.enhancer.stop(id);
+          this.showProgress(job);
+          return done;
+        })
+        .then((session) => { job.session = session; resolve(session); }, (e) => { job.error = e.message; reject(e); });
+    });
+    job.done.catch(() => {});
+    return job;
+  }
+  // O preparo do próximo vira a barra de progresso principal quando chega a vez dele.
+  showProgress(job) {
+    const s = this.enhancer.sessions.get(job.id);
+    if (s) s.queued = job.queued;
+  }
+  async play(job) {
+    this.job = job;
+    job.queued = false;
+    this.showProgress(job);
+    try {
+      const session = await job.done;
+      if (this.autoPlay) await this.cast(job.item, session);
+      else this.pending = { info: job.item, session };
+      // Desistiu enquanto a TV abria o vídeo.
+      if (job.cancelled && this.castor.cast?.enhanceId === session.id) await this.castor.control('stop');
+    } finally { if (this.job === job) this.job = null; }
+  }
   async playNow(info) {
-    this.clear();
-    const session = await this.enhancer.start(info.streamUrl, { referer: info.referer, format: info.format, fast: info.fast, cacheKey: info.cacheKey });
-    if (this.autoPlay) await this.cast(info, session);
-    else this.pending = { info, session };
+    this.cancelAll();
+    const job = this.prepare(info);
+    try { await this.play(job); }
+    catch (e) { if (!job.cancelled) throw e; }
+    finally { this.kick(); }
   }
   async startPending() {
     if (!this.pending) return false;
     const { info, session } = this.pending;
     await this.cast(info, session);
+    this.error = null;
     this.pump();
     return true;
   }
   add(info) {
     this.items.push(info);
+    this.error = null;
+    this.kick();
+  }
+  kick() {
     this.pump();
     const c = this.castor.cast;
     if (!c || c.phase === 'ended' || c.phase === 'failed') this.advance();
   }
   pump() {
-    if (this.preparing || !this.items.length || !this.enhancer) return;
-    const item = this.items[0];
-    const prep = { item, id: null, done: null, session: null, error: null, starting: null };
-    this.preparing = prep;
-    prep.starting = this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued: true, fast: item.fast, cacheKey: item.cacheKey });
-    prep.starting.then(({ id, done }) => { prep.id = id; prep.done = done; return done; })
-      .then((s) => { if (this.preparing === prep) prep.session = s; })
-      .catch((e) => { if (this.preparing === prep) prep.error = e.message; });
+    if (this.preparing || this.job || !this.items.length || !this.enhancer) return;
+    this.preparing = this.prepare(this.items[0], true);
   }
   // Pula o episódio atual e entra o próximo da fila na hora. Se o próximo ainda
   // estiver preparando, a TV para e o preparo vira a barra de progresso principal.
@@ -1018,49 +1079,60 @@ export class Queue {
     }
     await this.advance(true);
   }
+  // Episódio que não dá para preparar é pulado, com aviso. Se quem falhou foi a TV,
+  // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder.
   async advance(propagateError = false) {
-    if (this.advancing || !this.items.length || !this.enhancer) return;
+    if (this.advancing || this.job || this.pending || !this.items.length || !this.enhancer) return;
     this.advancing = true;
+    let failure = null;
     try {
-      const item = this.items.shift();
-      const prep = this.preparing?.item === item ? this.preparing : null;
-      this.preparing = null;
-      let session = prep?.session;
-      if (!session && prep) {
+      while (this.items.length && !this.job) {
+        const item = this.items.shift();
+        const early = this.preparing?.item === item ? this.preparing : null;
+        this.preparing = null;
+        let job = early ?? this.prepare(item);
         try {
-          // prep.done só é atribuído quando prepare() retorna; se o avanço veio
-          // antes (ex.: add com a fila ociosa), espera o prepare original em vez
-          // de começar outro transcode do mesmo episódio.
-          const { id, done } = prep.done ? { id: prep.id, done: prep.done } : await prep.starting;
-          const s = this.enhancer.sessions.get(id);
-          if (s) s.queued = false;
-          session = await done;
-        } catch {}
+          try { await this.play(job); }
+          catch (e) {
+            if (!early || job.cancelled || job.session) throw e;
+            await this.play(job = this.prepare(item)); // o preparo antecipado falhou: tenta mais uma vez
+          }
+          failure = null;
+          break;
+        } catch (e) {
+          if (job.cancelled) continue;
+          failure = e;
+          this.error = `Não deu para passar “${item.title ?? 'o episódio'}”. ${e.message}`;
+          if (job.session) { this.pending = { info: item, session: job.session }; break; }
+        }
       }
-      if (!session) session = await this.enhancer.start(item.streamUrl, { referer: item.referer, format: item.format, fast: item.fast, cacheKey: item.cacheKey });
-      if (this.autoPlay) await this.cast(item, session);
-      else this.pending = { info: item, session };
-      this.pump();
-    } catch (e) {
-      // No avanço natural a fila segue sem alarme; no pulo manual, mostra o erro.
-      if (propagateError) throw e;
-    }
-    finally { this.advancing = false; }
+    } finally { this.advancing = false; }
+    this.pump();
+    if (failure && propagateError) throw failure;
   }
   remove(i) {
     const [item] = this.items.splice(i, 1);
     if (item && this.preparing?.item === item) {
-      if (this.preparing.id) this.enhancer.stop(this.preparing.id);
+      this.preparing.cancel();
       this.preparing = null;
       this.pump();
     }
   }
   clear() {
     this.items = [];
-    if (this.preparing?.id) this.enhancer.stop(this.preparing.id);
+    this.preparing?.cancel();
     this.preparing = null;
-    if (this.pending?.session) this.enhancer.stop(this.pending.session.id);
+    if (this.pending) this.enhancer.stop(this.pending.session.id);
     this.pending = null;
+    this.error = null;
+  }
+  // Além da fila, desiste do que ia para a TV. Devolve se havia algo a desistir.
+  cancelAll() {
+    const job = this.job;
+    this.job = null;
+    this.clear();
+    job?.cancel();
+    return !!job;
   }
   status() {
     return this.items.map((it) => {
@@ -1157,9 +1229,9 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
         castor.tickEnhance?.();
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
-        const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
+        const enhancing = main ? { progress: main.progress, mode: main.mode } : queue?.job ? { progress: 0, mode: null } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method === 'GET' && url === '/api/local/list') {
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
@@ -1223,7 +1295,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
           await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) });
         } else {
-          queue?.clear();
+          queue?.cancelAll();
           enhancer?.stop();
           if (streamUrl) {
             if (delivery) await castor.start(link, streamUrl, { delivery });
@@ -1248,7 +1320,9 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         if (c?.duration != null) position = Math.min(position, c.duration);
         await castor.control('seek', position);
       } else {
-        await castor.control(action);
+        const playing = castor.cast && castor.cast.phase !== 'ended' && castor.cast.phase !== 'failed';
+        const gaveUp = action === 'stop' && queue?.cancelAll();
+        if (!gaveUp || playing) await castor.control(action);
         if (action === 'stop') { queue?.clear(); enhancer?.stop(castor.cast?.enhanceId); }
       }
       send(200, JSON.stringify({ ok: true }));
@@ -1280,6 +1354,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const refresh = () => castor.findTv().catch(() => {});
   refresh();
   setInterval(refresh, 15_000).unref();
+  // O fim do episódio é percebido aqui, para a fila andar mesmo sem nenhuma tela aberta.
+  setInterval(() => castor.tickEnhance(), 1000).unref();
 
   // Algo externo já apagou o server.mjs mais de uma vez. Se sumir de novo com o
   // servidor no ar, restaura do git na hora pra não quebrar a próxima inicialização.

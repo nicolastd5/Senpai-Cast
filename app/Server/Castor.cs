@@ -25,6 +25,7 @@ sealed class CastState
     public double? SeekTarget { get; set; }
     public long SeekAt { get; set; }
     public string? Error { get; set; }
+    public bool Stopped { get; set; }
 }
 
 // Porte do Castor: fala com a API Connect do Castor (castor.v1.*), acompanha o
@@ -108,14 +109,24 @@ sealed class Castor
     public void TickEnhance()
     {
         var c = Cast;
-        if (c?.EnhanceId == null || c.Phase == "failed" || c.Phase == "ended") return;
+        if (c?.EnhanceId == null) return;
+        // O relógio do servidor e cada tela aberta passam por aqui; só um pode avisar o fim.
+        lock (c) if (!Tick(c)) return;
+        OnEnded?.Invoke();
+    }
+
+    static bool Tick(CastState c)
+    {
+        if (c.Phase == "failed" || c.Phase == "ended") return false;
         var now = Now();
         if (!c.Paused) c.PosBase += (now - c.TickAt) / 1000.0;
         c.TickAt = now;
         var pos = c.Offset + c.PosBase;
         if (c.SeekTarget != null && pos >= c.SeekTarget) c.SeekTarget = null;
         c.Position = c.Duration != null ? Math.Min(pos, c.Duration.Value) : pos;
-        if (c.Duration != null && pos >= c.Duration) { c.Phase = "ended"; OnEnded?.Invoke(); }
+        if (c.Duration == null || pos < c.Duration) return false;
+        c.Phase = "ended";
+        return true;
     }
 
     async Task Watch(CastState cast)
@@ -142,9 +153,12 @@ sealed class Castor
                     try { using var ev = JsonDocument.Parse(Encoding.UTF8.GetString(payload)); ApplyUpdate(cast, ev.RootElement); } catch { }
                 }
             }
-            if (cast.Phase != "failed") cast.Phase = cast.EnhanceId != null ? "casting" : "ended";
         }
-        catch { if (cast.Phase != "failed") cast.Phase = cast.EnhanceId != null ? "casting" : "ended"; }
+        catch { }
+        if (cast.Stopped) return;
+        if (cast.Phase != "failed") cast.Phase = cast.EnhanceId != null ? "casting" : "ended";
+        // Com melhoria, quem percebe o fim é o TickEnhance; aqui, o vídeo comum e o que falhou.
+        if (cast.Phase != "casting" && Cast == cast) OnEnded?.Invoke();
     }
 
     public static void ApplyUpdate(CastState cast, JsonElement ev)
@@ -194,7 +208,7 @@ sealed class Castor
         var cast = Cast;
         if (cast == null || cast.Phase == "ended") throw new Exception("Nada está tocando agora.");
         var method = action switch { "pause" => "Pause", "resume" => "Resume", "stop" => "Stop", "seek" => "Seek", _ => throw new Exception("ação inválida") };
-        object message = action == "seek" ? new { castId = cast.Id, position = $"{position}s" } : new { castId = cast.Id };
+        object message = action == "seek" ? new { castId = cast.Id, position = FormattableString.Invariant($"{Math.Round(position!.Value, 3)}s") } : new { castId = cast.Id };
         CastState? undo = null;
         if (action == "seek")
         {
@@ -204,9 +218,11 @@ sealed class Castor
             if (cast.EnhanceId != null) { cast.Offset = position!.Value; cast.PosBase = 0; cast.TickAt = Now(); }
             cast.Position = position;
         }
+        if (action == "stop") cast.Stopped = true;
         try { using var _ = await Call($"CastService/{method}", message); }
         catch
         {
+            cast.Stopped = false;
             if (undo != null) { cast.Position = undo.Position; cast.Offset = undo.Offset; cast.PosBase = undo.PosBase; cast.TickAt = undo.TickAt; cast.SeekTarget = undo.SeekTarget; cast.SeekAt = undo.SeekAt; }
             throw;
         }

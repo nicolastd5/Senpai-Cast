@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -43,7 +44,7 @@ sealed class Enhancer
     public string Ffprobe { get; }
     public string CacheDir { get; }
     public Dictionary<string, string> Shaders { get; } = new();
-    public Dictionary<string, Session> Sessions { get; } = new();
+    public ConcurrentDictionary<string, Session> Sessions { get; } = new();
     public string? Current { get; private set; }
 
     public Enhancer(string root, int port = 8090, string? ffmpeg = null, string? ffprobe = null, string? cacheDir = null)
@@ -235,7 +236,7 @@ sealed class Enhancer
         return null;
     }
 
-    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null)
+    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null)
     {
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         if (cacheKey != null)
@@ -262,17 +263,27 @@ sealed class Enhancer
             if (sourceTmp == null) throw new Exception("Não consegui baixar o vídeo da fonte. Tente de novo.");
             input = sourceTmp;
         }
-        var (duration, height2, subtitle) = await Probe(input, referer, hls);
-        var (mode2, shader) = ChainFor(height2, fast);
-        var encoder = await Encoder();
-        var dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
-        if (cacheKey != null) { if (Directory.Exists(dir2)) Directory.Delete(dir2, true); Directory.CreateDirectory(dir2); }
-        else Directory.CreateDirectory(dir2);
-        File.WriteAllText(Path.Combine(dir2, "anime4k.glsl"), shader);
-        var sess = new Session { Id = id, Dir = dir2, SourceUrl = sourceUrl, Mode = mode2, Phase = "transcoding", Progress = 0, Duration = duration, Queued = queued, Cached = cacheKey != null };
-        Sessions[id] = sess; Current = id;
-        var burn = "";
-        if (subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
+        void DropSource() { if (sourceTmp != null) { try { File.Delete(sourceTmp); } catch { } } }
+        // shortcut: desistir não interrompe o download da fonte, só o descarta no fim; se pesar na rede, matar o curl.
+        void Check() { if (cancelled?.Invoke() == true) throw new OperationCanceledException("Cancelado."); }
+        double? duration, height2; string mode2, dir2, burn = ""; string[] encoder; Session sess;
+        try
+        {
+            Check();
+            (duration, height2, var subtitle) = await Probe(input, referer, hls);
+            (mode2, var shader) = ChainFor(height2, fast);
+            encoder = await Encoder();
+            Check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
+            dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
+            if (cacheKey != null) await DeleteDir(dir2);
+            Directory.CreateDirectory(dir2);
+            File.WriteAllText(Path.Combine(dir2, "anime4k.glsl"), shader);
+            sess = new Session { Id = id, Dir = dir2, SourceUrl = sourceUrl, Mode = mode2, Phase = "transcoding", Progress = 0, Duration = duration, Queued = queued, Cached = cacheKey != null };
+            Sessions[id] = sess; Current = id;
+            if (subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
+            Check();
+        }
+        catch { DropSource(); Stop(id); throw; }
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats" };
         args.AddRange(SourceOptions(referer, hls));
         args.AddRange(new[] { "-i", input, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", A4kFilter + burn, "-map", "0:v:0", "-map", "0:a:0?" });
@@ -302,14 +313,14 @@ sealed class Enhancer
                 if (proc.ExitCode != 0 || !File.Exists(playlist) || !File.ReadAllText(playlist).Contains("#EXT-X-ENDLIST")) throw new Exception($"Não consegui melhorar a imagem. {Tail(errTail)}");
                 var total = Regex.Matches(File.ReadAllText(playlist), @"#EXTINF:([\d.]+)").Sum(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
                 if (duration != null && total < duration * 0.9) throw new Exception($"Não consegui melhorar a imagem. vídeo incompleto ({total:F0}s de {duration:F0}s)");
-                if (sourceTmp != null) { try { File.Delete(sourceTmp); } catch { } }
+                DropSource();
                 sess.Phase = "ready"; sess.Progress = 100;
                 if (cacheKey != null) { try { File.WriteAllText(Path.Combine(dir2, "meta.json"), JsonSerializer.Serialize(new { duration, height = height2 })); } catch { } EvictCache(); }
                 tcs.TrySetResult(new DoneResult(id, Url(id), duration, mode2));
             }
             catch (Exception e)
             {
-                if (sourceTmp != null) { try { File.Delete(sourceTmp); } catch { } }
+                DropSource();
                 Stop(id);
                 tcs.TrySetException(e);
             }
@@ -319,17 +330,19 @@ sealed class Enhancer
 
     static string Tail(StringBuilder sb) { var s = sb.ToString(); return s.Length > 300 ? s[^300..] : s; }
 
-    public async Task<DoneResult> Start(string sourceUrl, string? referer = null, string? format = null, bool fast = false, string? cacheKey = null)
+    // O ffmpeg recém-encerrado ainda segura os arquivos por um instante.
+    static async Task DeleteDir(string dir)
     {
-        var prep = await Prepare(sourceUrl, referer, format, false, fast, cacheKey);
-        return await prep.Done;
+        for (int i = 0; Directory.Exists(dir); i++)
+            try { Directory.Delete(dir, true); }
+            catch (Exception e) when (i < 20 && e is (IOException or UnauthorizedAccessException)) { await Task.Delay(250); }
     }
 
     public void Stop(string? id = null)
     {
         id ??= Current;
         if (id == null || !Sessions.TryGetValue(id, out var session)) return;
-        Sessions.Remove(id);
+        Sessions.TryRemove(id, out _);
         if (Current == id) Current = null;
         try { session.Proc?.Kill(true); } catch { }
         if (!session.Cached) { try { Directory.Delete(session.Dir, true); } catch { } }

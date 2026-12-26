@@ -474,8 +474,8 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   const enh = new Enhancer({ port: 8090 });
   const starts = [], stops = [];
   const id = 'ab'.repeat(8);
-  enh.start = async (url, opts) => { starts.push([url, opts]); enh.sessions.set(id, { id, dir }); enh.current = id;
-    return { id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 1440, mode: '480p' }; };
+  enh.prepare = async (url, { cancelled, queued, ...opts }) => { starts.push([url, opts]); enh.sessions.set(id, { id, dir }); enh.current = id;
+    return { id, done: Promise.resolve({ id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 1440, mode: '480p' }) }; };
   const realStop = enh.stop.bind(enh);
   enh.stop = (x) => { stops.push(x ?? enh.current); realStop(x); };
   const app = createApp({ castor, auth, page: () => '<html>', enhancer: enh });
@@ -805,4 +805,149 @@ test('fila: onCast avisa o histórico só quando o episódio entra na TV', async
   assert.deepEqual(seen, []);
   await q.startPending();
   assert.deepEqual(seen, ['L1']);
+});
+
+// TV e melhoria falsas: ms(url) é quanto o preparo demora e fail(url) diz se ele falha.
+function fakes({ ms = () => 5, fail = () => false } = {}) {
+  const castor = new Castor('');
+  const played = [], stopped = [], prepared = [];
+  castor.call = async () => ({});
+  castor.start = async (link, url, o = {}) => { played.push(link);
+    castor.cast = { id: link, phase: 'casting', enhanceId: o.enhanceId ?? null, duration: o.duration, paused: false, offset: 0, posBase: 0, tickAt: Date.now() }; };
+  const enhancer = { sessions: new Map(),
+    async prepare(url, opts) { const id = 'id-' + url; prepared.push(url); this.sessions.set(id, { id, progress: 0, queued: opts.queued });
+      return { id, done: new Promise((ok, no) => setTimeout(() => fail(url) ? no(new Error('sem vídeo')) : ok({ id, url, duration: 0.05, mode: '480p' }), ms(url))) }; },
+    stop(id) { stopped.push(id); this.sessions.delete(id); } };
+  return { castor, enhancer, played, stopped, prepared, q: new Queue({ castor, enhancer }) };
+}
+const ep = (n) => ({ link: n, streamUrl: n, title: n });
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('fila: anda quando o vídeo atual, sem melhoria, termina', async () => {
+  const { castor, q, played } = fakes();
+  await castor.start('direto', 'x');
+  castor.request = async () => ({ body: (async function* () { await pause(30); })() });
+  const watching = castor.watch(castor.cast);
+  q.add(ep('ep2'));
+  await watching; await pause(20);
+  assert.deepEqual(played, ['direto', 'ep2']);
+});
+
+test('fila: Parar não faz a fila andar', async () => {
+  const { castor, q, played } = fakes();
+  await castor.start('direto', 'x');
+  castor.request = async () => ({ body: (async function* () { await pause(30); })() });
+  const watching = castor.watch(castor.cast);
+  q.add(ep('ep2'));
+  await castor.control('stop');
+  await watching; await pause(20);
+  assert.deepEqual(played, ['direto']);
+});
+
+test('fila: episódio com erro é pulado com aviso', async () => {
+  const { castor, q, played } = fakes({ fail: (u) => u === 'ep2' });
+  await q.playNow(ep('ep1'));
+  q.add(ep('ep2')); q.add(ep('ep3'));
+  await pause(60);
+  castor.tickEnhance();
+  await pause(60);
+  assert.deepEqual(played, ['ep1', 'ep3']);
+  assert.match(q.error, /ep2.*sem vídeo/);
+});
+
+test('fila: TV desligada guarda o episódio pronto em vez de perder a fila', async () => {
+  const { castor, q, played } = fakes();
+  const start = castor.start;
+  castor.start = async () => { throw new Error('Não achei a TV'); };
+  q.add(ep('ep1')); q.add(ep('ep2'));
+  await pause(40);
+  assert.equal(q.pending.info.link, 'ep1');
+  assert.deepEqual(q.items.map((i) => i.link), ['ep2']);
+  assert.match(q.error, /Não achei a TV/);
+  castor.start = start;
+  await q.startPending();
+  assert.deepEqual(played, ['ep1']);
+});
+
+test('melhoria: trocar de episódio ou parar desiste do anterior', async () => {
+  const { q, played, stopped } = fakes({ ms: (u) => u === 'ep1' ? 60 : 10 });
+  const first = q.playNow(ep('ep1'));
+  await pause(5);
+  await Promise.all([first, q.playNow(ep('ep2'))]);
+  await pause(80);
+  assert.deepEqual(played, ['ep2']);
+  assert.ok(stopped.includes('id-ep1'));
+  const third = q.playNow(ep('ep1'));
+  await pause(5);
+  assert.equal(q.cancelAll(), true);
+  await third; await pause(80);
+  assert.deepEqual(played, ['ep2']);
+});
+
+test('melhoria: parar enquanto a TV abre o vídeo também para a TV', async () => {
+  const { castor, q } = fakes();
+  const start = castor.start;
+  castor.start = async (...a) => { await pause(30); await start(...a); };
+  const playing = q.playNow(ep('ep1'));
+  await pause(20);
+  q.cancelAll();
+  await playing;
+  assert.equal(castor.cast.phase, 'ended');
+});
+
+test('fila: o que entra durante a melhoria espera a vez', async () => {
+  const { q, played, prepared } = fakes({ ms: (u) => u === 'ep1' ? 40 : 5 });
+  const first = q.playNow(ep('ep1'));
+  q.add(ep('ep2'));
+  await pause(15);
+  assert.deepEqual(prepared, ['ep1']);
+  await first; await pause(20);
+  assert.deepEqual(played, ['ep1']);
+  assert.equal(q.status()[0].ready, true);
+});
+
+test('parar pela API cancela uma melhoria que ainda não chegou à TV', async (t) => {
+  const { castor, enhancer, played } = fakes({ ms: () => 200 });
+  enhancer.cacheInfo = () => ({ count: 0, bytes: 0 });
+  const app = createApp({ castor, auth, page: () => '', enhancer });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  t.after(() => app.close());
+  const base = `http://127.0.0.1:${app.address().port}/api/`, headers = { 'Content-Type': 'application/json', Cookie: `senpaicast=${auth.cookie()}` };
+  const go = (url, body) => fetch(base + url, { method: 'POST', headers, body: JSON.stringify(body) });
+  const casting = go('cast', { url: 'https://a.com/v.mp4', enhance: true });
+  await pause(50);
+  assert.ok((await (await fetch(base + 'state', { headers })).json()).enhancing);
+  assert.equal((await go('stop', {})).status, 200);
+  assert.equal((await casting).status, 200);
+  await pause(200);
+  assert.deepEqual(played, []);
+});
+
+test('seek: posição quebrada vai arredondada, no formato que o Castor aceita', async () => {
+  const k = new Castor(''), sent = [];
+  k.call = async (m, msg) => { sent.push(msg.position); return {}; };
+  k.cast = { id: 'c1', phase: 'casting', position: 0, duration: 1000 };
+  await k.control('seek', 642.4580000000001);
+  assert.deepEqual(sent, ['642.458s']);
+});
+
+test('LocalEnhancer: falhar ou cancelar no início preserva a cópia que já existia', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'senpaicast-local-'));
+  const vid = path.join(root, 'ep1.mkv'), out = path.join(root, 'melhorados', 'ep1.mp4');
+  mkdirSync(path.dirname(out));
+  writeFileSync(vid, 'x'); writeFileSync(out, 'cópia boa');
+  let fail = true;
+  const enh = new Enhancer({ ffmpeg: 'nao-existe' });
+  enh.probe = async () => { await pause(20); if (fail) throw new Error('ilegível'); return { duration: 1, height: 480, subtitle: null }; };
+  enh.encoder = async () => [];
+  const local = new LocalEnhancer({ enhancer: enh });
+  try {
+    local.add(vid, false); await pause(60);
+    assert.equal(local.jobs[0].phase, 'failed');
+    fail = false;
+    const id = local.add(vid, false); await pause(5);
+    local.cancel(id); await pause(60);
+    assert.equal(local.jobs.at(-1).phase, 'cancelled');
+    assert.equal(readFileSync(out, 'utf8'), 'cópia boa');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

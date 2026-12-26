@@ -4,7 +4,7 @@ Cole o link de um episódio no PC e assista na TV. O celular vira o controle rem
 
 Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 
-![Tela principal: a TV com o episódio que está passando, a fila e os já assistidos](docs/screenshot.png)
+![Tela principal com o campo do link, os já assistidos, a fila e o tocador embaixo. Dados de exemplo.](docs/screenshot.png)
 
 ## O que ele faz
 
@@ -72,16 +72,7 @@ npm install
 
 ## Como usar
 
-A tela segue as teclas coloridas do controle da TV:
-
-| Cor | O que faz |
-|---|---|
-| Verde | Passa na TV |
-| Vermelho | Para ou cancela |
-| Amarelo | Melhora a imagem |
-| Azul | Põe na fila |
-
-Em **Na TV**, cole o link e escolha **Passar na TV** ou **Pôr na fila**. Se o link for de uma série, a lista de episódios aparece em seguida. Passar algo na hora esvazia a fila.
+Em **Na TV**, cole o link e escolha **Passar na TV** ou **Pôr na fila**. Se o link for de uma série, a lista de episódios aparece em seguida. Passar algo na hora esvazia a fila. O tocador fica embaixo no PC e no topo no celular.
 
 Em **Arquivos do PC**, escolha a resolução e clique em um vídeo para criar a cópia melhorada.
 
@@ -117,13 +108,16 @@ celular ou PC ──> servidor (8090) ──> Castor (API 8091, vídeo 8410) ─
 
 Problemas e ideias são bem-vindos nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues). Se um site parou de funcionar, inclua o link que falhou e a mensagem que apareceu.
 
-Os dois servidores seguem a mesma API, então uma mudança em `app/Server/` normalmente precisa ir também para `server.mjs`. Os testes cobrem o servidor em Node.js e o atualizador:
+Os dois servidores seguem a mesma API, então uma mudança em `app/Server/` normalmente precisa ir também para `server.mjs`. Os testes cobrem os dois servidores e o atualizador:
 
 ```powershell
 node --test server.test.mjs
 ```
 ```powershell
 dotnet run tests/updater.cs
+```
+```powershell
+dotnet run tests/servidor.cs
 ```
 
 Para publicar uma versão, envie uma tag como `v1.2.0`. O GitHub testa, compila e publica o pacote que os aplicativos baixam.

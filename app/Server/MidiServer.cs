@@ -47,18 +47,34 @@ sealed class MidiServer
         builder.Logging.SetMinimumLevel(LogLevel.Warning);
         builder.WebHost.UseUrls($"http://0.0.0.0:{_port}");
         builder.Services.ConfigureHttpJsonOptions(o => { o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase; o.SerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never; });
+        // Uma melhoria em andamento segura o pedido por minutos; sair não espera por ela.
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(2));
         _app = builder.Build();
         MapRoutes(_app);
-        await _app.StartAsync();
-        _ = Task.Run(async () => { try { while (true) { await Task.Delay(15000); await _castor.FindTv(); } } catch { } });
+        await _app.StartAsync().ConfigureAwait(false);
+        var stop = _app.Lifetime.ApplicationStopping;
+        _ = Every(15_000, _castor.FindTv, stop);
+        // O fim do episódio é percebido aqui, para a fila andar mesmo sem nenhuma tela aberta.
+        _ = Every(1000, () => { _castor.TickEnhance(); return Task.CompletedTask; }, stop);
     }
 
-    public async Task StopAsync() { if (_app != null) await _app.StopAsync(); }
+    static async Task Every(int ms, Func<Task> work, CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try { await work(); } catch { } // falhou uma vez (Castor ainda abrindo): tenta na próxima
+            await Task.Delay(ms, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    // Fora da thread da janela: ela fica esperando o fim, e o servidor não pode esperar por ela.
+    public Task StopAsync() => _app == null ? Task.CompletedTask : Task.Run(() => _app.StopAsync());
 
     static string LanAddress()
     {
-        foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
-            foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+        // Só placa ligada e com roteador: descarta as desconectadas e as de máquinas virtuais.
+        foreach (var ip in NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up).Select(n => n.GetIPProperties()).Where(p => p.GatewayAddresses.Count > 0))
+            foreach (var ua in ip.UnicastAddresses)
                 if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address)) return ua.Address.ToString();
         return "localhost";
     }
@@ -111,8 +127,9 @@ sealed class MidiServer
             {
                 tv = _castor.DeviceName,
                 cast = _castor.Cast,
-                enhancing = main != null ? new { progress = main.Progress, mode = main.Mode } : null,
+                enhancing = main != null ? new { progress = main.Progress, mode = (string?)main.Mode } : _queue.Busy ? new { progress = 0, mode = (string?)null } : null,
                 queue = _queue.Status(),
+                queueError = _queue.Error,
                 autoPlay = _queue.AutoPlay,
                 pending = _queue.Pending != null ? new { title = _queue.Pending.Value.info.Title, number = _queue.Pending.Value.info.Number } : null,
                 cache = new { count = ci.count, bytes = ci.bytes },
@@ -193,7 +210,7 @@ sealed class MidiServer
                     }
                     else
                     {
-                        _queue.Clear(); _enh.Stop();
+                        _queue.CancelAll(); _enh.Stop();
                         if (resolved.StreamUrl != null) await _castor.Start(link, resolved.StreamUrl, resolved.Delivery);
                         else await _castor.Start(link, null);
                         _history.Record(link, episode, Str(body, "title"), Num(body, "number"), false, false, Str(body, "audio"));
@@ -216,7 +233,9 @@ sealed class MidiServer
                 }
                 else
                 {
-                    await _castor.Control(act);
+                    var playing = _castor.Cast is { Phase: not ("ended" or "failed") };
+                    var gaveUp = act == "stop" && _queue.CancelAll();
+                    if (!gaveUp || playing) await _castor.Control(act);
                     if (act == "stop") { _queue.Clear(); _enh.Stop(_castor.Cast?.EnhanceId); }
                 }
                 return Send(new { ok = true });

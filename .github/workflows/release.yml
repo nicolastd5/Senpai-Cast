@@ -22,6 +22,7 @@ jobs:
           node-version: 22
       - run: node --test server.test.mjs
       - run: dotnet run tests/updater.cs
+      - run: dotnet run tests/servidor.cs
       - run: dotnet publish app/SenpaiCast.csproj -c Release -r win-x64 --self-contained true -p:Version=${GITHUB_REF_NAME#v} -o pacote/dist
       - run: cp -r index.html qrcode.js server.mjs config.yaml package.json package-lock.json "Iniciar Senpai Cast.cmd" anime4k LICENSE README.md pacote/
       - run: Compress-Archive -Path pacote/* -DestinationPath SenpaiCast-win-x64.zip
