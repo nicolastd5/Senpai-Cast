@@ -19,6 +19,9 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
+    <PackageReference Include="LibVLCSharp" Version="3.9.4" />
+    <PackageReference Include="LibVLCSharp.WinForms" Version="3.9.4" />
+    <PackageReference Include="VideoLAN.LibVLC.Windows" Version="3.0.21" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
@@ -28,6 +31,11 @@
     <ItemGroup>
       <Reference Remove="@(Reference)" Condition="'%(FileName)' == 'Microsoft.Web.WebView2.Wpf'" />
     </ItemGroup>
+  </Target>
+
+  <!-- Só usamos win-x64; remove o libvlc win-x86 que o pacote traz (economia de ~100 MB). -->
+  <Target Name="RemoveLibVLCx86" AfterTargets="Publish">
+    <RemoveDir Directories="$(PublishDir)libvlc\win-x86" />
   </Target>
 
 </Project>

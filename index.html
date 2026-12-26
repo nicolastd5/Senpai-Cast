@@ -288,6 +288,8 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
+const inApp = !!(window.chrome && window.chrome.webview);
+const openPlayer = (files) => { if (inApp) window.chrome.webview.postMessage({ action: 'player', files }); };
 const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…', casting:'Tocando na TV', ended:'Terminou', failed:'Não deu certo' };
 let state = {}, dragging = false, offline = false, prefilled = false;
 $('jelly').href = `http://${location.hostname}:8096`;
@@ -547,7 +549,16 @@ function renderLocalJobs(jobs) {
       const bar = document.createElement('div'); bar.className = 'jbar'; bar.style.width = j.progress + '%';
       track.append(bar); row.append(track); cancel();
     } else if (j.phase === 'queued') { st.textContent = 'Na fila…'; cancel(); }
-    else if (j.phase === 'ready') st.textContent = '✔ Salvo em: ' + j.outPath;
+    else if (j.phase === 'ready') {
+      st.textContent = '✔ Salvo em: ' + j.outPath;
+      if (inApp) {
+        const watch = document.createElement('button'); watch.type = 'button'; watch.textContent = '▶ Assistir';
+        watch.onclick = () => openPlayer([{ path: j.outPath, label: 'Melhorado' }]);
+        const cmp = document.createElement('button'); cmp.type = 'button'; cmp.textContent = '🔍 Comparar';
+        cmp.onclick = () => openPlayer([{ path: j.path, label: 'Original' }, { path: j.outPath, label: 'Melhorado' }]);
+        row.append(watch, cmp);
+      }
+    }
     else if (j.phase === 'cancelled') st.textContent = 'Cancelado.';
     else st.textContent = 'Erro: ' + (j.error ?? 'falha');
     box.append(row);

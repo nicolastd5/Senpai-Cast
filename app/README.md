@@ -46,19 +46,28 @@ Requer o runtime **.NET 10 Desktop** (já instalado nesta máquina) e o **WebVie
 
 ## Compilar / publicar
 ```cmd
-dotnet publish app\MIDIATV.csproj -c Release -r win-x64 --self-contained false ^
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist
+dotnet publish app\MIDIATV.csproj -c Release -r win-x64 --self-contained false -o dist
 ```
-Para um exe que roda sem .NET instalado (maior, ~150 MB), troque `--self-contained false`
-por `--self-contained true`.
+Publica em **pasta** (`dist\MIDIATV.exe` + DLLs + `libvlc\win-x64`). O player usa LibVLC,
+que precisa da pasta `libvlc/` ao lado do exe — por isso não é single-file. O target
+`RemoveLibVLCx86` descarta o libvlc win-x86 (só usamos x64). Para rodar sem .NET instalado,
+troque `--self-contained false` por `true`.
 
 O ícone (`app.ico`) é gerado por `make-icon.ps1` (System.Drawing, multi-tamanho).
+
+## Player nativo
+`PlayerForm.cs` (LibVLC): janela separada pra **assistir** qualquer arquivo (MKV/MP4/…) e
+**comparar original × melhorado** lado a lado com playback sincronizado (ou A/B). Controles:
+espaço = play/pause, ←/→ = ±10s, F = tela cheia, A = alterna A/B. Abre pelo menu "Player…" da
+bandeja, pelos botões "▶ Assistir"/"🔍 Comparar" nos jobs prontos (via ponte WebView2), ou
+`MIDIATV.exe --player "original.mkv" "melhorado.mp4"` (1 arquivo = assistir, 2 = comparar).
 
 ## Estrutura
 - `Program.cs` — entry point + instância única.
 - `MidiContext.cs` — bandeja + janela + acha a raiz do projeto (sobe a partir do exe até `server.mjs`).
 - `Services.cs` — sobe/supervisiona Castor e o modo Node (portas, auto-restart, git restore, kill da árvore; prefere node/ffmpeg de `tools/`).
-- `MidiForm.cs` — janela WebView2 (fecha → esconde na bandeja).
+- `MidiForm.cs` — janela WebView2 (fecha → esconde na bandeja; ponte pra abrir o player).
+- `PlayerForm.cs` — player nativo LibVLC (assistir + comparar original × melhorado).
 - `Setup.cs` — checa dependências e baixa/instala portátil (ffmpeg, Castor, Node) em `tools/`.
 - `SetupForm.cs` — tela de dependências (status + "Instalar automaticamente" + log).
 - `Server/` — **servidor HTTP embutido em C#** (porte do `server.mjs`): `Auth`, `History`,

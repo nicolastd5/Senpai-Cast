@@ -153,5 +153,5 @@ sealed class LocalEnhancer
         }
     }
 
-    public object Status() => Jobs.Select(j => new { id = j.Id, name = j.Name, outPath = j.OutPath, fast = j.Fast, phase = j.Phase, progress = j.Progress, mode = j.Mode, error = j.Error }).ToList();
+    public object Status() => Jobs.Select(j => new { id = j.Id, name = j.Name, path = j.Path, outPath = j.OutPath, fast = j.Fast, phase = j.Phase, progress = j.Progress, mode = j.Mode, error = j.Error }).ToList();
 }

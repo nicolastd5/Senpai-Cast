@@ -891,7 +891,7 @@ export class LocalEnhancer {
     }
   }
   status() {
-    return this.jobs.map((j) => ({ id: j.id, name: j.name, outPath: j.outPath, fast: j.fast, phase: j.phase, progress: j.progress, mode: j.mode, error: j.error }));
+    return this.jobs.map((j) => ({ id: j.id, name: j.name, path: j.path, outPath: j.outPath, fast: j.fast, phase: j.phase, progress: j.progress, mode: j.mode, error: j.error }));
   }
 }
 

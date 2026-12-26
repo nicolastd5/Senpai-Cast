@@ -24,6 +24,7 @@ O MIDIATV pega um link de anime/vídeo (ou um arquivo já baixado no PC), resolv
 - 🔥 **Hardsub**: queima a legenda soft de MKV de fansub no vídeo (aparece em qualquer TV).
 - 🕘 **Histórico** com replay num toque + último link usado; 💾 **cache persistente** dos episódios melhorados (replay instantâneo).
 - 📱 **Controle pelo celular** na mesma Wi-Fi (QR code gerado localmente, sem serviço externo).
+- 🎬 **Player nativo** (LibVLC) pra assistir os arquivos no PC e **comparar original × melhorado** lado a lado, com playback sincronizado e A/B.
 - 🖥 **App nativo Windows** (janela WebView2 + bandeja, sem console) **e** launcher `.cmd` resiliente (auto-restart + auto-restauração).
 
 ## Como funciona

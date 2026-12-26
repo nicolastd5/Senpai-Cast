@@ -29,6 +29,7 @@ sealed class MidiContext : ApplicationContext
         var menu = new ContextMenuStrip();
         menu.Items.Add("Mostrar janela", null, (_, _) => ShowWindow());
         menu.Items.Add("Abrir no navegador", null, (_, _) => MidiForm.OpenBrowser());
+        menu.Items.Add("Player…", null, (_, _) => OpenPlayerDialog());
         _modeItem = new ToolStripMenuItem();
         _modeItem.Click += (_, _) => SwitchMode();
         menu.Items.Add(_modeItem);
@@ -85,6 +86,17 @@ sealed class MidiContext : ApplicationContext
     }
 
     void RestartServer() { StopHttpServer(); StartHttpServer(); }
+
+    void OpenPlayerDialog()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "Abrir vídeo no player",
+            Filter = "Vídeos|*.mp4;*.mkv;*.m4v;*.webm;*.mov;*.avi;*.ts;*.m2ts;*.flv;*.wmv|Todos os arquivos|*.*",
+        };
+        if (dlg.ShowDialog() == DialogResult.OK)
+            MidiForm.OpenPlayer(new[] { (dlg.FileName, Path.GetFileName(dlg.FileName)) });
+    }
 
     void OpenSetup()
     {
