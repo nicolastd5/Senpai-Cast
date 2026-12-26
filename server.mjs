@@ -13,6 +13,14 @@ const PAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.html
 const QRCODE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'qrcode.js');
 const PASSWORD_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'senha.json');
 const HISTORY_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'history.json');
+const TOOLS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools');
+
+// Prefere o binário portátil em tools/ffmpeg (instalado pelo Setup do app) ao
+// ffmpeg do PATH. Assim o Anime4K funciona mesmo sem ffmpeg instalado no sistema.
+function toolBin(exe) {
+  const local = path.join(TOOLS_DIR, 'ffmpeg', `${exe}.exe`);
+  return fs.existsSync(local) ? local : exe;
+}
 
 function lanAddress() {
   for (const list of Object.values(os.networkInterfaces()))
@@ -461,7 +469,7 @@ async function ifEpisodes(projectUrl) {
 const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
 
 export class Enhancer {
-  constructor({ port = PORT, ffmpeg = 'ffmpeg', ffprobe = 'ffprobe', shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k'), cacheDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache') } = {}) {
+  constructor({ port = PORT, ffmpeg = toolBin('ffmpeg'), ffprobe = toolBin('ffprobe'), shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k'), cacheDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache') } = {}) {
     this.port = port;
     this.ffmpeg = ffmpeg;
     this.ffprobe = ffprobe;
@@ -494,6 +502,21 @@ export class Enhancer {
     if (h >= 900) return { mode, shader: [s.clamp, s.restoreA, s.upscale].join('\n') };
     if (h >= 600) return { mode, shader: [s.clamp, s.restoreB, s.upscale].join('\n') };
     return { mode, shader: [s.clamp, s.denoiseC].join('\n') };
+  }
+  // Upscale multipasse pra arquivo local (sem o teto de 1080p da TV): cada passe
+  // do Anime4K dobra a resolução até alcançar o alvo (1080/1440/2160). O 1º passe
+  // restaura as linhas; os seguintes só upsam. Sem limite de nível h264 — é pra PC.
+  localUpscale(height, fast, targetH) {
+    const srcH = height ?? 720;
+    const capW = Math.round(targetH * 16 / 9);
+    const passes = Math.min(3, Math.max(1, Math.ceil(Math.log2(targetH / srcH))));
+    const p1 = this.chainFor(height, fast).shader;
+    const up = [this.shaders.clamp, this.shaders.upscale].join('\n');
+    const lp = (sh) => `libplacebo=w='min(iw*2,${capW})':h='min(ih*2,${targetH})':force_original_aspect_ratio=decrease:custom_shader_path=${sh}:format=yuv420p`;
+    let vf = 'hwupload,' + lp('p1.glsl');
+    for (let i = 1; i < passes; i++) vf += ',' + lp('up.glsl');
+    vf += ',hwdownload,format=yuv420p';
+    return { vf, passes, shaders: { 'p1.glsl': p1, 'up.glsl': up }, mode: `${srcH}p → ${targetH}p${fast ? ' · rápido' : ''}` };
   }
   // O AnimeFire entrega HLS disfarçado de .jpg (master e segmentos fMP4). O
   // ffmpeg precisa de -f hls e liberar as extensões/picky pra ler; sem isso ele
@@ -747,31 +770,48 @@ export class LocalEnhancer {
     this.jobs = [];
     this.running = null;
   }
+  // Atalhos pras pastas onde os episódios costumam estar (resolve as conhecidas
+  // do Windows, incluindo Desktop redirecionado pro OneDrive).
+  shortcuts() {
+    const home = os.homedir();
+    const defs = [
+      { name: 'Downloads', icon: '📥', paths: [path.join(home, 'Downloads')] },
+      { name: 'Vídeos', icon: '🎬', paths: [path.join(home, 'Videos')] },
+      { name: 'Documentos', icon: '📄', paths: [path.join(home, 'Documents')] },
+      { name: 'Área de Trabalho', icon: '🖥️', paths: [path.join(home, 'Desktop'), path.join(home, 'OneDrive', 'Desktop'), path.join(home, 'OneDrive', 'Área de Trabalho')] },
+    ];
+    return defs.map((d) => ({ name: d.name, icon: d.icon, path: d.paths.find((p) => fs.existsSync(p)) })).filter((s) => s.path);
+  }
   // Sem caminho, lista as unidades (C:\, D:\…). Com caminho, lista subpastas e
   // arquivos de vídeo. Só nomes são expostos; o conteúdo não é servido por HTTP.
+  // Pastas de sistema/ocultas ficam de fora pra navegação ficar limpa.
   list(dir) {
+    const shortcuts = this.shortcuts();
     if (!dir) {
       const drives = [];
       for (let c = 67; c <= 90; c++) { const d = `${String.fromCharCode(c)}:\\`; if (fs.existsSync(d)) drives.push(d); }
-      return { path: null, parent: null, drives, dirs: [], files: [] };
+      return { path: null, name: null, parent: null, drives, shortcuts, dirs: [], files: [] };
     }
     const resolved = path.resolve(dir);
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error('Pasta não encontrada.');
     const entries = fs.readdirSync(resolved, { withFileTypes: true });
-    const dirs = entries.filter((e) => e.isDirectory()).map((e) => ({ name: e.name, path: path.join(resolved, e.name) })).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    const sys = new Set(['system volume information', 'recovery', 'config.msi', 'msocache', 'perflogs', '$windows.~bt', '$windows.~ws', 'documents and settings']);
+    const hidden = (n) => n.startsWith('$') || n.startsWith('.') || sys.has(n.toLowerCase());
+    const dirs = entries.filter((e) => e.isDirectory() && !hidden(e.name)).map((e) => ({ name: e.name, path: path.join(resolved, e.name) })).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     const files = entries.filter((e) => e.isFile() && LOCAL_VIDEO_EXT.test(e.name))
       .map((e) => ({ name: e.name, path: path.join(resolved, e.name), size: fs.statSync(path.join(resolved, e.name)).size }))
       .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     const up = path.dirname(resolved);
-    return { path: resolved, parent: up === resolved ? null : up, drives: [], dirs, files };
+    return { path: resolved, name: path.basename(resolved) || resolved, parent: up === resolved ? null : up, drives: [], shortcuts, dirs, files };
   }
-  add(filePath, fast) {
+  add(filePath, fast, quality) {
     if (!this.enhancer) throw new Error('A melhoria de imagem não está disponível.');
     if (typeof filePath !== 'string' || !LOCAL_VIDEO_EXT.test(filePath)) throw new Error('Escolha um arquivo de vídeo.');
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Arquivo não encontrado.');
+    const targetH = [1080, 1440, 2160].includes(+quality) ? +quality : 1080;
     const outPath = path.join(path.dirname(resolved), this.outputDirName, `${path.basename(resolved, path.extname(resolved))}.mp4`);
-    const job = { id: randomBytes(6).toString('hex'), name: path.basename(resolved), path: resolved, outPath, fast: !!fast, phase: 'queued', progress: 0, mode: null, error: null, proc: null };
+    const job = { id: randomBytes(6).toString('hex'), name: path.basename(resolved), path: resolved, outPath, fast: !!fast, targetH, phase: 'queued', progress: 0, mode: null, error: null, proc: null };
     this.jobs.push(job);
     this.pump();
     return job.id;
@@ -803,17 +843,17 @@ export class LocalEnhancer {
     try {
       job.phase = 'transcoding';
       const { duration, height, subtitle } = await enh.probe(job.path, null, false);
-      const { mode, shader } = enh.chainFor(height, job.fast);
+      const { vf, shaders, mode } = enh.localUpscale(height, job.fast, job.targetH ?? 1080);
       job.mode = mode;
       work = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-local-'));
-      fs.writeFileSync(path.join(work, 'anime4k.glsl'), shader);
+      for (const [name, content] of Object.entries(shaders)) fs.writeFileSync(path.join(work, name), content);
       let burn = '';
       if (subtitle != null && await enh.extractSubtitles(job.path, null, false, work, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
       fs.mkdirSync(path.dirname(job.outPath), { recursive: true });
       const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
         '-i', job.path,
         '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
-        '-vf', A4K_FILTER + burn,
+        '-vf', vf + burn,
         '-map', '0:v:0', '-map', '0:a:0?',
         '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
@@ -1141,7 +1181,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (url === '/api/history/clear') { history.clear(); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/local/enhance') {
         if (!local) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
-        const id = local.add(body.path, body.fast);
+        const id = local.add(body.path, body.fast, body.quality);
         return send(200, JSON.stringify({ ok: true, id }));
       }
       if (url === '/api/local/cancel') { local?.cancel(body.id); return send(200, JSON.stringify({ ok: true })); }

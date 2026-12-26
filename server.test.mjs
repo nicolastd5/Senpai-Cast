@@ -205,6 +205,7 @@ test('AnimeFire: escolha de áudio dublado/legendado com fallback', async (t) =>
 test('LocalEnhancer: navega pastas, filtra vídeos e lista unidades', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'midiatv-local-'));
   mkdirSync(path.join(root, 'Sub'));
+  mkdirSync(path.join(root, '$Recycle.Bin')); // pasta de sistema: some da navegação
   writeFileSync(path.join(root, 'ep1.mkv'), 'x');
   writeFileSync(path.join(root, 'ep2.mp4'), 'x');
   writeFileSync(path.join(root, 'nota.txt'), 'x');
@@ -215,11 +216,26 @@ test('LocalEnhancer: navega pastas, filtra vídeos e lista unidades', () => {
   assert.deepEqual(l.files.map((f) => f.name), ['ep1.mkv', 'ep2.mp4']);
   assert.equal(l.files[0].path, path.join(path.resolve(root), 'ep1.mkv'));
   assert.equal(l.parent, path.dirname(path.resolve(root)));
+  assert.ok(Array.isArray(l.shortcuts));
   const roots = local.list(null);
   assert.equal(roots.path, null);
   assert.ok(Array.isArray(roots.drives));
+  assert.ok(Array.isArray(roots.shortcuts));
   assert.throws(() => local.list(path.join(root, 'nao-existe')), /Pasta não encontrada/);
   rmSync(root, { recursive: true, force: true });
+});
+
+test('Anime4K: upscale local multipasse até o alvo (sem o teto de 1080p da TV)', () => {
+  const enh = new Enhancer({ port: 8090 });
+  assert.equal(enh.localUpscale(480, false, 2160).passes, 3);
+  assert.equal(enh.localUpscale(720, false, 2160).passes, 2);
+  assert.equal(enh.localUpscale(1080, false, 2160).passes, 1);
+  assert.equal(enh.localUpscale(480, false, 1080).passes, 2);
+  const r = enh.localUpscale(480, false, 2160);
+  assert.match(r.mode, /480p → 2160p/);
+  assert.equal(r.vf.split('libplacebo').length - 1, 3);
+  assert.match(r.vf, /min\(ih\*2,2160\)/);
+  assert.ok(r.shaders['p1.glsl'] && r.shaders['up.glsl']);
 });
 
 test('LocalEnhancer: valida arquivo, destino, fila e cancelamento', () => {
@@ -232,7 +248,13 @@ test('LocalEnhancer: valida arquivo, destino, fila e cancelamento', () => {
   local.running = {}; // segura o pump pra não transcodificar no teste
   const id = local.add(vid, true);
   assert.equal(local.jobs[0].phase, 'queued');
+  assert.equal(local.jobs[0].targetH, 1080); // qualidade padrão
   assert.equal(local.jobs[0].outPath, path.join(root, 'melhorados', 'ep1.mp4'));
+  const id4k = local.add(vid, false, 2160);
+  assert.equal(local.jobs.find((j) => j.id === id4k).targetH, 2160);
+  const idBad = local.add(vid, false, 999);
+  assert.equal(local.jobs.find((j) => j.id === idBad).targetH, 1080); // inválida → padrão
+  local.jobs = local.jobs.filter((j) => j.id === id);
   assert.deepEqual(local.status().map((j) => j.phase), ['queued']);
   assert.equal(local.cancel(id), true);
   assert.equal(local.jobs.length, 0);
