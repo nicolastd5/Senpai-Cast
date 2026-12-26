@@ -2,312 +2,400 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f141b">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#123039">
 <title>MIDIATV</title>
 <style>
+  /* As quatro cores são as teclas coloridas do controle remoto e têm papel fixo:
+     verde = passar, vermelho = parar/remover, amarelo = melhorar imagem, azul = fila. */
   :root {
-    color-scheme: dark;
-    --bg:#0f141b; --side:#131a23; --card:#1a222d; --card2:#202a37; --line:#2a3543;
-    --text:#eef2f6; --dim:#93a1b0; --go:#ffb938; --go2:#ff9d2e; --bad:#ff9a8a; --ok:#5fd68b;
-    --radius:16px; --shadow:0 10px 30px rgba(0,0,0,.28);
+    color-scheme:dark;
+    --wall:#123039; --shelf:#1a414c; --shelf2:#235360; --edge:#2f6472; --screen:#061519; --well:#0c252c;
+    --text:#eef6f4; --dim:#a9c5c8;
+    --green:#5bd48a; --red:#ff7465; --yellow:#ffcf40; --blue:#74b8ff; --ink:#06201a;
+    --display:Bahnschrift,"DIN Alternate","Roboto Condensed","sans-serif-condensed",system-ui,sans-serif;
   }
   * { box-sizing:border-box; }
   [hidden] { display:none !important; }
-  html, body { height:100%; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 "Segoe UI",Roboto,system-ui,sans-serif; -webkit-font-smoothing:antialiased; }
-  ::-webkit-scrollbar { width:10px; height:10px; }
-  ::-webkit-scrollbar-thumb { background:#2c3947; border-radius:8px; border:2px solid var(--bg); }
-  ::-webkit-scrollbar-thumb:hover { background:#3a4a5c; }
-  ::-webkit-scrollbar-track { background:transparent; }
-  button { font:inherit; font-weight:600; color:inherit; background:var(--card2); border:1px solid var(--line); border-radius:12px; cursor:pointer; touch-action:manipulation; transition:background .15s, transform .05s, border-color .15s; }
-  button:hover:not(:disabled) { background:#27333f; border-color:#3a4a5c; }
-  button:active:not(:disabled) { transform:translateY(1px); }
+  html { scrollbar-gutter:stable; }
+  body { margin:0; min-height:100dvh; background:var(--wall); color:var(--text); font:16px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,Roboto,sans-serif; -webkit-font-smoothing:antialiased; }
+  * { scrollbar-width:thin; scrollbar-color:var(--edge) transparent; }
+  h1, h2, h3, p { margin:0; }
+  h2 { font:600 1.3rem/1.2 var(--display); }
+  a { color:var(--text); text-underline-offset:3px; }
+  .hint { color:var(--dim); font-size:.9rem; }
+  .ico { width:1.25em; height:1.25em; flex:none; fill:currentColor; }
+  :focus-visible { outline:3px solid var(--text); outline-offset:2px; }
+
+  /* ---- Botões ---- */
+  button { font:inherit; font-weight:600; color:inherit; background:var(--shelf2); border:0; border-radius:8px; min-height:44px; padding:.5rem 1rem; cursor:pointer; touch-action:manipulation; display:inline-flex; align-items:center; justify-content:center; gap:.55rem; }
+  button:hover:not(:disabled) { background:var(--edge); }
   button:disabled { opacity:.5; cursor:default; }
-  :focus-visible { outline:3px solid var(--go); outline-offset:2px; }
-  input:not([type=range]) { width:100%; min-height:3rem; padding:.7rem .9rem; font:inherit; color:inherit; background:#10171f; border:1px solid var(--line); border-radius:12px; }
-  input:not([type=range]):focus { border-color:var(--go); outline:none; }
-  a { color:var(--go); text-decoration:none; }
-  a:hover { text-decoration:underline; }
-  .hint { color:var(--dim); font-size:.9rem; line-height:1.45; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:var(--radius); padding:1.25rem; box-shadow:var(--shadow); }
-  .card h2 { margin:0 0 .9rem; font-size:1.02rem; letter-spacing:.02em; display:flex; align-items:center; gap:.55rem; }
-  .card h2 .ic { font-size:1.15rem; }
+  .key::before { content:""; width:20px; height:9px; border-radius:3px; background:var(--k); flex:none; }
+  .k-green { --k:var(--green); } .k-red { --k:var(--red); } .k-yellow { --k:var(--yellow); } .k-blue { --k:var(--blue); }
+  button.go { background:var(--green); color:var(--ink); font-weight:700; }
+  button.go:hover:not(:disabled) { background:#7be3a3; }
+  button.plain { background:none; color:var(--dim); padding:.3rem .6rem; min-height:36px; font-size:.9rem; text-decoration:underline; text-underline-offset:3px; }
+  button.plain { white-space:nowrap; }
+  button.plain:hover:not(:disabled) { background:none; color:var(--text); }
 
-  /* ---- Auth ---- */
-  .auth-card { max-width:22rem; margin:12vh auto; padding:2rem; background:var(--card); border:1px solid var(--line); border-radius:20px; box-shadow:var(--shadow); }
-  .auth-card label { display:block; font-weight:600; margin-bottom:.6rem; }
-  .auth-card .hint { margin:.9rem 0 0; }
-  #onpc { text-align:center; }
+  /* ---- Campos ---- */
+  input:not([type=range],[type=checkbox],[type=radio]) { width:100%; min-height:48px; padding:.6rem .9rem; font:inherit; color:inherit; background:var(--well); border:2px solid var(--edge); border-radius:8px; }
+  input::placeholder { color:var(--dim); opacity:1; }
+  .check { display:inline-flex; align-items:center; gap:.6rem; min-height:44px; cursor:pointer; }
+  .check input { width:1.25rem; height:1.25rem; margin:0; accent-color:var(--k,var(--green)); flex:none; }
+  .seg { display:inline-flex; border:0; margin:0; padding:3px; background:var(--well); border-radius:8px; min-width:0; }
+  .seg label { position:relative; cursor:pointer; }
+  .seg input { position:absolute; inset:0; opacity:0; margin:0; cursor:pointer; }
+  .seg span { display:block; padding:.45rem .9rem; border-radius:6px; color:var(--dim); font-weight:600; }
+  .seg input:checked + span { background:var(--shelf2); color:var(--text); }
+  .seg input:focus-visible + span { outline:3px solid var(--text); }
 
-  /* ---- Shell ---- */
-  .shell { display:grid; grid-template-columns:344px 1fr; height:100vh; }
-  .side { background:var(--side); border-right:1px solid var(--line); padding:1.5rem 1.35rem; overflow-y:auto; display:flex; flex-direction:column; gap:1.25rem; }
-  .main { overflow-y:auto; padding:1.75rem 2rem 3rem; display:flex; flex-direction:column; gap:1.25rem; }
+  /* ---- Topo ---- */
+  .top { display:flex; align-items:center; gap:1.25rem; padding:.9rem 2rem; max-width:1500px; margin:0 auto; }
+  .brand { font:700 1.35rem/1 var(--display); }
+  .tabs { display:flex; gap:.25rem; }
+  .tabs button { background:none; color:var(--dim); padding:.5rem .9rem; border-radius:0; border-bottom:3px solid transparent; }
+  .tabs button:hover:not(:disabled) { background:none; color:var(--text); }
+  .tabs [aria-current=page] { color:var(--text); border-bottom-color:var(--text); }
+  #jobbadge { color:var(--yellow); font-variant-numeric:tabular-nums; }
+  #tv { margin-left:auto; display:flex; align-items:center; gap:.55rem; color:var(--dim); min-width:0; overflow-wrap:anywhere; }
+  #tv::before { content:""; width:.6rem; height:.6rem; border-radius:50%; border:2px solid var(--dim); flex:none; }
+  #tv.on { color:var(--text); }
+  #tv.on::before { background:var(--green); border-color:var(--green); }
+  #phone { position:fixed; inset:4.4rem 2rem auto auto; width:19rem; margin:0; padding:1.25rem; color:inherit; background:var(--shelf); border:2px solid var(--edge); border-radius:12px; box-shadow:0 20px 60px #03121888; }
+  #qr { background:#fff; border-radius:6px; padding:.8rem; margin:.9rem 0; }
+  #qr svg { display:block; width:100%; height:auto; }
+  #phoneurl { overflow-wrap:anywhere; color:var(--text); }
 
-  .brand { display:flex; align-items:center; gap:.8rem; }
-  .brand .mark { width:46px; height:46px; border-radius:13px; background:linear-gradient(135deg,var(--go),var(--go2)); display:grid; place-items:center; flex-shrink:0; box-shadow:0 6px 18px rgba(255,157,46,.35); }
-  .brand .mark svg { width:24px; height:24px; }
-  .brand .name { font-size:1.3rem; font-weight:700; letter-spacing:.06em; }
-  .brand .tag { color:var(--dim); font-size:.8rem; margin-top:.1rem; }
-
-  .tv { display:flex; align-items:center; gap:.6rem; padding:.7rem .9rem; background:#10171f; border:1px solid var(--line); border-radius:12px; color:var(--dim); font-size:.92rem; }
-  .tv::before { content:""; width:.6rem; height:.6rem; border-radius:50%; background:#5a6776; flex-shrink:0; }
-  .tv.on { color:var(--text); }
-  .tv.on::before { background:var(--ok); box-shadow:0 0 0 4px rgba(95,214,139,.15); }
-
-  #send { display:flex; flex-direction:column; gap:.9rem; }
-  #send > label[for=link] { font-weight:600; font-size:.95rem; }
-  .opts { display:flex; flex-direction:column; gap:.15rem; }
-  label.opt { display:flex; align-items:center; gap:.7rem; padding:.55rem .6rem; border-radius:10px; cursor:pointer; font-weight:500; }
-  label.opt:hover { background:#10171f; }
-  label.opt input[type=checkbox] { width:1.25rem; height:1.25rem; min-height:0; accent-color:var(--go); flex-shrink:0; }
-  label.opt .ot { display:flex; flex-direction:column; line-height:1.25; }
-  label.opt .ot small { color:var(--dim); font-weight:400; font-size:.78rem; }
-  label.opt select { margin-left:auto; width:auto; min-height:2.3rem; padding:.25rem .6rem; font:inherit; color:inherit; background:#10171f; border:1px solid var(--line); border-radius:9px; }
-  button.go { width:100%; min-height:3.2rem; margin-top:.3rem; background:linear-gradient(135deg,var(--go),var(--go2)); border:none; color:#1c1300; font-weight:700; font-size:1.02rem; border-radius:13px; box-shadow:0 8px 20px rgba(255,157,46,.28); }
-  button.go:hover:not(:disabled) { background:linear-gradient(135deg,#ffc45c,#ffab4a); border:none; }
-
-  #phone { background:#10171f; border:1px solid var(--line); border-radius:14px; padding:1rem; }
-  #phone h2 { margin:0 0 .7rem; font-size:.95rem; }
-  #qr { display:flex; justify-content:center; background:#fff; border-radius:10px; padding:.7rem; max-width:11rem; margin:0 auto .7rem; }
-  #qr svg { width:100%; height:auto; display:block; }
-  #phoneurl { color:var(--go); overflow-wrap:anywhere; font-size:.9rem; }
-  #foot { margin-top:auto; padding-top:.5rem; font-size:.9rem; }
-
-  /* ---- Main / player ---- */
-  #msg { margin:0; padding:.8rem 1rem; border-radius:12px; background:rgba(255,154,138,.1); border:1px solid rgba(255,154,138,.35); color:var(--bad); overflow-wrap:anywhere; }
+  #msg { max-width:calc(1500px - 4rem); margin:0 auto 1rem; width:calc(100% - 4rem); padding:.8rem 1rem; border-radius:8px; background:#4a2529; border-left:6px solid var(--red); overflow-wrap:anywhere; }
   #msg:empty { display:none; }
-  .empty { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; gap:.6rem; padding:3.5rem 1rem; color:var(--dim); border:1px dashed var(--line); border-radius:var(--radius); }
-  .empty .big { font-size:2.6rem; }
-  .empty strong { color:var(--text); font-size:1.1rem; }
 
-  .player { padding:1.6rem; }
-  .player .phase { margin:0; font-size:1.35rem; font-weight:700; }
-  .player .site { margin:.25rem 0 1.2rem; color:var(--dim); overflow-wrap:anywhere; }
-  input[type=range] { width:100%; height:2.2rem; margin:0; accent-color:var(--go); cursor:pointer; }
-  .times { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; font-size:.9rem; margin:.2rem 0 1.1rem; }
-  .transport { display:flex; align-items:center; justify-content:center; gap:1rem; }
-  .transport .tbtn { min-width:96px; min-height:56px; border-radius:14px; font-size:1rem; }
-  .transport #toggle { min-width:150px; min-height:62px; background:linear-gradient(135deg,var(--go),var(--go2)); border:none; color:#1c1300; font-size:1.08rem; font-weight:700; box-shadow:0 8px 20px rgba(255,157,46,.28); }
-  .transport #toggle:hover:not(:disabled) { background:linear-gradient(135deg,#ffc45c,#ffab4a); }
-  .player-actions { display:flex; flex-wrap:wrap; gap:.7rem; margin-top:1.4rem; }
-  .player-actions button { flex:1 1 160px; min-height:48px; }
-  .player-actions #stop { background:rgba(255,154,138,.12); border-color:rgba(255,154,138,.4); color:var(--bad); }
-  .player-actions #stop:hover:not(:disabled) { background:rgba(255,154,138,.2); }
+  /* ---- A TV ---- */
+  .set { --glow:transparent; position:relative; margin-bottom:26px; }
+  .set::before { content:""; position:absolute; inset:-6px; border-radius:30px; background:var(--glow); filter:blur(46px); opacity:.42; transition:background .8s; }
+  .set::after { content:""; position:absolute; left:50%; bottom:-16px; width:34%; height:16px; transform:translateX(-50%); background:#081b20; clip-path:polygon(12% 0,88% 0,100% 100%,0 100%); }
+  .set[data-on=off] .glass, .set[data-on=failed] .glass { min-height:clamp(330px,64dvh,680px); }
+  .set[data-on=busy] { --glow:var(--blue); }
+  .set[data-on=enhancing], .set[data-on=paused] { --glow:var(--yellow); }
+  .set[data-on=playing] { --glow:var(--green); }
+  .set[data-on=failed] { --glow:var(--red); }
+  .glass { position:relative; min-height:clamp(330px,52dvh,560px); display:flex; flex-direction:column; justify-content:center; gap:1.4rem; padding:2.2rem 2.4rem; background:var(--screen); border:10px solid #081b20; border-bottom-width:16px; border-radius:14px; }
+  .big { font:600 clamp(1.7rem,3.4vw,2.7rem)/1.1 var(--display); text-wrap:balance; overflow-wrap:anywhere; }
+  #tvnote { margin-top:.6rem; color:var(--dim); overflow-wrap:anywhere; }
 
-  #enhprog .track, .localjob .track { height:.6rem; background:#10171f; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
-  #enhbar, .localjob .jbar { height:100%; width:0; background:linear-gradient(90deg,var(--go),var(--go2)); transition:width .4s; }
-  #enhlabel { font-weight:600; margin:0 0 .6rem; }
-  #enhprog .hint { margin:.7rem 0 0; }
+  #send { display:flex; flex-direction:column; gap:.8rem; }
+  .sendrow { display:flex; gap:.6rem; }
+  .sendrow input { flex:1; min-width:0; }
+  .sendrow button { flex:none; min-height:48px; }
+  .opts { display:flex; flex-wrap:wrap; align-items:center; gap:.4rem 1.5rem; }
+  #rack { margin-top:2.2rem; }
+  #rack:empty { display:none; }
 
-  #epstitle { font-weight:600; margin:0 0 .8rem; }
-  #eplist { display:flex; flex-direction:column; gap:.45rem; max-height:52vh; overflow-y:auto; }
-  #eplist h2 { font-size:.85rem; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:.8rem 0 .2rem; }
-  #eplist h2:first-child { margin-top:0; }
-  button.ep { width:100%; display:flex; justify-content:space-between; align-items:baseline; gap:.8rem; text-align:left; font-weight:500; padding:.7rem .9rem; min-height:0; }
-  button.ep .audio { color:var(--dim); font-size:.82rem; flex-shrink:0; }
+  /* ---- Tocando ---- */
+  #site { color:var(--dim); margin-top:.5rem; overflow-wrap:anywhere; }
+  #phase { color:var(--dim); font-weight:600; margin-bottom:.4rem; }
+  .times { display:flex; justify-content:space-between; font:600 1.1rem var(--display); font-variant-numeric:tabular-nums; }
+  input[type=range] { --p:0%; appearance:none; width:100%; height:32px; margin:0; background:linear-gradient(to right,var(--text) var(--p),var(--shelf2) 0) center/100% 8px no-repeat; cursor:pointer; }
+  input[type=range]::-webkit-slider-thumb { appearance:none; width:22px; height:22px; border-radius:50%; background:var(--text); }
+  input[type=range]::-moz-range-thumb { width:22px; height:22px; border:0; border-radius:50%; background:var(--text); }
+  .transport { display:flex; justify-content:center; gap:.8rem; margin-top:.4rem; }
+  .transport button { min-height:60px; min-width:92px; font:600 1.15rem var(--display); }
+  .transport #toggle { min-width:170px; }
+  .keys { display:flex; flex-wrap:wrap; justify-content:center; gap:.5rem; }
+  .keys button { background:none; }
+  .keys button:hover:not(:disabled) { background:var(--shelf); }
+  .track { height:8px; border-radius:4px; background:var(--shelf2); overflow:hidden; }
+  .track div { height:100%; width:0; background:var(--yellow); transition:width .4s; }
+  #enhprog { display:grid; gap:.9rem; }
 
-  #pending { display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
-  #pendinglabel { font-weight:600; margin:0; }
-  #pending #startbtn { width:auto; margin:0; padding:.6rem 1.6rem; }
+  /* ---- Colunas ---- */
+  .view { display:grid; grid-template-columns:minmax(0,1fr) clamp(290px,28vw,340px); gap:2.5rem; align-items:start; max-width:1500px; margin:0 auto; padding:1rem 2rem 3rem; }
+  .col { display:grid; gap:2rem; min-width:0; }
+  .head { display:flex; align-items:center; justify-content:space-between; gap:.5rem; min-height:36px; margin-bottom:.5rem; }
+  .list { display:grid; gap:2px; border-radius:10px; overflow:hidden auto; }
+  .row { display:flex; align-items:center; gap:.7rem; padding:.6rem .5rem .6rem .9rem; background:var(--shelf); min-width:0; }
+  .row .name { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .row small { display:block; color:var(--dim); font-size:.85rem; }
+  .row .num { font:600 1.3rem/1 var(--display); min-width:1.6rem; }
+  .icon { padding:0; width:40px; min-height:40px; background:none; flex:none; }
+  #histlist .row { padding:0 .4rem 0 0; }
+  #histlist .again { flex:1; justify-content:flex-start; text-align:left; background:none; font-weight:500; padding:.6rem .4rem .6rem .9rem; min-width:0; border-radius:0; }
+  .add { background:none; min-height:40px; padding:.3rem .6rem; font-size:.9rem; flex:none; gap:.4rem; }
+  #histlist .row:hover { background:var(--shelf2); }
+  #histlist .again:focus-visible, .file:focus-visible { outline-offset:-3px; }
+  #histlist { max-height:46dvh; }
+  #pending { background:var(--shelf); border-radius:10px; padding:1rem; display:grid; gap:.8rem; margin-bottom:.8rem; }
+  #cache { display:flex; align-items:center; justify-content:space-between; gap:.5rem; }
 
-  /* ---- Library grid ---- */
-  .library { display:grid; grid-template-columns:repeat(auto-fit,minmax(330px,1fr)); gap:1.25rem; align-items:start; }
-  #qlist, #histlist { display:flex; flex-direction:column; gap:.5rem; }
-  #histlist { max-height:46vh; overflow-y:auto; }
-  .qrow { display:flex; justify-content:space-between; align-items:center; gap:.6rem; background:#10171f; border:1px solid var(--line); border-radius:11px; padding:.6rem .8rem; }
-  .qrow span { overflow-wrap:anywhere; }
-  .qrm { min-height:2rem; padding:.1rem .65rem; flex-shrink:0; }
-  .card .clear { width:100%; margin-top:.8rem; min-height:2.6rem; }
-  #cacheinfo { font-weight:600; margin:0 0 .6rem; }
+  #eplist { max-height:60dvh; overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:6px; }
+  #eplist h3 { grid-column:1/-1; font:600 1.05rem var(--display); color:var(--dim); margin:.7rem 0 .2rem; }
+  .ep { justify-content:flex-start; text-align:left; background:var(--shelf); font-weight:500; padding:.6rem .8rem; }
+  .ep .num { font:600 1.4rem/1 var(--display); min-width:2rem; }
+  .ep small { display:block; color:var(--dim); }
 
-  .localopts { display:flex; flex-direction:column; gap:.1rem; margin:.6rem 0 .2rem; }
-  .shortcuts { display:flex; flex-wrap:wrap; gap:.45rem; margin:.7rem 0; }
-  .chip { min-height:2.1rem; padding:.25rem .8rem; border-radius:999px; font-size:.88rem; font-weight:600; background:#10171f; }
-  .localbar { display:flex; align-items:center; gap:.6rem; margin:.4rem 0 .6rem; }
-  #localup { min-height:2.3rem; min-width:2.6rem; padding:.2rem .6rem; flex-shrink:0; }
-  .crumb { display:flex; flex-wrap:wrap; align-items:center; gap:.15rem; font-size:.85rem; overflow-wrap:anywhere; }
-  .crumb-item { min-height:1.9rem; padding:.1rem .5rem; border-radius:8px; background:transparent; border-color:transparent; color:var(--dim); font-weight:600; font-size:.85rem; }
-  .crumb-item:hover:not(:disabled) { background:#10171f; color:var(--text); border-color:transparent; }
-  .crumb-sep { color:#4a5a6c; }
-  #localsearch { min-height:2.5rem; margin-bottom:.6rem; font-size:.92rem; }
-  #locallist { display:flex; flex-direction:column; gap:.4rem; max-height:42vh; overflow-y:auto; }
-  button.localitem { width:100%; display:flex; align-items:center; gap:.7rem; text-align:left; font-weight:500; min-height:2.7rem; padding:.55rem .8rem; }
-  button.localitem .lic { flex-shrink:0; font-size:1.05rem; }
-  button.localitem .lname { flex:1; overflow-wrap:anywhere; }
-  button.localitem .meta { color:var(--dim); font-size:.82rem; flex-shrink:0; }
-  #localjobs { display:flex; flex-direction:column; gap:.55rem; margin-top:.9rem; }
-  .localjob { background:#10171f; border:1px solid var(--line); border-radius:12px; padding:.7rem .85rem; }
-  .localjob .jname { font-weight:600; overflow-wrap:anywhere; }
-  .localjob .jstatus { color:var(--dim); font-size:.88rem; margin:.25rem 0; overflow-wrap:anywhere; }
-  .localjob .track { margin:.45rem 0; }
-  .localjob button { min-height:2rem; padding:.2rem .75rem; margin-top:.35rem; }
+  /* ---- Arquivos do PC ---- */
+  .places { display:flex; flex-wrap:wrap; gap:.4rem; margin:1rem 0 .6rem; }
+  .places button { min-height:38px; padding:.3rem .9rem; font-size:.95rem; }
+  .bar { display:flex; align-items:center; gap:.5rem; margin-bottom:.6rem; }
+  #localup svg { transform:rotate(90deg); }
+  #localpath { flex:1; display:flex; flex-wrap:wrap; align-items:center; min-width:0; color:var(--dim); }
+  #localpath button { background:none; min-height:34px; padding:.1rem .4rem; font-weight:500; overflow-wrap:anywhere; text-align:left; }
+  #localpath button:last-child { font-weight:700; color:var(--text); }
+  #localpath button:hover { text-decoration:underline; }
+  #localsearch { max-width:15rem; min-height:44px; }
+  #locallist { max-height:max(300px,calc(100dvh - 19rem)); }
+  .file { width:100%; border-radius:0; justify-content:flex-start; text-align:left; background:var(--shelf); font-weight:500; min-height:48px; padding:.5rem .9rem; }
+  .file .name { flex:1; min-width:0; overflow-wrap:anywhere; }
+  .file .ico { color:var(--dim); }
+  .file .size { color:var(--dim); font-size:.9rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .file .do { display:inline-flex; align-items:center; gap:.5rem; font-weight:600; }
+  .nothing { padding:1.4rem .9rem; background:var(--shelf); color:var(--dim); }
+  .field { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.4rem 1rem; }
+  #localjobs { display:grid; gap:2px; border-radius:10px; overflow:hidden; }
+  .job { display:grid; gap:.5rem; padding:.9rem; background:var(--shelf); overflow-wrap:anywhere; min-width:0; }
+  .job strong { font-weight:600; }
+  .job .acts { display:flex; flex-wrap:wrap; gap:.4rem; }
+  .job .acts button { min-height:38px; padding:.3rem .8rem; }
 
-  /* ---- Responsivo (remote do celular) ---- */
-  @media (max-width:900px) {
-    .shell { grid-template-columns:1fr; height:auto; min-height:100vh; }
-    .side { border-right:none; border-bottom:1px solid var(--line); overflow:visible; }
-    .main { overflow:visible; padding:1.25rem 1rem 3rem; }
-    #foot { margin-top:.5rem; }
-    .library { grid-template-columns:1fr; }
-    .transport .tbtn { min-width:80px; }
-    .transport #toggle { min-width:120px; }
+  /* ---- Senha ---- */
+  .gate { max-width:27rem; margin:0 auto; padding:14dvh 1.25rem 2rem; }
+  .gate .glass { min-height:0; }
+  #auth label { display:block; }
+  #pwhint:empty { display:none; }
+  #auth #pw { font:600 2rem var(--display); letter-spacing:.5em; text-align:center; text-indent:.5em; }
+  #auth button { width:100%; min-height:52px; }
+
+  @media (max-width:860px) {
+    .top { padding:.9rem 1rem; gap:.75rem; }
+    .tabs { position:fixed; z-index:5; inset:auto 0 0; gap:0; background:var(--shelf); padding-bottom:env(safe-area-inset-bottom); }
+    .tabs button { flex:1; min-height:58px; border-bottom:0; border-top:3px solid transparent; }
+    .tabs [aria-current=page] { border-top-color:var(--text); }
+    #msg { width:calc(100% - 2rem); }
+    .view { grid-template-columns:minmax(0,1fr); gap:2rem; padding:.5rem 1rem 7rem; }
+    .set .glass, .set[data-on] .glass { min-height:0; padding:1.6rem 1.1rem; border-width:6px; border-bottom-width:12px; }
+    .sendrow { flex-wrap:wrap; }
+    .sendrow input { flex:1 0 100%; }
+    .sendrow button { flex:1; }
+    .transport button { min-width:0; flex:1; min-height:68px; padding:.5rem .2rem; white-space:nowrap; }
+    .keys { flex-wrap:nowrap; align-items:stretch; }
+    .keys button { flex:1 1 0; flex-direction:column; justify-content:flex-start; padding:.6rem .2rem; font-size:.95rem; line-height:1.2; }
+    .keys .key::before { width:44px; height:14px; border-radius:4px; }
+    .transport #toggle { min-width:0; flex:1.7; }
+    #histlist, #locallist, #eplist { max-height:none; }
+    #viewpc .aside { order:-1; }
+    #localjobs { max-height:38dvh; overflow-y:auto; }
+    .bar { flex-wrap:wrap; }
+    #localsearch { max-width:none; }
+    #phone { inset:4.4rem 1rem auto auto; }
   }
+  @media (prefers-reduced-motion:reduce) { * { transition:none !important; scroll-behavior:auto !important; } }
 </style>
 </head>
 <body>
-  <form id="auth" class="auth-card" hidden>
-    <label for="pw" id="pwlabel">Senha</label>
-    <input id="pw" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" title="4 números" autocomplete="current-password" required>
-    <button class="go" id="pwgo">Entrar</button>
-    <p class="hint" id="pwhint"></p>
-  </form>
-  <p id="onpc" class="auth-card" hidden>Falta criar a senha. No PC, abra <strong>http://localhost:8090</strong> e depois volte aqui.</p>
+  <svg hidden>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 5 1.4 1.4L7.8 11H20v2H7.8l4.6 4.6L11 19l-7-7z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 5h7l2 2h9v12H3z"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><path d="M3 5h18v14H3zm7 3.5v7l6-3.5z" fill-rule="evenodd"/></symbol>
+    <symbol id="i-drive" viewBox="0 0 24 24"><path d="M3 7h18v10H3zm13 4v2h2v-2z" fill-rule="evenodd"/></symbol>
+  </svg>
 
-  <div id="app" class="shell" hidden>
-    <aside class="side">
-      <div class="brand">
-        <span class="mark"><svg viewBox="0 0 24 24" fill="#1c1300"><path d="M8 5v14l11-7z"/></svg></span>
-        <div><div class="name">MIDIATV</div><div class="tag">Sua central de mídia na TV</div></div>
-      </div>
-      <div id="tv" class="tv"></div>
-
-      <form id="send">
-        <label for="link">Cole o link do vídeo</label>
-        <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
-        <div class="opts">
-          <label class="opt"><input type="checkbox" id="enhance"><span class="ot">Melhorar imagem<small>Anime4K · upscale na GPU</small></span></label>
-          <label class="opt"><input type="checkbox" id="fast"><span class="ot">Modo rápido<small>mais velocidade, menos qualidade</small></span></label>
-          <label class="opt" for="audio"><span class="ot">Áudio<small>dublado ou legendado</small></span>
-            <select id="audio"><option value="dublado">Dublado</option><option value="legendado">Legendado</option></select>
-          </label>
-          <label class="opt"><input type="checkbox" id="autoplay"><span class="ot">Reproduzir automaticamente<small>toca assim que ficar pronto</small></span></label>
-          <label class="opt"><input type="checkbox" id="queuemode"><span class="ot">Enfileirar<small>prepara o próximo enquanto toca</small></span></label>
-        </div>
-        <button class="go" id="sendgo">Enviar para a TV</button>
+  <main class="gate" id="gate" hidden>
+    <div class="set"><div class="glass">
+      <form id="auth" hidden style="display:grid;gap:1rem">
+        <label for="pw" id="pwlabel" class="big">Digite a senha</label>
+        <input id="pw" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" title="4 números" autocomplete="current-password" required>
+        <button class="go" id="pwgo">Entrar</button>
+        <p class="hint" id="pwhint"></p>
       </form>
+      <div id="onpc" hidden>
+        <h1 class="big">Falta criar a senha</h1>
+        <p id="tvnote-pc" class="hint" style="margin-top:.8rem">No PC, abra <strong>http://localhost:8090</strong> e crie a senha. Depois volte aqui.</p>
+      </div>
+    </div></div>
+  </main>
 
-      <section id="phone" hidden aria-label="Controle pelo celular">
-        <h2>📱 Controle pelo celular</h2>
-        <div id="qr"></div>
-        <p class="hint">Escaneie o QR ou abra <strong id="phoneurl"></strong> no navegador do celular (mesma Wi-Fi). A senha é a mesma.</p>
-      </section>
+  <header class="top" id="top" hidden>
+    <div class="brand">MIDIATV</div>
+    <nav class="tabs" aria-label="Seções">
+      <button type="button" id="tabtv" aria-current="page">Na TV</button>
+      <button type="button" id="tabpc">Arquivos do PC <span id="jobbadge"></span></button>
+    </nav>
+    <div id="tv" role="status"></div>
+    <button type="button" id="phonebtn" popovertarget="phone" hidden>Usar o celular</button>
+  </header>
+  <section id="phone" popover aria-label="Usar o celular como controle">
+    <h2>Controle pelo celular</h2>
+    <div id="qr"></div>
+    <p class="hint">Aponte a câmera ou abra <strong id="phoneurl"></strong> no celular, na mesma Wi-Fi. A senha é a mesma.</p>
+  </section>
 
-      <footer id="foot" hidden><a id="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin ↗</a></footer>
-    </aside>
+  <p id="msg" role="alert"></p>
 
-    <div class="main">
-      <p id="msg" role="alert"></p>
-
-      <section id="player" class="card player" hidden aria-label="Controle da TV">
-        <p id="phase" class="phase" role="status"></p>
-        <p id="site" class="site"></p>
-        <div id="controls">
-          <input id="bar" type="range" min="0" step="1" aria-label="Posição do vídeo">
-          <div class="times"><span id="pos"></span><span id="dur"></span></div>
-          <div class="transport">
-            <button id="back" class="tbtn" aria-label="Voltar 30 segundos">−30 s</button>
-            <button id="toggle">Pausar</button>
-            <button id="fwd" class="tbtn" aria-label="Avançar 30 segundos">+30 s</button>
+  <main id="viewtv" class="view" hidden>
+    <div class="col">
+      <div>
+        <div class="set" id="set"><div class="glass">
+          <div id="idle">
+            <h1 class="big">Cole um link para passar na TV</h1>
+            <p id="tvnote"></p>
           </div>
-        </div>
-        <div class="player-actions">
-          <button id="skip">⏭ Pular para o próximo</button>
-          <button id="next">＋ Adicionar próximo</button>
-          <button id="stop">■ Parar</button>
-        </div>
-      </section>
+          <div id="tvslot">
+            <form id="send">
+              <div class="sendrow">
+                <input id="link" type="url" inputmode="url" placeholder="https://…" aria-label="Link do vídeo" autocomplete="off" required>
+                <button class="go" id="sendgo" value="cast">Passar na TV</button>
+                <button class="key k-blue" id="sendq" value="queue">Pôr na fila</button>
+              </div>
+              <div class="opts">
+                <label class="check k-yellow" title="Anime4K, processado na placa de vídeo"><input type="checkbox" id="enhance">Melhorar imagem</label>
+                <label class="check k-yellow" title="Termina antes, com menos qualidade"><input type="checkbox" id="fast">Modo rápido</label>
+                <fieldset class="seg" aria-label="Áudio">
+                  <label><input type="radio" name="audio" value="dublado"><span>Dublado</span></label>
+                  <label><input type="radio" name="audio" value="legendado"><span>Legendado</span></label>
+                </fieldset>
+              </div>
+              <p class="hint" id="sendhint"></p>
+            </form>
+          </div>
 
-      <div id="empty" class="empty" hidden>
-        <span class="big">📺</span>
-        <strong>Nada tocando ainda</strong>
-        <span>Cole um link ao lado e envie para a TV, ou melhore um episódio baixado no PC.</span>
+          <div id="enhprog" hidden>
+            <p id="enhlabel" class="big"></p>
+            <div class="track"><div id="enhbar"></div></div>
+            <p class="hint">O PC processa o episódio inteiro antes de enviar.</p>
+          </div>
+
+          <section id="player" aria-label="Controle da TV" style="display:grid;gap:1.4rem" hidden>
+            <div>
+              <p id="phase" role="status"></p>
+              <h1 id="now" class="big"></h1>
+              <p id="site"></p>
+            </div>
+            <div id="controls">
+              <input id="bar" type="range" min="0" step="1" aria-label="Posição do vídeo">
+              <div class="times"><span id="pos"></span><span id="dur"></span></div>
+              <div class="transport">
+                <button type="button" id="back" aria-label="Voltar 30 segundos">−30 s</button>
+                <button type="button" id="toggle" class="go"></button>
+                <button type="button" id="fwd" aria-label="Avançar 30 segundos">+30 s</button>
+              </div>
+            </div>
+            <div class="keys">
+              <button type="button" id="stop" class="key k-red">Parar</button>
+              <button type="button" id="skip" class="key k-green">Pular para o próximo</button>
+              <button type="button" id="next" class="key k-blue">Pôr outro na fila</button>
+            </div>
+          </section>
+        </div></div>
+        <div id="rack"></div>
       </div>
 
-      <div id="enhprog" class="card" hidden>
-        <p id="enhlabel">Melhorando a imagem…</p>
-        <div class="track"><div id="enhbar"></div></div>
-        <p class="hint">O PC está processando o episódio inteiro com Anime4K antes de enviar. Começa sozinho quando terminar.</p>
-      </div>
-
-      <section id="eps" class="card" hidden aria-label="Escolher episódio">
-        <p id="epstitle"></p>
+      <section id="eps" hidden aria-label="Escolher episódio">
+        <div class="head"><h2 id="epstitle"></h2><button type="button" id="epsclose" class="plain">Fechar</button></div>
         <div id="eplist"></div>
       </section>
+    </div>
 
-      <section id="pending" class="card" hidden aria-label="Episódio pronto">
-        <p id="pendinglabel">Pronto pra tocar</p>
-        <button class="go" id="startbtn">▶ Iniciar</button>
+    <div class="col">
+      <section aria-label="Fila de episódios">
+        <div class="head"><h2>A seguir</h2><button type="button" id="qclear" class="plain" hidden>Limpar fila</button></div>
+        <div id="pending" hidden>
+          <p id="pendinglabel"></p>
+          <button type="button" class="go" id="startbtn">Passar na TV</button>
+        </div>
+        <div id="qlist" class="list"></div>
+        <p id="qempty" class="hint">A fila está vazia. O que você puser aqui é preparado enquanto o episódio atual passa.</p>
+        <label class="check"><input type="checkbox" id="autoplay">Começar assim que ficar pronto</label>
       </section>
 
-      <div class="library">
-        <section id="local" class="card" hidden aria-label="Melhorar episódios do PC">
-          <h2><span class="ic">✨</span> Melhorar episódios do PC</h2>
-          <p class="hint">Escolha um vídeo já baixado. O MIDIATV melhora com Anime4K e salva um arquivo novo na pasta “melhorados”, ao lado do original — sem tocar na TV.</p>
-          <div class="localopts">
-            <label class="opt"><input type="checkbox" id="localfast"><span class="ot">Modo rápido<small>mais velocidade, menos qualidade</small></span></label>
-            <label class="opt" for="localquality"><span class="ot">Qualidade<small>resolução do arquivo final</small></span>
-              <select id="localquality"><option value="1080">1080p</option><option value="1440">1440p</option><option value="2160">4K</option></select>
-            </label>
-          </div>
-          <div id="localshortcuts" class="shortcuts"></div>
-          <div class="localbar">
-            <button id="localup" type="button" aria-label="Subir uma pasta">⬆</button>
-            <nav id="localpath" class="crumb" aria-label="Caminho da pasta"></nav>
-          </div>
-          <input id="localsearch" type="search" placeholder="Filtrar nesta pasta…" autocomplete="off">
-          <div id="locallist"></div>
-          <div id="localjobs"></div>
-          <button id="localclear" class="clear" hidden>Limpar concluídos</button>
-        </section>
+      <section id="history" hidden aria-label="Já assistidos">
+        <div class="head"><h2>Já assistidos</h2><button type="button" id="histclear" class="plain">Limpar histórico</button></div>
+        <div id="histlist" class="list"></div>
+      </section>
 
-        <section id="queue" class="card" hidden aria-label="Fila de episódios">
-          <h2><span class="ic">📋</span> Na fila</h2>
-          <div id="qlist"></div>
-          <button id="qclear" class="clear">Limpar fila</button>
-        </section>
-
-        <section id="history" class="card" hidden aria-label="Histórico de episódios">
-          <h2><span class="ic">🕘</span> Já assistidos</h2>
-          <div id="histlist"></div>
-          <button id="histclear" class="clear">Limpar histórico</button>
-        </section>
-
-        <section id="cache" class="card" hidden aria-label="Cache de episódios">
-          <h2><span class="ic">💾</span> Cache</h2>
-          <p id="cacheinfo"></p>
-          <button id="cacheclear" class="clear">Limpar cache</button>
-          <p class="hint">Episódios já melhorados ficam salvos e tocam na hora ao repetir. Limpar libera o espaço em disco.</p>
-        </section>
-      </div>
+      <section id="cache" hidden aria-label="Episódios guardados">
+        <p id="cacheinfo" class="hint" title="Episódios já melhorados tocam na hora ao repetir"></p>
+        <button type="button" id="cacheclear" class="plain">Liberar espaço</button>
+      </section>
     </div>
-  </div>
+  </main>
+
+  <main id="viewpc" class="view" hidden>
+    <section aria-label="Escolher vídeo do PC" style="min-width:0">
+      <h1 class="big">Melhorar um vídeo do PC</h1>
+      <p class="hint" style="margin-top:.5rem">Escolha o vídeo. A cópia melhorada vai para a pasta “melhorados”, ao lado do original.</p>
+      <div id="localshortcuts" class="places"></div>
+      <div class="bar">
+        <button id="localup" type="button" class="icon" aria-label="Subir uma pasta"><svg class="ico"><use href="#i-back"/></svg></button>
+        <nav id="localpath" aria-label="Caminho da pasta"></nav>
+        <input id="localsearch" type="search" placeholder="Filtrar nesta pasta" aria-label="Filtrar nesta pasta" autocomplete="off">
+      </div>
+      <div id="locallist" class="list"></div>
+    </section>
+
+    <div class="col aside">
+      <section aria-label="Opções do arquivo">
+        <div class="head"><h2>Como salvar</h2></div>
+        <div class="field"><span>Resolução</span>
+          <fieldset class="seg" aria-label="Resolução">
+            <label><input type="radio" name="localquality" value="1080"><span>1080p</span></label>
+            <label><input type="radio" name="localquality" value="1440"><span>1440p</span></label>
+            <label><input type="radio" name="localquality" value="2160"><span>4K</span></label>
+          </fieldset>
+        </div>
+        <label class="check k-yellow"><input type="checkbox" id="localfast"><span>Modo rápido, com menos qualidade</span></label>
+      </section>
+      <section id="jobs" hidden aria-label="Vídeos em andamento">
+        <div class="head"><h2>Seus vídeos</h2><button type="button" id="localclear" class="plain" hidden>Limpar concluídos</button></div>
+        <div id="localjobs"></div>
+      </section>
+      <p><a id="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin</a></p>
+    </div>
+  </main>
 
 <script src="/qrcode.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; if (tag === 'button') e.type = 'button'; return e; };
+const icon = (id) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS(s.namespaceURI, 'use'); s.setAttribute('class', 'ico'); s.setAttribute('aria-hidden', 'true'); u.setAttribute('href', '#i-' + id); s.append(u); return s; };
+// O estado chega a cada segundo; só redesenha a lista se mudou (não perde foco nem clique).
+const changed = (node, data) => { const sig = JSON.stringify(data); if (node.dataset.sig === sig) return false; node.dataset.sig = sig; return true; };
+const hostOf = (u) => { try { return new URL(u).hostname; } catch { return u; } };
 const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
 const inApp = !!(window.chrome && window.chrome.webview);
 const openPlayer = (files) => { if (inApp) window.chrome.webview.postMessage({ action: 'player', files }); };
-const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…', casting:'Tocando na TV', ended:'Terminou', failed:'Não deu certo' };
+const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…' };
+const OFFLINE = 'O PC não respondeu. Veja se o MIDIATV está aberto nele.';
 let state = {}, dragging = false, offline = false, prefilled = false;
 $('jelly').href = `http://${location.hostname}:8096`;
-$('enhance').checked = localStorage.getItem('enhance') === '1';
-$('enhance').onchange = () => localStorage.setItem('enhance', $('enhance').checked ? '1' : '0');
-$('fast').checked = localStorage.getItem('fast') === '1';
-$('fast').onchange = () => localStorage.setItem('fast', $('fast').checked ? '1' : '0');
-$('audio').value = localStorage.getItem('audio') === 'legendado' ? 'legendado' : 'dublado';
-$('audio').onchange = () => localStorage.setItem('audio', $('audio').value);
-$('localfast').checked = localStorage.getItem('localfast') === '1';
-$('localfast').onchange = () => localStorage.setItem('localfast', $('localfast').checked ? '1' : '0');
-$('localquality').value = ['1080', '1440', '2160'].includes(localStorage.getItem('localquality')) ? localStorage.getItem('localquality') : '1080';
-$('localquality').onchange = () => localStorage.setItem('localquality', $('localquality').value);
+
+// ---- Preferências ----
+for (const id of ['enhance', 'fast', 'localfast']) {
+  $(id).checked = localStorage.getItem(id) === '1';
+  $(id).onchange = () => localStorage.setItem(id, $(id).checked ? '1' : '0');
+}
+const radio = (name) => document.querySelector(`input[name=${name}]:checked`).value;
+for (const [name, def] of [['audio', 'dublado'], ['localquality', '1080']]) {
+  const all = [...document.getElementsByName(name)];
+  (all.find((r) => r.value === localStorage.getItem(name)) ?? all.find((r) => r.value === def)).checked = true;
+  all.forEach((r) => { r.onchange = () => localStorage.setItem(name, r.value); });
+}
 $('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked });
-$('startbtn').onclick = () => post('start');
-const queueMode = () => $('queuemode').checked;
-const syncSendLabel = () => { $('sendgo').textContent = queueMode() ? 'Adicionar à fila' : 'Enviar para a TV'; };
-$('queuemode').onchange = syncSendLabel;
+
+// ---- Abas ----
+let view = 'tv';
+function show(v) {
+  view = v;
+  for (const t of ['tv', 'pc']) {
+    if (t === v) $('tab' + t).setAttribute('aria-current', 'page'); else $('tab' + t).removeAttribute('aria-current');
+  }
+  render(); scrollTo(0, 0);
+}
+$('tabtv').onclick = () => show('tv');
+$('tabpc').onclick = () => show('pc');
 
 const clock = (s) => {
   if (s == null) return '--:--';
@@ -324,7 +412,7 @@ async function post(path, body = {}) {
     if (!r.ok) throw new Error(d.error);
     return d;
   } catch (e) {
-    $('msg').textContent = e instanceof TypeError ? 'O PC não respondeu. O MIDIATV está aberto nele?' : e.message;
+    $('msg').textContent = e instanceof TypeError ? OFFLINE : e.message;
     return false;
   } finally { await refresh(); }
 }
@@ -335,265 +423,262 @@ async function refresh() {
     if (offline) { offline = false; $('msg').textContent = ''; }
   } catch {
     offline = true;
-    $('msg').textContent = 'O PC não respondeu. O MIDIATV está aberto nele?';
+    $('msg').textContent = OFFLINE;
     return;
   }
   render();
 }
 
+// Com a TV livre o formulário fica dentro dela; tocando, desce para baixo.
+function placeForm(slot) {
+  const form = $('send');
+  if (form.parentNode === slot) return;
+  const focused = form.contains(document.activeElement) ? document.activeElement : null;
+  slot.append(form);
+  focused?.focus({ preventScroll: true });
+}
+
 function render() {
-  const inside = !state.setup && !state.login, c = inside && state.cast;
+  const inside = !state.setup && !state.login;
+  $('gate').hidden = inside;
   $('auth').hidden = !(state.login || state.setup === 'here');
   $('onpc').hidden = state.setup !== 'on-pc';
-  $('app').hidden = $('foot').hidden = !inside;
-  if (state.setup === 'here') {
-    $('pwlabel').textContent = 'Crie uma senha';
-    $('pwgo').textContent = 'Criar senha';
-    $('pwhint').textContent = '4 números. Você vai usá-la também no celular.';
-    $('pw').autocomplete = 'new-password';
+  $('top').hidden = !inside;
+  $('viewtv').hidden = !inside || view !== 'tv';
+  $('viewpc').hidden = !inside || view !== 'pc';
+  if (!inside) {
+    const creating = state.setup === 'here';
+    $('pwlabel').textContent = creating ? 'Crie uma senha' : 'Digite a senha';
+    $('pwgo').textContent = creating ? 'Criar senha' : 'Entrar';
+    $('pwhint').textContent = creating ? '4 números. Você vai usar a mesma no celular.' : '';
+    $('pw').autocomplete = creating ? 'new-password' : 'current-password';
+    return;
   }
-  $('tv').textContent = inside ? (state.tv ?? 'Procurando a TV…') : '';
-  $('tv').classList.toggle('on', !!(inside && state.tv));
-  $('empty').hidden = !inside || !!c;
-  const enh = inside && state.enhancing;
-  $('enhprog').hidden = !enh;
-  if (enh) {
-    $('enhlabel').textContent = `Melhorando a imagem… ${enh.progress}%`;
-    $('enhbar').style.width = enh.progress + '%';
-  }
-  const q = inside ? (state.queue ?? []) : [];
-  $('queue').hidden = !q.length;
-  if (q.length) {
-    const ql = $('qlist'); ql.replaceChildren();
-    q.forEach((it, i) => {
-      const row = document.createElement('div'); row.className = 'qrow';
-      const label = document.createElement('span');
-      const status = it.error ? 'erro ao preparar' : it.ready ? 'pronto' : it.preparing ? `preparando ${it.progress}%` : 'na fila';
-      label.textContent = `${it.number ?? '•'}. ${it.title ?? 'Episódio'} — ${status}`;
-      const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'qrm'; rm.textContent = '×'; rm.setAttribute('aria-label', 'Remover da fila');
-      rm.onclick = () => post('queue/remove', { index: i });
-      row.append(label, rm); ql.append(row);
-    });
-  }
-  if (inside && !prefilled) {
+  $('tv').textContent = state.tv ?? 'Procurando a TV…';
+  $('tv').classList.toggle('on', !!state.tv);
+  if (!prefilled) {
     if (state.lastLink && !$('link').value) $('link').value = state.lastLink;
     prefilled = true;
   }
-  const hist = inside ? (state.history ?? []) : [];
-  $('history').hidden = !hist.length;
-  const sig = JSON.stringify(hist);
-  if (hist.length && $('histlist').dataset.sig !== sig) {
-    $('histlist').dataset.sig = sig;
-    const hl = $('histlist'); hl.replaceChildren();
-    for (const it of hist) {
-      const b = document.createElement('button');
-      b.type = 'button'; b.className = 'ep';
-      const t = document.createElement('span');
-      const host = new URL(it.link).hostname;
-      t.textContent = `${it.number != null ? it.number + '. ' : ''}${it.title ?? host}`;
-      const a = document.createElement('span');
-      a.className = 'audio';
-      const audioLabel = it.audio === 'legendado' ? ' · Legendado' : it.audio === 'dublado' ? ' · Dublado' : '';
-      a.textContent = `${it.title ? host + ' · ' : ''}${new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}${it.enhance ? ' · Anime4K' : ''}${audioLabel}`;
-      b.append(t, a);
-      b.onclick = async () => {
-        const payload = { url: it.link, enhance: it.enhance, fast: it.fast, audio: it.audio ?? $('audio').value, title: it.title, number: it.number };
-        if (it.episode != null) payload.episode = it.episode;
-        const data = await post(queueMode() ? 'queue' : 'cast', payload);
-        if (data?.choose) showEpisodes(data.choose, it.link);
-      };
-      hl.append(b);
-    }
-  }
-  const showPhone = inside && onPc && state.phoneUrl;
-  $('phone').hidden = !showPhone;
-  if (showPhone && $('qr').dataset.url !== state.phoneUrl) {
+  $('phonebtn').hidden = !(onPc && state.phoneUrl);
+  if (onPc && state.phoneUrl && $('qr').dataset.url !== state.phoneUrl) {
     $('phoneurl').textContent = state.phoneUrl;
     const qr = qrcode(0, 'M'); qr.addData(state.phoneUrl); qr.make();
     $('qr').innerHTML = qr.createSvgTag({ cellSize: 5, margin: 0, scalable: true });
     $('qr').dataset.url = state.phoneUrl;
   }
-  const cache = inside ? state.cache : null;
-  $('cache').hidden = !(cache && cache.count);
-  if (cache && cache.count) $('cacheinfo').textContent = `${cache.count} episódio(s) melhorado(s) · ${(cache.bytes / 1e9).toFixed(2)} GB`;
-  $('local').hidden = !inside;
-  if (inside && !localStarted) { localStarted = true; loadLocal(null); }
-  renderLocalJobs(inside ? state.local : null);
-  if (inside) $('autoplay').checked = state.autoPlay !== false;
-  const pend = inside && state.pending;
-  $('pending').hidden = !pend;
-  if (pend) $('pendinglabel').textContent = `Pronto pra tocar: ${pend.number != null ? pend.number + '. ' : ''}${pend.title ?? 'Episódio'}`;
-  $('player').hidden = !c;
-  if (!c) return;
-  const over = c.phase === 'ended' || c.phase === 'failed', seekable = c.phase === 'casting' && c.position != null;
-  $('next').hidden = over;
-  $('skip').hidden = over || !q.length;
-  $('phase').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : c.paused ? 'Pausado' : PHASES.casting;
-  $('site').textContent = (c.error ?? new URL(c.url).hostname) + (c.enhanceId ? ' · Anime4K' + (c.enhanceMode ? ' ' + c.enhanceMode : '') : '');
-  $('controls').hidden = !seekable;
-  $('stop').hidden = over;
-  $('bar').disabled = !c.duration;
-  if (seekable && !dragging) {
-    $('bar').max = c.duration ?? 0;
-    $('bar').value = c.position;
-    $('pos').textContent = clock(c.position);
-  }
-  $('dur').textContent = clock(c.duration);
-  $('toggle').textContent = c.paused ? 'Continuar' : 'Pausar';
+  $('autoplay').checked = state.autoPlay !== false;
+  renderQueue(state.queue ?? [], state.pending);
+  renderHistory(state.history ?? []);
+  const cache = state.cache;
+  $('cache').hidden = !cache?.count;
+  if (cache?.count) $('cacheinfo').textContent = `${cache.count} ${cache.count === 1 ? 'episódio melhorado ocupa' : 'episódios melhorados ocupam'} ${fmtSize(cache.bytes)}`;
+  if (!localStarted) { localStarted = true; loadLocal(null); }
+  renderLocalJobs(state.local ?? []);
+  renderTv(state.cast, state.enhancing, state.queue ?? []);
 }
 
-const jump = (by) => post('seek', { by });
-$('auth').onsubmit = async (e) => { e.preventDefault(); if (await post(state.setup ? 'setup' : 'login', { password: $('pw').value })) $('pw').value = ''; };
-let epsUrl = null;
-function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); epsUrl = null; }
-function showEpisodes({ title, episodes }, url) {
-  epsUrl = url;
-  $('epstitle').textContent = title;
+function renderTv(c, enh, q) {
+  const over = !c || c.phase === 'ended' || c.phase === 'failed';
+  const loading = !over && (c.phase !== 'casting' || c.position == null);
+  $('set').dataset.on = !over ? (loading ? 'busy' : c.paused ? 'paused' : 'playing') : enh ? 'enhancing' : c?.phase === 'failed' ? 'failed' : 'off';
+  $('idle').hidden = !over || !!enh;
+  $('player').hidden = over;
+  $('enhprog').hidden = !enh;
+  $('tvslot').hidden = !over || !!enh;
+  placeForm(over && !enh ? $('tvslot') : $('rack'));
+  $('sendhint').textContent = q.length ? 'Passar na TV agora esvazia a fila.' : 'Na fila, a imagem é sempre melhorada.';
+  if (enh) {
+    $('enhlabel').textContent = `Melhorando a imagem, ${enh.progress}%`;
+    $('enhbar').style.width = enh.progress + '%';
+  }
+  $('tvnote').textContent = c?.phase === 'failed' ? `O último vídeo não abriu. ${c.error ?? ''}` : c?.phase === 'ended' ? 'O último vídeo terminou.' : '';
+  if (over) return;
+
+  // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
+  const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
+  $('phase').textContent = loading ? '' : c.paused ? 'Pausado' : 'Passando na TV';
+  $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : h?.title ? epName(h) : hostOf(c.url);
+  $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : ''].filter(Boolean).join(', ');
+  $('controls').hidden = loading;
+  $('skip').hidden = !q.length;
+  $('bar').disabled = !c.duration;
+  if (!loading && !dragging) {
+    $('bar').max = c.duration ?? 0;
+    $('bar').value = c.position;
+    paintBar();
+  }
+  $('dur').textContent = clock(c.duration);
+  if (changed($('toggle'), !!c.paused)) $('toggle').replaceChildren(icon(c.paused ? 'play' : 'pause'), c.paused ? 'Continuar' : 'Pausar');
+}
+function paintBar() {
+  const b = $('bar');
+  b.style.setProperty('--p', (+b.max ? b.value / b.max * 100 : 0) + '%');
+  $('pos').textContent = clock(+b.value);
+  b.setAttribute('aria-valuetext', clock(+b.value));
+}
+const epName = (it) => `${it.number != null ? it.number + '. ' : ''}${it.title ?? 'Episódio'}`;
+
+function renderQueue(q, pending) {
+  $('pending').hidden = !pending;
+  if (pending) $('pendinglabel').textContent = `Pronto: ${epName(pending)}`;
+  $('qclear').hidden = !q.length;
+  $('qempty').hidden = !!q.length || !!pending;
+  if (!changed($('qlist'), q)) return;
+  $('qlist').replaceChildren(...q.map((it, i) => {
+    const row = el('div', 'row'), name = el('div', 'name', it.title ?? 'Episódio');
+    if (it.number != null) row.append(el('span', 'num', it.number));
+    name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? `Preparando, ${it.progress}%` : 'Esperando'));
+    const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Tirar da fila: ${epName(it)}`);
+    rm.onclick = () => post('queue/remove', { index: i });
+    row.append(name, rm);
+    return row;
+  }));
+}
+
+function renderHistory(hist) {
+  $('history').hidden = !hist.length;
+  if (!changed($('histlist'), hist)) return;
+  $('histlist').replaceChildren(...hist.map((it) => {
+    const row = el('div', 'row'), again = el('button', 'again'), name = el('span', 'name', it.title ? epName(it) : hostOf(it.link));
+    const day = new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+    name.append(el('small', '', [it.title && hostOf(it.link), day, it.audio, it.enhance && 'imagem melhorada'].filter(Boolean).join(', ')));
+    again.title = 'Passar na TV de novo';
+    again.append(name);
+    const play = async (path) => {
+      const payload = { url: it.link, enhance: it.enhance, fast: it.fast, audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
+      if (it.episode != null) payload.episode = it.episode;
+      const data = await post(path, payload);
+      if (data?.choose) showEpisodes(data.choose, it.link, path);
+    };
+    again.onclick = () => play('cast');
+    const add = el('button', 'add key k-blue', 'Fila'); add.title = 'Pôr na fila'; add.setAttribute('aria-label', `Pôr na fila: ${name.firstChild.textContent}`);
+    add.onclick = () => play('queue');
+    row.append(again, add);
+    return row;
+  }));
+}
+
+// ---- Escolha de episódio (path: 'cast' ou 'queue', conforme o botão usado) ----
+function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); }
+$('epsclose').onclick = hideEpisodes;
+function showEpisodes({ title, episodes }, url, path) {
+  $('epstitle').textContent = path === 'queue' ? `${title}: qual vai para a fila?` : `${title}: qual episódio?`;
   const list = $('eplist');
   list.replaceChildren();
   let season = null;
   for (const ep of episodes) {
-    if (ep.season !== season) {
-      season = ep.season;
-      const h = document.createElement('h2');
-      h.textContent = `Temporada ${season}`;
-      list.append(h);
-    }
-    const b = document.createElement('button');
-    b.type = 'button'; b.className = 'ep';
-    const t = document.createElement('span');
-    t.textContent = `${ep.number}. ${ep.title ?? 'Episódio ' + ep.number}`;
-    const a = document.createElement('span');
-    a.className = 'audio'; a.textContent = ep.audio ?? '';
-    b.append(t, a);
+    if (ep.season !== season) { season = ep.season; list.append(el('h3', '', `Temporada ${season}`)); }
+    const b = el('button', 'ep'), name = el('span', '', ep.title ?? 'Episódio ' + ep.number);
+    if (ep.audio) name.append(el('small', '', ep.audio));
+    b.append(el('span', 'num', ep.number), name);
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      const payload = { url: epsUrl, episode: ep.id, enhance: $('enhance').checked, fast: $('fast').checked, audio: $('audio').value, title: ep.title ?? null, number: ep.number ?? null };
-      if (await post(queueMode() ? 'queue' : 'cast', payload)) { hideEpisodes(); $('link').value = ''; }
+      const payload = { url, episode: ep.id, enhance: $('enhance').checked, fast: $('fast').checked, audio: radio('audio'), title: ep.title ?? null, number: ep.number ?? null };
+      if (await post(path, payload)) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
     list.append(b);
   }
   $('eps').hidden = false;
+  $('eps').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-// ---- Melhorar episódios do PC: navegador de pastas + jobs ----
+// ---- Arquivos do PC: pastas + vídeos em andamento ----
 let localCur = null, localStarted = false, localFilter = '';
-const fmtSize = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.round(b / 1e3) + ' KB';
+const fmtSize = (b) => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.round(b / 1e3) + ' KB';
 async function loadLocal(dir) {
-  const q = dir ? '?path=' + encodeURIComponent(dir) : '';
   let data;
-  try { data = await (await fetch('/api/local/list' + q)).json(); }
-  catch { $('localpath').textContent = 'O PC não respondeu.'; return; }
+  try { data = await (await fetch('/api/local/list' + (dir ? '?path=' + encodeURIComponent(dir) : ''))).json(); }
+  catch { $('localpath').textContent = OFFLINE; return; }
   if (data.error || data.login) { $('localpath').textContent = data.error ?? 'Entre com a senha.'; return; }
   localCur = data; localFilter = ''; $('localsearch').value = '';
   renderLocalChrome();
   renderLocalList();
 }
 function renderLocalChrome() {
-  const data = localCur; if (!data) return;
+  const data = localCur;
   $('localup').disabled = data.path == null;
-  const sc = $('localshortcuts'); sc.replaceChildren();
-  for (const s of data.shortcuts ?? []) {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'chip'; b.textContent = `${s.icon} ${s.name}`;
-    b.onclick = () => loadLocal(s.path); sc.append(b);
-  }
+  $('localshortcuts').replaceChildren(...(data.shortcuts ?? []).map((s) => {
+    const b = el('button', '', s.name); b.onclick = () => loadLocal(s.path); return b;
+  }));
   const cr = $('localpath'); cr.replaceChildren();
-  const crumb = (label, target) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'crumb-item'; b.textContent = label;
-    b.onclick = () => loadLocal(target); cr.append(b);
-  };
-  const sep = () => { const s = document.createElement('span'); s.className = 'crumb-sep'; s.textContent = '›'; cr.append(s); };
-  crumb('💻 Este PC', null);
-  if (data.path) {
-    const parts = data.path.split('\\');
-    let acc = '';
-    parts.forEach((p, i) => { acc = i === 0 ? p + '\\' : acc + p + '\\'; sep(); crumb(p, acc); });
-  }
+  const crumb = (label, target) => { const b = el('button', '', label); b.onclick = () => loadLocal(target); cr.append(b); };
+  crumb('Este PC', null);
+  let acc = '';
+  for (const p of (data.path ?? '').split('\\').filter(Boolean)) { acc += p + '\\'; cr.append('›'); crumb(p, acc); }
 }
 function renderLocalList() {
   const data = localCur; if (!data) return;
-  const f = localFilter.trim().toLowerCase();
-  const list = $('locallist'); list.replaceChildren();
-  const item = (icon, label, meta, onclick, title) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'localitem';
-    const ic = document.createElement('span'); ic.className = 'lic'; ic.textContent = icon;
-    const t = document.createElement('span'); t.className = 'lname'; t.textContent = label;
-    const m = document.createElement('span'); m.className = 'meta'; m.textContent = meta ?? '';
-    b.append(ic, t, m); b.onclick = onclick; if (title) b.title = title; list.append(b);
+  const f = localFilter.trim().toLowerCase(), list = $('locallist'), has = (x) => !f || x.name.toLowerCase().includes(f);
+  list.replaceChildren();
+  const item = (ic, label, onclick, size) => {
+    const b = el('button', 'file'); b.append(icon(ic), el('span', 'name', label));
+    if (size != null) b.append(el('span', 'size', fmtSize(size)), el('span', 'do key k-yellow', 'Melhorar'));
+    b.onclick = onclick; list.append(b);
   };
-  const dirs = (data.dirs ?? []).filter((d) => !f || d.name.toLowerCase().includes(f));
-  const files = (data.files ?? []).filter((x) => !f || x.name.toLowerCase().includes(f));
-  for (const d of data.drives ?? []) item('💽', d, '', () => loadLocal(d));
-  for (const d of dirs) item('📁', d.name, '', () => loadLocal(d.path));
-  for (const x of files) item('🎬', x.name, fmtSize(x.size), () => post('local/enhance', { path: x.path, fast: $('localfast').checked, quality: +$('localquality').value }), 'Melhorar e salvar em melhorados/');
-  if (!dirs.length && !files.length && !(data.drives ?? []).length) item('📂', f ? 'Nada encontrado' : 'Pasta vazia', '', () => {});
+  for (const d of data.drives ?? []) if (has({ name: d })) item('drive', d, () => loadLocal(d));
+  for (const d of (data.dirs ?? []).filter(has)) item('folder', d.name, () => loadLocal(d.path));
+  for (const x of (data.files ?? []).filter(has)) item('film', x.name, () => post('local/enhance', { path: x.path, fast: $('localfast').checked, quality: +radio('localquality') }), x.size);
+  if (!list.children.length) list.append(el('p', 'nothing', f ? 'Nada com esse nome nesta pasta.' : 'Não há vídeos nem pastas aqui.'));
 }
 $('localsearch').oninput = () => { localFilter = $('localsearch').value; renderLocalList(); };
 $('localup').onclick = () => { if (localCur && localCur.path != null) loadLocal(localCur.parent); };
 $('localclear').onclick = () => post('local/clear');
 function renderLocalJobs(jobs) {
-  const box = $('localjobs'); box.replaceChildren();
-  let done = 0;
-  for (const j of jobs ?? []) {
-    if (j.phase !== 'queued' && j.phase !== 'transcoding') done++;
-    const row = document.createElement('div'); row.className = 'localjob';
-    const name = document.createElement('div'); name.className = 'jname'; name.textContent = j.name + (j.mode ? ' · ' + j.mode : '');
-    const st = document.createElement('div'); st.className = 'jstatus';
-    row.append(name, st);
-    const cancel = () => { const c = document.createElement('button'); c.type = 'button'; c.textContent = 'Cancelar'; c.onclick = () => post('local/cancel', { id: j.id }); row.append(c); };
-    if (j.phase === 'transcoding') {
-      st.textContent = `Melhorando… ${j.progress}%`;
-      const track = document.createElement('div'); track.className = 'track';
-      const bar = document.createElement('div'); bar.className = 'jbar'; bar.style.width = j.progress + '%';
-      track.append(bar); row.append(track); cancel();
-    } else if (j.phase === 'queued') { st.textContent = 'Na fila…'; cancel(); }
-    else if (j.phase === 'ready') {
-      st.textContent = '✔ Salvo em: ' + j.outPath;
-      if (inApp) {
-        const watch = document.createElement('button'); watch.type = 'button'; watch.textContent = '▶ Assistir';
-        watch.onclick = () => openPlayer([{ path: j.outPath, label: 'Melhorado' }]);
-        const cmp = document.createElement('button'); cmp.type = 'button'; cmp.textContent = '🔍 Comparar';
-        cmp.onclick = () => openPlayer([{ path: j.path, label: 'Original' }, { path: j.outPath, label: 'Melhorado' }]);
-        row.append(watch, cmp);
-      }
+  const running = jobs.find((j) => j.phase === 'transcoding'), live = (j) => j.phase === 'queued' || j.phase === 'transcoding';
+  $('jobbadge').textContent = running ? running.progress + '%' : '';
+  $('jobs').hidden = !jobs.length;
+  $('localclear').hidden = jobs.every(live);
+  if (!changed($('localjobs'), jobs)) return;
+  $('localjobs').replaceChildren(...jobs.map((j) => {
+    const row = el('div', 'job'), acts = el('div', 'acts');
+    const act = (label, cls, fn) => { const b = el('button', cls, label); b.onclick = fn; acts.append(b); };
+    row.append(el('strong', '', j.name));
+    row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:`Melhorando, ${j.progress}%`, ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
+    if (j.mode && live(j)) row.append(el('span', 'hint', j.mode));
+    if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
+    if (live(j)) act('Cancelar', 'key k-red', () => post('local/cancel', { id: j.id }));
+    if (j.phase === 'ready' && inApp) {
+      act('Assistir', 'key k-green', () => openPlayer([{ path: j.outPath, label: 'Melhorado' }]));
+      act('Comparar com o original', '', () => openPlayer([{ path: j.path, label: 'Original' }, { path: j.outPath, label: 'Melhorado' }]));
     }
-    else if (j.phase === 'cancelled') st.textContent = 'Cancelado.';
-    else st.textContent = 'Erro: ' + (j.error ?? 'falha');
-    box.append(row);
-  }
-  $('localclear').hidden = !done;
+    if (acts.children.length) row.append(acts);
+    return row;
+  }));
 }
 
+// ---- Ações ----
+$('auth').onsubmit = async (e) => { e.preventDefault(); if (await post(state.setup ? 'setup' : 'login', { password: $('pw').value })) $('pw').value = ''; };
 $('send').onsubmit = async (e) => {
   e.preventDefault();
-  $('sendgo').disabled = true; $('sendgo').textContent = queueMode() ? 'Enfileirando…' : 'Enviando…';
-  const url = $('link').value;
-  const data = await post(queueMode() ? 'queue' : 'cast', { url, enhance: $('enhance').checked, fast: $('fast').checked, audio: $('audio').value });
-  if (data?.choose) showEpisodes(data.choose, url);
+  const btn = e.submitter ?? $('sendgo'), path = btn.value, label = btn.textContent, url = $('link').value;
+  $('sendgo').disabled = $('sendq').disabled = true; btn.textContent = 'Enviando…';
+  const data = await post(path, { url, enhance: $('enhance').checked, fast: $('fast').checked, audio: radio('audio') });
+  if (data?.choose) showEpisodes(data.choose, url, path);
   else if (data) { hideEpisodes(); $('link').value = ''; }
-  $('sendgo').disabled = false; syncSendLabel();
+  $('sendgo').disabled = $('sendq').disabled = false; btn.textContent = label;
 };
 $('skip').onclick = async () => {
   $('skip').disabled = true; $('skip').textContent = 'Pulando…';
   await post('queue/next');
-  $('skip').disabled = false; $('skip').textContent = '⏭ Pular para o próximo';
+  $('skip').disabled = false; $('skip').textContent = 'Pular para o próximo';
 };
 $('next').onclick = () => {
-  $('queuemode').checked = true; syncSendLabel();
   $('link').value = state.cast?.url ?? '';
-  $('send').scrollIntoView({ behavior: 'smooth' });
-  $('link').focus();
+  $('send').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  $('link').focus({ preventScroll: true });
 };
+$('startbtn').onclick = () => post('start');
 $('qclear').onclick = () => post('queue/clear');
 $('cacheclear').onclick = () => post('cache/clear');
 $('histclear').onclick = () => post('history/clear');
 $('toggle').onclick = () => post(state.cast.paused ? 'resume' : 'pause');
 $('stop').onclick = () => post('stop');
-$('back').onclick = () => jump(-30);
-$('fwd').onclick = () => jump(30);
-$('bar').oninput = () => { dragging = true; $('pos').textContent = clock(+$('bar').value); };
+$('back').onclick = () => post('seek', { by: -30 });
+$('fwd').onclick = () => post('seek', { by: 30 });
+$('bar').oninput = () => { dragging = true; paintBar(); };
 $('bar').onchange = async () => { await post('seek', { position: +$('bar').value }); dragging = false; };
 
 (async function loop() { if (!document.hidden) await refresh(); setTimeout(loop, 1000); })();

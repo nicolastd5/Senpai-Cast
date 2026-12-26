@@ -1,77 +1,121 @@
-<div align="center">
+# Senpai Cast
 
-# 📺 MIDIATV
+Cole o link de um episódio no PC e assista na TV. O celular vira o controle remoto e, se você quiser, a placa de vídeo melhora a imagem com [Anime4K](https://github.com/bloc97/Anime4K) antes de enviar.
 
-**Sua central de mídia na TV** — cole um link, melhore a imagem com Anime4K e assista na TV da sala. Controle tudo pelo celular, do sofá.
+Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 
-![MIDIATV](docs/screenshot.png)
+![Tela principal: a TV com o episódio que está passando, a fila e os já assistidos](docs/screenshot.png)
 
-</div>
+> O aplicativo ainda aparece com o nome antigo, **MIDIATV**, na janela, no executável e nos arquivos.
 
----
+## O que ele faz
 
-## O que é
+- **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Em outras páginas, o Castor tenta achar o vídeo sozinho.
+- **Melhora a imagem.** Usa Anime4K na placa de vídeo, com saída até 1080p para a TV. O modo rápido termina antes, com menos qualidade.
+- **Prepara o próximo episódio.** A fila processa o seguinte enquanto o atual passa e avança sozinha.
+- **Escolhe dublado ou legendado**, quando o episódio tem os dois.
+- **Grava a legenda no vídeo.** Legendas embutidas em MKV aparecem em qualquer TV.
+- **Melhora vídeos que já estão no PC.** Salva uma cópia em 1080p, 1440p ou 4K na pasta `melhorados`, ao lado do original.
+- **Compara antes e depois.** O player do aplicativo mostra o original e o melhorado lado a lado, sincronizados.
+- **Lembra o que você viu.** O histórico repete um episódio com um toque, e os já melhorados tocam na hora.
 
-O MIDIATV pega um link de anime/vídeo (ou um arquivo já baixado no PC), resolve o stream, opcionalmente **melhora a imagem com [Anime4K](https://github.com/bloc97/Anime4K)** na GPU e envia pra TV via DLNA/Chromecast. Uma interface web responsiva funciona como **controle remoto no celular** e como **aplicativo de PC** (janela nativa + bandeja).
+## Do que você precisa
 
-## Funcionalidades
+| Item | Para quê |
+|---|---|
+| Windows 10 ou 11, 64 bits | Rodar o aplicativo |
+| [SDK do .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0) | Compilar (ainda não há versão pronta para baixar) |
+| [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) | Mostrar a janela (o Windows 11 já traz) |
+| Placa de vídeo NVIDIA | Só para melhorar a imagem (NVENC e Vulkan) |
+| TV DLNA ou Chromecast | Na mesma rede do PC |
 
-- 📺 **Cast para a TV** (DLNA / Chromecast) a partir de um link ou arquivo direto.
-- ✨ **Melhoria de imagem Anime4K** (opt-in): upscale + restore na GPU (NVIDIA NVENC + Vulkan/libplacebo), cadeia automática pela resolução da fonte, saída até 1080p, modo rápido.
-- 🎞 **Melhorar episódios baixados no PC**: navegue nas pastas, escolha um vídeo e salve um MP4 melhorado em `melhorados/` — sem tocar na TV.
-- 🗣 **Dublado ou legendado**: escolha a faixa quando o episódio oferece as duas.
-- 📋 **Fila de episódios**: prepara o próximo em background enquanto um toca, avança sozinho, botão de pular, auto-play opcional.
-- 🔥 **Hardsub**: queima a legenda soft de MKV de fansub no vídeo (aparece em qualquer TV).
-- 🕘 **Histórico** com replay num toque + último link usado; 💾 **cache persistente** dos episódios melhorados (replay instantâneo).
-- 📱 **Controle pelo celular** na mesma Wi-Fi (QR code gerado localmente, sem serviço externo).
-- 🎬 **Player nativo** (LibVLC) pra assistir os arquivos no PC e **comparar original × melhorado** lado a lado, com playback sincronizado e A/B.
-- 🖥 **App nativo Windows** (janela WebView2 + bandeja, sem console) **e** launcher `.cmd` resiliente (auto-restart + auto-restauração).
+O aplicativo baixa sozinho o ffmpeg, o Castor e o Node.js na primeira execução, se faltarem.
+
+## Instalar
+
+```powershell
+git clone https://github.com/nicolastd5/Senpai-Cast.git
+cd Senpai-Cast
+dotnet publish app\MIDIATV.csproj -c Release -r win-x64 --self-contained false -o dist
+.\dist\MIDIATV.exe
+```
+
+Mantenha a pasta `dist` dentro do projeto: o executável procura ali perto a interface e os filtros do Anime4K.
+
+Na primeira vez:
+
+1. A tela **Dependências** mostra o que falta e instala na pasta `tools/`, sem mexer no resto do sistema.
+2. Crie uma senha de 4 números.
+3. Clique em **Usar o celular** e aponte a câmera para o QR code. O celular precisa estar na mesma Wi-Fi.
+
+Se o Windows perguntar sobre o firewall, libere só para **redes privadas**.
+
+### Sem compilar, com Node.js
+
+O mesmo servidor existe em Node.js (22 ou mais novo), aberto no navegador em vez da janela. O player de comparação não está incluído, e para melhorar a imagem você precisa de um ffmpeg com Vulkan e libplacebo no `PATH`.
+
+```powershell
+npm install
+& ".\Iniciar MIDIATV.cmd"
+```
+
+## Como usar
+
+A tela segue as teclas coloridas do controle da TV:
+
+| Cor | O que faz |
+|---|---|
+| Verde | Passa na TV |
+| Vermelho | Para ou cancela |
+| Amarelo | Melhora a imagem |
+| Azul | Põe na fila |
+
+Em **Na TV**, cole o link e escolha **Passar na TV** ou **Pôr na fila**. Se o link for de uma série, a lista de episódios aparece em seguida. Passar algo na hora esvazia a fila.
+
+Em **Arquivos do PC**, escolha a resolução e clique em um vídeo para criar a cópia melhorada.
+
+Fechar a janela só a esconde perto do relógio. Para encerrar, use **Sair** no menu do ícone.
+
+## Segurança
+
+O projeto foi feito para a rede de casa. **Não abra as portas dele para a internet.**
+
+- A senha protege a interface (porta 8090) e há limite de tentativas.
+- A API do Castor (porta 8091) **não pede senha**: outro aparelho na mesma rede consegue acessá-la se o firewall permitir. Evite usar em Wi-Fi pública ou compartilhada.
+- A conexão é HTTP, sem criptografia.
+- Senha, histórico e cache ficam só no seu PC, fora do git.
 
 ## Como funciona
 
 ```
-celular/PC ──HTTP──> servidor (:8090) ──> Castor (:8091 API / :8410 media) ──> TV
-                          │
-                          └── ffmpeg + Anime4K (Vulkan/NVENC) ──> HLS / MP4 melhorado
+celular ou PC ──> servidor (8090) ──> Castor (API 8091, vídeo 8410) ──> TV
+                       │
+                       └──> ffmpeg + Anime4K ──> vídeo melhorado
 ```
 
-- **`app/Server/`** — servidor HTTP **em C#** (ASP.NET Core), embutido no app nativo. É o **padrão: não precisa de Node**. Resolve os links, transcodifica com Anime4K, gerencia fila/cache/histórico e fala com o Castor.
-- **`server.mjs`** — a mesma lógica em Node puro, mantida como **alternativa** (modo Node pelo menu da bandeja) e pro launcher `.cmd`.
-- **`index.html`** — a interface (desktop + mobile), servida pelo servidor.
-- **Castor** (`@castor-dev/cli`) — entrega o stream pra TV (DLNA/Chromecast).
-- **`app/`** — aplicativo nativo Windows (.NET 10, WinForms + WebView2): janela + bandeja, Setup de dependências e o servidor embutido.
+| Caminho | O que é |
+|---|---|
+| `index.html` | A interface inteira, para PC e celular |
+| `app/` | Aplicativo Windows em C# ([detalhes](app/README.md)) |
+| `app/Server/` | Servidor padrão, dentro do aplicativo |
+| `server.mjs` | O mesmo servidor em Node.js, como alternativa |
+| `anime4k/` | Filtros do Anime4K |
+| `config.yaml` | Portas do Castor |
 
-## Rodar
+## Contribuir
 
-**App nativo (recomendado):** execute `dist/MIDIATV.exe` (ou o atalho na área de trabalho). Requer [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) e [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). O servidor é **embutido em C# — não precisa de Node**. Na primeira execução, uma tela de **Setup baixa e instala automaticamente** o que faltar (ffmpeg com Vulkan/libplacebo e o Castor; Node só se você quiser o modo Node alternativo) — tudo portátil, dentro da pasta `tools/`, sem mexer no sistema.
+Problemas e ideias são bem-vindos nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues). Se um site parou de funcionar, inclua o link que falhou e a mensagem que apareceu.
 
-**Launcher clássico:** `Iniciar MIDIATV.cmd` (sobe Castor + servidor em loop e abre o navegador).
+Os dois servidores seguem a mesma API, então uma mudança em `app/Server/` normalmente precisa ir também para `server.mjs`. Os testes cobrem a versão em Node.js:
 
-Depois, abra `http://localhost:8090`, crie uma senha de 4 números e use o QR pra controlar pelo celular.
-
-### Requisitos
-- Windows, Node.js, ffmpeg/ffprobe com Vulkan + libplacebo (para o Anime4K), GPU NVIDIA (NVENC).
-- `npm install` (traz o Castor).
-
-## Compilar o app nativo
-
-```cmd
-dotnet publish app\MIDIATV.csproj -c Release -r win-x64 --self-contained false ^
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o dist
-```
-
-Detalhes em [`app/README.md`](app/README.md).
-
-## Testes
-
-```cmd
+```powershell
 node --test server.test.mjs
 ```
 
-## Stack
+## Sobre o conteúdo
 
-Node.js (HTTP puro) · ffmpeg + libplacebo/Vulkan + NVENC · Anime4K (GLSL) · Castor (Go) · .NET 10 / WinForms / WebView2 · HTML/CSS/JS vanilla.
+O Senpai Cast não hospeda nem distribui vídeos e não tem ligação com os sites citados. Use com conteúdo que você tem direito de assistir. Serviços com proteção DRM, como Netflix e Crunchyroll, não funcionam.
 
----
+## Licença
 
-<div align="center"><sub>Feito para assistir anime do sofá. 🛋</sub></div>
+[MIT](LICENSE). O repositório inclui os filtros do [Anime4K](anime4k/LICENSE) e o [gerador de QR code](https://github.com/kazuhikoarase/qrcode-generator) de Kazuhiko Arase, também MIT. O envio para a TV é feito pelo [Castor](https://www.npmjs.com/package/@castor-dev/cli), e o player usa o [LibVLC](https://www.videolan.org/vlc/libvlc.html) (LGPL).

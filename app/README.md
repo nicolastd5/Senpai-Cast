@@ -42,7 +42,7 @@ histórico, etc.) estão no servidor C# (`Server/`), portadas fielmente do `serv
 
 ## Rodar
 Execute `dist\MIDIATV.exe` (ou o atalho **MIDIATV** na área de trabalho).
-Requer o runtime **.NET 10 Desktop** (já instalado nesta máquina) e o **WebView2 Runtime**.
+Requer o runtime **.NET 10 Desktop** e o **WebView2 Runtime**.
 
 ## Compilar / publicar
 ```cmd
@@ -59,7 +59,7 @@ O ícone (`app.ico`) é gerado por `make-icon.ps1` (System.Drawing, multi-tamanh
 `PlayerForm.cs` (LibVLC): janela separada pra **assistir** qualquer arquivo (MKV/MP4/…) e
 **comparar original × melhorado** lado a lado com playback sincronizado (ou A/B). Controles:
 espaço = play/pause, ←/→ = ±10s, F = tela cheia, A = alterna A/B. Abre pelo menu "Player…" da
-bandeja, pelos botões "▶ Assistir"/"🔍 Comparar" nos jobs prontos (via ponte WebView2), ou
+bandeja, pelos botões "Assistir"/"Comparar com o original" nos jobs prontos (via ponte WebView2), ou
 `MIDIATV.exe --player "original.mkv" "melhorado.mp4"` (1 arquivo = assistir, 2 = comparar).
 
 ## Estrutura
