@@ -500,7 +500,9 @@ export class Enhancer {
       '-user_agent', BROWSER_UA,
       ...(referer ? ['-headers', `Referer: ${referer}\r\n`] : []),
       '-protocol_whitelist', 'file,http,https,tcp,tls,crypto',
-      '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5',
+      // -reconnect_streamed reconecta no EOF normal da playlist; fontes que
+      // ignoram Range (ex. akumast.net) devolvem tudo de novo → loop infinito.
+      '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
       '-f', 'hls', '-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0',
     ];
   }
