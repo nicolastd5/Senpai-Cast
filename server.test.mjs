@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'midiatv-'));
 const file = path.join(dir, 'senha.json');
@@ -200,6 +200,47 @@ test('AnimeFire: escolha de áudio dublado/legendado com fallback', async (t) =>
   // Episódio só legendado: pedir dublado cai no legendado em vez de falhar.
   assert.equal((await cast('epLeg', 'dublado')).status, 200);
   assert.deepEqual(calls.pop(), ['cast', link, 'https://cdn.example/legonly/h.jpg']);
+});
+
+test('LocalEnhancer: navega pastas, filtra vídeos e lista unidades', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'midiatv-local-'));
+  mkdirSync(path.join(root, 'Sub'));
+  writeFileSync(path.join(root, 'ep1.mkv'), 'x');
+  writeFileSync(path.join(root, 'ep2.mp4'), 'x');
+  writeFileSync(path.join(root, 'nota.txt'), 'x');
+  const local = new LocalEnhancer({ enhancer: { ffmpeg: 'ffmpeg' } });
+  const l = local.list(root);
+  assert.equal(l.path, path.resolve(root));
+  assert.deepEqual(l.dirs.map((d) => d.name), ['Sub']);
+  assert.deepEqual(l.files.map((f) => f.name), ['ep1.mkv', 'ep2.mp4']);
+  assert.equal(l.files[0].path, path.join(path.resolve(root), 'ep1.mkv'));
+  assert.equal(l.parent, path.dirname(path.resolve(root)));
+  const roots = local.list(null);
+  assert.equal(roots.path, null);
+  assert.ok(Array.isArray(roots.drives));
+  assert.throws(() => local.list(path.join(root, 'nao-existe')), /Pasta não encontrada/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('LocalEnhancer: valida arquivo, destino, fila e cancelamento', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'midiatv-local-'));
+  const vid = path.join(root, 'ep1.mkv');
+  writeFileSync(vid, 'x');
+  const local = new LocalEnhancer({ enhancer: { ffmpeg: 'ffmpeg' } });
+  assert.throws(() => local.add(path.join(root, 'nota.txt'), false), /vídeo/);
+  assert.throws(() => local.add(path.join(root, 'sumiu.mkv'), false), /não encontrado/);
+  local.running = {}; // segura o pump pra não transcodificar no teste
+  const id = local.add(vid, true);
+  assert.equal(local.jobs[0].phase, 'queued');
+  assert.equal(local.jobs[0].outPath, path.join(root, 'melhorados', 'ep1.mp4'));
+  assert.deepEqual(local.status().map((j) => j.phase), ['queued']);
+  assert.equal(local.cancel(id), true);
+  assert.equal(local.jobs.length, 0);
+  assert.equal(local.cancel('zzz'), false);
+  local.jobs = [{ phase: 'ready' }, { phase: 'queued' }, { phase: 'failed' }];
+  local.clearDone();
+  assert.deepEqual(local.jobs.map((j) => j.phase), ['queued']);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test('Castor: stream resolvido vai direto, sem scraping', async () => {

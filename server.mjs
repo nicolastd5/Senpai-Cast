@@ -733,6 +733,128 @@ export class Enhancer {
   }
 }
 
+// ---------- Melhoria de arquivos locais (salva no PC, sem TV) ----------
+// Navega nas pastas do PC e transcodifica um vídeo já baixado com Anime4K, salvando
+// um MP4 novo em <pasta do vídeo>\melhorados. Reusa probe/chainFor/extractSubtitles
+// do Enhancer. Um job por vez (GPU); os demais esperam na fila.
+const LOCAL_VIDEO_EXT = /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|flv|wmv)$/i;
+
+export class LocalEnhancer {
+  constructor({ enhancer, outputDirName = 'melhorados' } = {}) {
+    this.enhancer = enhancer;
+    this.ffmpeg = enhancer?.ffmpeg ?? 'ffmpeg';
+    this.outputDirName = outputDirName;
+    this.jobs = [];
+    this.running = null;
+  }
+  // Sem caminho, lista as unidades (C:\, D:\…). Com caminho, lista subpastas e
+  // arquivos de vídeo. Só nomes são expostos; o conteúdo não é servido por HTTP.
+  list(dir) {
+    if (!dir) {
+      const drives = [];
+      for (let c = 67; c <= 90; c++) { const d = `${String.fromCharCode(c)}:\\`; if (fs.existsSync(d)) drives.push(d); }
+      return { path: null, parent: null, drives, dirs: [], files: [] };
+    }
+    const resolved = path.resolve(dir);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) throw new Error('Pasta não encontrada.');
+    const entries = fs.readdirSync(resolved, { withFileTypes: true });
+    const dirs = entries.filter((e) => e.isDirectory()).map((e) => ({ name: e.name, path: path.join(resolved, e.name) })).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    const files = entries.filter((e) => e.isFile() && LOCAL_VIDEO_EXT.test(e.name))
+      .map((e) => ({ name: e.name, path: path.join(resolved, e.name), size: fs.statSync(path.join(resolved, e.name)).size }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+    const up = path.dirname(resolved);
+    return { path: resolved, parent: up === resolved ? null : up, drives: [], dirs, files };
+  }
+  add(filePath, fast) {
+    if (!this.enhancer) throw new Error('A melhoria de imagem não está disponível.');
+    if (typeof filePath !== 'string' || !LOCAL_VIDEO_EXT.test(filePath)) throw new Error('Escolha um arquivo de vídeo.');
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Arquivo não encontrado.');
+    const outPath = path.join(path.dirname(resolved), this.outputDirName, `${path.basename(resolved, path.extname(resolved))}.mp4`);
+    const job = { id: randomBytes(6).toString('hex'), name: path.basename(resolved), path: resolved, outPath, fast: !!fast, phase: 'queued', progress: 0, mode: null, error: null, proc: null };
+    this.jobs.push(job);
+    this.pump();
+    return job.id;
+  }
+  cancel(id) {
+    const job = this.jobs.find((j) => j.id === id);
+    if (!job) return false;
+    if (job.phase === 'queued') { this.jobs = this.jobs.filter((j) => j !== job); return true; }
+    if (job.phase === 'transcoding') { job.phase = 'cancelled'; try { job.proc?.kill(); } catch {} }
+    return true;
+  }
+  clearDone() { this.jobs = this.jobs.filter((j) => j.phase === 'queued' || j.phase === 'transcoding'); }
+  pump() {
+    if (this.running || !this.enhancer) return;
+    const job = this.jobs.find((j) => j.phase === 'queued');
+    if (!job) return;
+    this.running = job;
+    this.run(job).catch(() => {}).finally(() => { this.running = null; this.trim(); this.pump(); });
+  }
+  trim() {
+    const done = this.jobs.filter((j) => j.phase !== 'queued' && j.phase !== 'transcoding');
+    if (done.length <= 10) return;
+    const drop = new Set(done.slice(0, done.length - 10));
+    this.jobs = this.jobs.filter((j) => !drop.has(j));
+  }
+  async run(job) {
+    const enh = this.enhancer;
+    let work = null;
+    try {
+      job.phase = 'transcoding';
+      const { duration, height, subtitle } = await enh.probe(job.path, null, false);
+      const { mode, shader } = enh.chainFor(height, job.fast);
+      job.mode = mode;
+      work = fs.mkdtempSync(path.join(os.tmpdir(), 'midiatv-local-'));
+      fs.writeFileSync(path.join(work, 'anime4k.glsl'), shader);
+      let burn = '';
+      if (subtitle != null && await enh.extractSubtitles(job.path, null, false, work, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
+      fs.mkdirSync(path.dirname(job.outPath), { recursive: true });
+      const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
+        '-i', job.path,
+        '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
+        '-vf', A4K_FILTER + burn,
+        '-map', '0:v:0', '-map', '0:a:0?',
+        '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
+        '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
+        '-movflags', '+faststart', '-f', 'mp4', '-y', job.outPath,
+        '-progress', 'pipe:1'];
+      await new Promise((resolve, reject) => {
+        const proc = spawn(this.ffmpeg, args, { cwd: work, windowsHide: true });
+        job.proc = proc;
+        const err = { tail: '' };
+        proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
+        let pbuf = '';
+        proc.stdout.on('data', (d) => {
+          pbuf += d;
+          let i;
+          while ((i = pbuf.indexOf('\n')) >= 0) {
+            const line = pbuf.slice(0, i); pbuf = pbuf.slice(i + 1);
+            const m = /^out_time_us=(\d+)/.exec(line);
+            if (m && duration) job.progress = Math.min(99, Math.round(+m[1] / 1e6 / duration * 100));
+          }
+        });
+        proc.on('error', (e) => reject(new Error(e.message)));
+        proc.on('close', (code) => {
+          if (code !== 0 || !fs.existsSync(job.outPath)) reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim()));
+          else resolve();
+        });
+      });
+      job.phase = 'ready';
+      job.progress = 100;
+    } catch (e) {
+      if (job.phase !== 'cancelled') { job.phase = 'failed'; job.error = e.message; }
+      try { if (fs.existsSync(job.outPath)) fs.unlinkSync(job.outPath); } catch {}
+    } finally {
+      job.proc = null;
+      if (work) { try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {} }
+    }
+  }
+  status() {
+    return this.jobs.map((j) => ({ id: j.id, name: j.name, outPath: j.outPath, fast: j.fast, phase: j.phase, progress: j.progress, mode: j.mode, error: j.error }));
+  }
+}
+
 // ---------- Fila de episódios ----------
 // Resolve um link (com episódio opcional) na URL de stream + metadados. Sem
 // episódio numa página de anime, devolve a lista pra escolher.
@@ -933,6 +1055,7 @@ function isLocalSocket(req) {
 
 export function createApp({ castor, auth, page, enhancer, history = new History() }) {
   const queue = enhancer ? new Queue({ castor, enhancer }) : null;
+  const local = enhancer ? new LocalEnhancer({ enhancer }) : null;
   if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast, audio: info.audio });
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
@@ -973,7 +1096,13 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
         const enhancing = main ? { progress: main.progress, mode: main.mode } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+      }
+      if (req.method === 'GET' && url === '/api/local/list') {
+        if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
+        const dir = new URL(req.url, 'http://localhost').searchParams.get('path');
+        try { return send(200, JSON.stringify(local ? local.list(dir) : { error: 'A melhoria de imagem não está disponível.' })); }
+        catch { return send(400, JSON.stringify({ error: 'Não consegui abrir essa pasta.' })); }
       }
       if (req.method !== 'POST') throw new HttpError(404, 'Não encontrado.');
       if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Envie JSON.');
@@ -1010,6 +1139,13 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (url === '/api/autoplay') { if (queue) queue.autoPlay = !!body.value; return send(200, JSON.stringify({ ok: true, autoPlay: queue ? queue.autoPlay : true })); }
       if (url === '/api/cache/clear') { const freed = enhancer?.clearCache() ?? 0; return send(200, JSON.stringify({ ok: true, freed })); }
       if (url === '/api/history/clear') { history.clear(); return send(200, JSON.stringify({ ok: true })); }
+      if (url === '/api/local/enhance') {
+        if (!local) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
+        const id = local.add(body.path, body.fast);
+        return send(200, JSON.stringify({ ok: true, id }));
+      }
+      if (url === '/api/local/cancel') { local?.cancel(body.id); return send(200, JSON.stringify({ ok: true })); }
+      if (url === '/api/local/clear') { local?.clearDone(); return send(200, JSON.stringify({ ok: true })); }
       const action = /^\/api\/(cast|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
       if (action === 'cast') {

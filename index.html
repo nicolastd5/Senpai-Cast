@@ -61,6 +61,22 @@
   #cache { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
   #cacheinfo { font-weight:600; margin:0 0 .6rem; }
   #cacheclear { width:100%; }
+  #local { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.25rem; }
+  #localtitle { font-weight:600; margin:0 0 .6rem; }
+  .localbar { display:flex; align-items:center; gap:.6rem; margin:.7rem 0 .5rem; }
+  #localup { min-height:2.4rem; padding:.2rem .8rem; flex-shrink:0; }
+  #localpath { color:var(--dim); font-size:.9rem; overflow-wrap:anywhere; }
+  #locallist { display:flex; flex-direction:column; gap:.4rem; max-height:45vh; overflow-y:auto; }
+  button.localitem { width:100%; display:flex; justify-content:space-between; align-items:baseline; gap:.8rem; text-align:left; font-weight:500; min-height:2.8rem; }
+  button.localitem .meta { color:var(--dim); font-size:.85rem; flex-shrink:0; }
+  #localjobs { display:flex; flex-direction:column; gap:.5rem; margin-top:.8rem; }
+  .localjob { background:var(--card); border:1px solid var(--line); border-radius:.6rem; padding:.6rem .8rem; }
+  .localjob .jname { font-weight:600; overflow-wrap:anywhere; }
+  .localjob .jstatus { color:var(--dim); font-size:.9rem; margin:.2rem 0; overflow-wrap:anywhere; }
+  .localjob .track { margin:.4rem 0; }
+  .localjob .jbar { height:100%; width:0; background:var(--go); transition:width .4s; }
+  .localjob button { min-height:2.2rem; padding:.2rem .7rem; margin-top:.3rem; }
+  #localclear { width:100%; margin-top:.6rem; }
   #phone { border-top:1px solid var(--line); padding-top:1.1rem; margin-top:1.5rem; }
   #phonetitle { font-weight:600; margin:0 0 .7rem; }
   #qr { display:flex; justify-content:center; background:#fff; border-radius:.6rem; padding:.8rem; max-width:16rem; margin:0 auto .7rem; }
@@ -149,6 +165,19 @@
     <p class="hint">Episódios já melhorados ficam salvos e tocam na hora ao repetir. Limpar libera o espaço em disco.</p>
   </section>
 
+  <section id="local" hidden aria-label="Melhorar episódios do PC">
+    <p id="localtitle">Melhorar episódios do PC</p>
+    <p class="hint">Escolha um vídeo já baixado no PC. O MIDIATV melhora a imagem com Anime4K e salva um arquivo novo na pasta “melhorados”, ao lado do original — sem tocar na TV.</p>
+    <div class="localbar">
+      <button id="localup" type="button" aria-label="Subir uma pasta">⬆ Subir</button>
+      <span id="localpath"></span>
+    </div>
+    <div id="locallist"></div>
+    <label class="opt"><input type="checkbox" id="localfast"> Modo rápido (mais velocidade, menos qualidade)</label>
+    <div id="localjobs"></div>
+    <button id="localclear" hidden>Limpar concluídos</button>
+  </section>
+
   <section id="phone" hidden aria-label="Controle pelo celular">
     <p id="phonetitle">Controle pelo celular</p>
     <div id="qr"></div>
@@ -170,6 +199,8 @@ $('fast').checked = localStorage.getItem('fast') === '1';
 $('fast').onchange = () => localStorage.setItem('fast', $('fast').checked ? '1' : '0');
 $('audio').value = localStorage.getItem('audio') === 'legendado' ? 'legendado' : 'dublado';
 $('audio').onchange = () => localStorage.setItem('audio', $('audio').value);
+$('localfast').checked = localStorage.getItem('localfast') === '1';
+$('localfast').onchange = () => localStorage.setItem('localfast', $('localfast').checked ? '1' : '0');
 $('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked });
 $('startbtn').onclick = () => post('start');
 const queueMode = () => $('queuemode').checked;
@@ -282,6 +313,9 @@ function render() {
   const cache = inside ? state.cache : null;
   $('cache').hidden = !(cache && cache.count);
   if (cache && cache.count) $('cacheinfo').textContent = `Cache: ${cache.count} episódio(s) melhorado(s) · ${(cache.bytes / 1e9).toFixed(2)} GB`;
+  $('local').hidden = !inside;
+  if (inside && !localStarted) { localStarted = true; loadLocal(null); }
+  renderLocalJobs(inside ? state.local : null);
   if (inside) $('autoplay').checked = state.autoPlay !== false;
   const pend = inside && state.pending;
   $('pending').hidden = !pend;
@@ -340,6 +374,57 @@ function showEpisodes({ title, episodes }, url) {
   }
   $('eps').hidden = false;
 }
+
+// ---- Melhorar episódios do PC: navegador de pastas + jobs ----
+let localCur = null, localStarted = false;
+const fmtSize = (b) => b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.round(b / 1e3) + ' KB';
+async function loadLocal(dir) {
+  const q = dir ? '?path=' + encodeURIComponent(dir) : '';
+  let data;
+  try { data = await (await fetch('/api/local/list' + q)).json(); }
+  catch { $('localpath').textContent = 'O PC não respondeu.'; return; }
+  if (data.error || data.login) { $('localpath').textContent = data.error ?? 'Entre com a senha.'; return; }
+  localCur = data;
+  $('localpath').textContent = data.path ?? 'Este PC — escolha uma unidade';
+  $('localup').disabled = data.path == null;
+  const list = $('locallist'); list.replaceChildren();
+  const item = (label, meta, onclick) => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'localitem';
+    const t = document.createElement('span'); t.textContent = label;
+    const m = document.createElement('span'); m.className = 'meta'; m.textContent = meta ?? '';
+    b.append(t, m); b.onclick = onclick; list.append(b);
+  };
+  for (const d of data.drives ?? []) item('💽 ' + d, '', () => loadLocal(d));
+  for (const d of data.dirs ?? []) item('📁 ' + d.name, '', () => loadLocal(d.path));
+  for (const f of data.files ?? []) item('🎬 ' + f.name, fmtSize(f.size), () => post('local/enhance', { path: f.path, fast: $('localfast').checked }));
+  if (!(data.drives?.length || data.dirs?.length || data.files?.length)) item('Pasta vazia', '', () => {});
+}
+$('localup').onclick = () => { if (localCur && localCur.path != null) loadLocal(localCur.parent); };
+$('localclear').onclick = () => post('local/clear');
+function renderLocalJobs(jobs) {
+  const box = $('localjobs'); box.replaceChildren();
+  let done = 0;
+  for (const j of jobs ?? []) {
+    if (j.phase !== 'queued' && j.phase !== 'transcoding') done++;
+    const row = document.createElement('div'); row.className = 'localjob';
+    const name = document.createElement('div'); name.className = 'jname'; name.textContent = j.name + (j.mode ? ' · ' + j.mode : '');
+    const st = document.createElement('div'); st.className = 'jstatus';
+    row.append(name, st);
+    const cancel = () => { const c = document.createElement('button'); c.type = 'button'; c.textContent = 'Cancelar'; c.onclick = () => post('local/cancel', { id: j.id }); row.append(c); };
+    if (j.phase === 'transcoding') {
+      st.textContent = `Melhorando… ${j.progress}%`;
+      const track = document.createElement('div'); track.className = 'track';
+      const bar = document.createElement('div'); bar.className = 'jbar'; bar.style.width = j.progress + '%';
+      track.append(bar); row.append(track); cancel();
+    } else if (j.phase === 'queued') { st.textContent = 'Na fila…'; cancel(); }
+    else if (j.phase === 'ready') st.textContent = '✔ Salvo em: ' + j.outPath;
+    else if (j.phase === 'cancelled') st.textContent = 'Cancelado.';
+    else st.textContent = 'Erro: ' + (j.error ?? 'falha');
+    box.append(row);
+  }
+  $('localclear').hidden = !done;
+}
+
 $('send').onsubmit = async (e) => {
   e.preventDefault();
   $('sendgo').disabled = true; $('sendgo').textContent = queueMode() ? 'Enfileirando…' : 'Enviando…';
