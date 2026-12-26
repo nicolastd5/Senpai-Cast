@@ -75,6 +75,14 @@
   .sendrow button { min-height:44px; }
   .opts { display:flex; flex-wrap:wrap; align-items:center; gap:.3rem 1.4rem; margin-top:.6rem; }
   #sendhint { margin-left:auto; }
+  /* Escolha do método: cada opção diz no que é boa e quanto demora. */
+  .engines { display:grid; grid-template-columns:repeat(auto-fit,minmax(15rem,1fr)); gap:.5rem; border:0; margin:.8rem 0 .3rem; padding:0; min-width:0; }
+  .engines label { position:relative; display:block; padding:.6rem .8rem; background:var(--panel); border:1px solid transparent; border-radius:6px; cursor:pointer; }
+  .engines label:has(:checked) { border-color:var(--accent); }
+  .engines label:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:2px; }
+  .engines input { position:absolute; inset:0; opacity:0; margin:0; cursor:pointer; }
+  .engines strong { font-weight:600; }
+  .engines p { color:var(--dim); font-size:.9rem; line-height:1.4; }
   #failed { color:var(--red); margin-top:.6rem; overflow-wrap:anywhere; }
 
   .list { display:grid; }
@@ -276,8 +284,19 @@
           <label><input type="radio" name="audio" value="legendado"><span>Legendado</span></label>
         </fieldset>
         <label class="check" title="Anime4K, processado na placa de vídeo"><input type="checkbox" id="enhance">Melhorar imagem</label>
-        <label class="check" title="Termina antes, com menos qualidade"><input type="checkbox" id="fast">Modo rápido</label>
         <p class="hint" id="sendhint"></p>
+      </div>
+      <fieldset class="engines" aria-label="Método de melhoria" data-name="engine"></fieldset>
+      <div class="opts">
+        <fieldset class="seg" aria-label="Qualidade da imagem melhorada" title="Na TV, o máximo é 1080p. 1440p e 4K valem para Assistir no PC.">
+          <label><input type="radio" name="quality" value="720"><span>720p</span></label>
+          <label><input type="radio" name="quality" value="1080"><span>1080p</span></label>
+          <label><input type="radio" name="quality" value="1440"><span>1440p</span></label>
+          <label><input type="radio" name="quality" value="2160"><span>4K</span></label>
+        </fieldset>
+        <label class="check" title="Espera uma folga e começa, enquanto o resto ainda é melhorado"><input type="checkbox" id="live">Começar antes de terminar</label>
+        <label class="check" title="Termina antes, com menos qualidade"><input type="checkbox" id="fast">Modo rápido</label>
+        <p class="hint" id="qualityhint" hidden>Na TV, o máximo é 1080p.</p>
       </div>
       <p id="failed" role="status" hidden></p>
     </form>
@@ -328,6 +347,7 @@
     <div class="col aside">
       <section aria-label="Opções do arquivo">
         <div class="head"><h2>Como salvar</h2></div>
+        <fieldset class="engines" aria-label="Método de melhoria" data-name="localengine"></fieldset>
         <div class="field"><span>Resolução</span>
           <fieldset class="seg" aria-label="Resolução">
             <label><input type="radio" name="localquality" value="1080"><span>1080p</span></label>
@@ -369,16 +389,35 @@ let state = {}, dragging = false, offline = false, prefilled = false;
 $('jelly').href = `http://${location.hostname}:8096`;
 
 // ---- Preferências ----
-for (const id of ['enhance', 'fast', 'localfast']) {
-  $(id).checked = localStorage.getItem(id) === '1';
+const ENGINES = [
+  ['anime4k', 'Anime4K', 'Rápido e fiel ao desenho: deixa os traços nítidos sem mudar a imagem. Numa RTX 2060, um episódio de 24 min leva de 3 a 10 min.'],
+  ['esrgan', 'Real-ESRGAN', 'Redesenha a imagem: limpa muito mais ruído e borrão, mas pode apagar texturas finas. Numa RTX 2060, um episódio de 24 min leva de 45 min a 3 h, e só dá para assistir no fim. Na primeira vez, baixa 45 MB.'],
+];
+for (const box of document.querySelectorAll('.engines')) box.append(...ENGINES.map(([id, name, about]) => {
+  const label = el('label'), input = el('input');
+  Object.assign(input, { type: 'radio', name: box.dataset.name, value: id });
+  label.append(input, el('strong', '', name), el('p', '', about));
+  return label;
+}));
+for (const id of ['enhance', 'fast', 'localfast', 'live']) {
+  $(id).checked = (localStorage.getItem(id) ?? (id === 'live' ? '1' : '0')) === '1';
   $(id).onchange = () => localStorage.setItem(id, $(id).checked ? '1' : '0');
 }
 const radio = (name) => document.querySelector(`input[name=${name}]:checked`).value;
-for (const [name, def] of [['audio', 'dublado'], ['localquality', '1080']]) {
+for (const [name, def] of [['audio', 'dublado'], ['localquality', '1080'], ['quality', '1080'], ['engine', 'anime4k'], ['localengine', 'anime4k']]) {
   const all = [...document.getElementsByName(name)];
   (all.find((r) => r.value === localStorage.getItem(name)) ?? all.find((r) => r.value === def)).checked = true;
-  all.forEach((r) => { r.onchange = () => localStorage.setItem(name, r.value); });
+  all.forEach((r) => { r.onchange = () => { localStorage.setItem(name, r.value); showChoices(); }; });
 }
+// Modo rápido e começar antes só existem no Anime4K.
+function showChoices() {
+  const slow = radio('engine') === 'esrgan';
+  $('live').closest('label').hidden = $('fast').closest('label').hidden = slow;
+  $('localfast').closest('label').hidden = radio('localengine') === 'esrgan';
+  $('qualityhint').hidden = +radio('quality') <= 1080;
+}
+showChoices();
+const choices = () => ({ fast: $('fast').checked, engine: radio('engine'), quality: +radio('quality'), live: $('live').checked });
 $('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked });
 
 // ---- Abas ----
@@ -482,8 +521,8 @@ function renderTv(c, enh, q) {
   if (enh) $('enhbar').style.width = enh.progress + '%';
   if (!active) {
     if (enh) {
-      $('now').textContent = `Melhorando a imagem, ${enh.progress}%`;
-      $('site').textContent = hwText() || 'O PC processa o episódio inteiro antes de começar.';
+      $('now').textContent = [`Melhorando a imagem, ${enh.progress}%`, left(enh.eta)].filter(Boolean).join(', ');
+      $('site').textContent = hwText() || 'Preparando o vídeo…';
     }
     return;
   }
@@ -491,7 +530,7 @@ function renderTv(c, enh, q) {
   // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
   const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
   $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : h?.title ? epName(h) : hostOf(c.url);
-  $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : '', enh ? `melhorando outro vídeo, ${enh.progress}%` : ''].filter(Boolean).join(', ');
+  $('site').textContent = [c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? `imagem melhorada${c.enhanceMode ? ` (${c.enhanceMode})` : ''}` : '', state.finishing ? `melhorando o resto, ${state.finishing.progress}%` : '', enh ? `melhorando outro vídeo, ${enh.progress}%` : ''].filter(Boolean).join(', ');
   $('bar').disabled = !c.duration;
   if (!loading && !dragging) {
     $('bar').max = c.duration ?? 0;
@@ -507,6 +546,12 @@ function paintBar() {
   $('pos').textContent = clock(+b.value);
   b.setAttribute('aria-valuetext', clock(+b.value));
 }
+// "falta 1 h 20 min": aparece só quando já dá para estimar.
+const left = (s) => {
+  if (s == null) return '';
+  const m = Math.max(1, Math.round(s / 60)), h = Math.floor(m / 60);
+  return `falta cerca de ${[h ? `${h} h` : '', m % 60 || !h ? `${m % 60} min` : ''].filter(Boolean).join(' ')}`;
+};
 // O filtro roda sempre na placa (Vulkan); a gravação cai para o processador sem NVIDIA ou AMD.
 const hwText = () => {
   const h = state.hardware;
@@ -542,7 +587,7 @@ function renderHistory(hist) {
     again.title = 'Passar na TV de novo';
     again.append(el('span', 'num', it.number ?? ''), name, meta);
     const play = async (path) => {
-      const payload = { url: it.link, enhance: it.enhance, fast: it.fast, audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
+      const payload = { url: it.link, enhance: it.enhance, ...choices(), audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
       if (it.episode != null) payload.episode = it.episode;
       const data = await post(path, payload);
       if (data?.choose) showEpisodes(data.choose, it.link, path);
@@ -578,7 +623,7 @@ function showEpisodes({ title, episodes }, url, path) {
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      const payload = { url, episode: ep.id, enhance: $('enhance').checked, fast: $('fast').checked, audio: radio('audio'), title: ep.title ?? null, number: ep.number ?? null };
+      const payload = { url, episode: ep.id, enhance: $('enhance').checked, ...choices(), audio: radio('audio'), title: ep.title ?? null, number: ep.number ?? null };
       if (await post(path, payload)) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
@@ -623,7 +668,7 @@ function renderLocalList() {
   };
   for (const d of data.drives ?? []) if (has({ name: d })) item('drive', d, () => loadLocal(d));
   for (const d of (data.dirs ?? []).filter(has)) item('folder', d.name, () => loadLocal(d.path));
-  for (const x of (data.files ?? []).filter(has)) item('film', x.name, () => post('local/enhance', { path: x.path, fast: $('localfast').checked, quality: +radio('localquality') }), x.size);
+  for (const x of (data.files ?? []).filter(has)) item('film', x.name, () => post('local/enhance', { path: x.path, fast: $('localfast').checked, quality: +radio('localquality'), engine: radio('localengine') }), x.size);
   if (!list.children.length) list.append(el('p', 'nothing', f ? 'Nada com esse nome nesta pasta.' : 'Não há vídeos nem pastas aqui.'));
 }
 $('localsearch').oninput = () => { localFilter = $('localsearch').value; renderLocalList(); };
@@ -639,7 +684,7 @@ function renderLocalJobs(jobs) {
     const row = el('div', 'job'), acts = el('div', 'acts');
     const act = (label, cls, fn) => { const b = el('button', cls, label); b.onclick = fn; acts.append(b); };
     row.append(el('strong', '', j.name));
-    row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:`Melhorando, ${j.progress}%`, ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
+    row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:[`Melhorando, ${j.progress}%`, left(j.eta)].filter(Boolean).join(', '), ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
     if (j.mode && live(j)) row.append(el('span', 'hint', j.mode));
     if (j.phase === 'transcoding' && hwText()) row.append(el('span', 'hint', hwText()));
     if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
@@ -659,7 +704,7 @@ $('send').onsubmit = async (e) => {
   e.preventDefault();
   const btn = e.submitter ?? $('sendgo'), path = btn.value, label = btn.textContent, url = $('link').value;
   $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = true; btn.textContent = path === 'watch' ? 'Preparando…' : 'Enviando…';
-  const data = await post(path, { url, enhance: $('enhance').checked, fast: $('fast').checked, audio: radio('audio') });
+  const data = await post(path, { url, enhance: $('enhance').checked, ...choices(), audio: radio('audio') });
   if (data?.choose) showEpisodes(data.choose, url, path);
   else if (data) { hideEpisodes(); $('link').value = ''; }
   $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = false; btn.textContent = label;

@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -468,21 +469,62 @@ async function ifEpisodes(projectUrl) {
 // Anime4K na GPU (Vulkan/libplacebo) e re-encode em H.264 num HLS completo,
 // que o Castor entrega pra TV. O Castor lê a fonte à frente do playback, então
 // gerar sob demanda trava: pré-transcodificamos o episódio inteiro (com progresso).
+// Para começar antes de terminar, a lista já sai completa e cada pedaço que falta
+// segura a resposta até ficar pronto; assim o Castor e o player esperam sem travar.
 // Os shaders (licença MIT) ficam em ./anime4k.
 // A TV (DLNA) aceita h264 até nível 4.2 (~1080p); acima disso o Castor re-encode.
 // Limitamos a saída a 1080p pra entregar direto, sem transcode duplo.
-const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
-
 // Gravação em H.264 da mais rápida para a que roda em qualquer PC: NVIDIA, AMD, processador.
 const ENCODERS = [
-  ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high'],
-  ['-c:v', 'h264_amf', '-usage', 'transcoding', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '23', '-qp_b', '25', '-profile:v', 'high'],
-  ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high'],
+  ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high', '-forced-idr', '1'],
+  ['-c:v', 'h264_amf', '-usage', 'transcoding', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '23', '-qp_b', '25', '-profile:v', 'high', '-forced_idr', '1'],
+  ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high', '-forced-idr', '1'],
 ];
 
 export function parseGpu(log) {
   const [, name, type] = /Device \d+ selected: (.+) \((\w+)\) \(0x/.exec(log) ?? [];
   return type === 'software' ? null : name ?? 'modelo não identificado';
+}
+
+export const SEGMENT = 4; // segundos de cada pedaço do HLS
+// Começa com pelo menos 30 s prontos e só se o resto terminar com 20% de sobra antes do fim do episódio.
+export function canStart(duration, made, elapsed) {
+  return !!duration && made >= 30 && (duration - made) / (made / elapsed) <= duration * 0.8;
+}
+// O último pedaço da lista leva junto o que sobrar, porque a duração informada pela fonte não é exata.
+const segmentCount = (duration) => Math.max(1, Math.floor(duration / SEGMENT));
+export function livePlaylist(duration) {
+  const n = segmentCount(duration);
+  const segs = Array.from({ length: n }, (_, i) => `#EXTINF:${(i < n - 1 ? SEGMENT : duration - i * SEGMENT).toFixed(3)},\nseg${String(i).padStart(5, '0')}.ts\n`);
+  return `#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:${SEGMENT * 2}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n${segs.join('')}#EXT-X-ENDLIST\n`;
+}
+
+// Segundos que faltam, pelo ritmo até aqui; null enquanto não dá para saber.
+const eta = (x) => x.progress > 0 && x.startedAt ? Math.round((Date.now() - x.startedAt) / 1000 * (100 - x.progress) / x.progress) : null;
+
+// Separa as imagens JPEG que o ffmpeg manda coladas uma na outra.
+export async function* jpegs(stream) {
+  let buf = Buffer.alloc(0);
+  for await (const d of stream) {
+    buf = Buffer.concat([buf, d]);
+    for (let i; (i = buf.indexOf('ffd9ffd8', 0, 'hex')) >= 0; buf = buf.subarray(i + 2)) yield buf.subarray(0, i + 2);
+  }
+  if (buf.length) yield buf;
+}
+
+const ESRGAN_URL = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip';
+const ESRGAN_SHA = 'abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d';
+const ESRGAN_FRAMES = 240; // por vez: o programa demora 1 s para abrir, e as imagens ocupam disco
+
+function run(exe, args, opts = {}) {
+  return new Promise((resolve) => {
+    const p = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], ...opts });
+    let err = '';
+    p.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
+    p.on('error', (e) => resolve({ code: -1, err: e.message }));
+    p.on('close', (code) => resolve({ code, err }));
+    opts.onProc?.(p);
+  });
 }
 
 export class Enhancer {
@@ -552,6 +594,9 @@ export class Enhancer {
   // Upscale multipasse pra arquivo local (sem o teto de 1080p da TV): cada passe
   // do Anime4K dobra a resolução até alcançar o alvo (1080/1440/2160). O 1º passe
   // restaura as linhas; os seguintes só upsam. Sem limite de nível h264 — é pra PC.
+  label(height, fast, targetH = 1080, engine) {
+    return `${height ?? 720}p → ${targetH}p${engine === 'esrgan' ? ' · Real-ESRGAN' : fast ? ' · rápido' : ''}`;
+  }
   localUpscale(height, fast, targetH) {
     const srcH = height ?? 720;
     const capW = Math.round(targetH * 16 / 9);
@@ -562,7 +607,7 @@ export class Enhancer {
     let vf = 'hwupload,' + lp('p1.glsl');
     for (let i = 1; i < passes; i++) vf += ',' + lp('up.glsl');
     vf += ',hwdownload,format=yuv420p';
-    return { vf, passes, shaders: { 'p1.glsl': p1, 'up.glsl': up }, mode: `${srcH}p → ${targetH}p${fast ? ' · rápido' : ''}` };
+    return { vf, passes, shaders: { 'p1.glsl': p1, 'up.glsl': up }, mode: this.label(height, fast, targetH) };
   }
   // O AnimeFire entrega HLS disfarçado de .jpg (master e segmentos fMP4). O
   // ffmpeg precisa de -f hls e liberar as extensões/picky pra ler; sem isso ele
@@ -617,7 +662,7 @@ export class Enhancer {
   }
   async probe(sourceUrl, referer, hls) {
     const args = ['-v', 'error', ...this.sourceOptions(referer, hls),
-      '-show_entries', 'stream=index,codec_type,codec_name,height:stream_tags=language:format=duration', '-of', 'json', sourceUrl];
+      '-show_entries', 'stream=index,codec_type,codec_name,height,avg_frame_rate,r_frame_rate,color_space:stream_tags=language:format=duration', '-of', 'json', sourceUrl];
     const out = await new Promise((resolve, reject) => {
       const p = spawn(this.ffprobe, args, { windowsHide: true });
       let so = '', se = '';
@@ -639,7 +684,101 @@ export class Enhancer {
       duration: Number.isFinite(d) && d > 0 ? d : null,
       height: Number.isFinite(h) && h > 0 ? h : null,
       subtitle: sub ? sub.index : null,
+      fps: [video?.avg_frame_rate, video?.r_frame_rate].find((r) => /^[1-9]\d*\/[1-9]\d*$/.test(r ?? '')) ?? '24000/1001',
+      matrix: /^\w+$/.test(video?.color_space ?? '') ? video.color_space : 'unknown',
     };
+  }
+  // Baixa o programa oficial na primeira vez que alguém escolhe o Real-ESRGAN.
+  esrganExe() {
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'tools', 'realesrgan'), exe = path.join(dir, 'realesrgan-ncnn-vulkan.exe');
+    if (fs.existsSync(exe)) return Promise.resolve(exe);
+    return this._esrgan ??= (async () => {
+      const tmp = `${dir}.novo`, zip = `${dir}.zip`;
+      try {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        fs.mkdirSync(tmp, { recursive: true });
+        const got = await run('curl', ['-sL', '--fail', '--retry', '3', '-o', zip, ESRGAN_URL]);
+        if (got.code !== 0 || createHash('sha256').update(fs.readFileSync(zip)).digest('hex') !== ESRGAN_SHA) throw new Error();
+        if ((await run(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', tmp])).code !== 0) throw new Error();
+        fs.renameSync(tmp, dir);
+        return exe;
+      } catch { throw new Error('Não consegui baixar o Real-ESRGAN. Veja a internet e tente de novo, ou use o Anime4K.'); }
+      finally { this._esrgan = null; fs.rmSync(zip, { force: true }); }
+    })();
+  }
+  // Melhora `input` com o método escolhido e grava como `out` manda, dentro de `work`.
+  // onProc recebe quem tem o kill(); onProgress, os segundos já gravados.
+  async encode({ input, options = [], work, burn = '', height, fps, matrix, fast, targetH = 1080, engine, out, onProc, onProgress }) {
+    const encoder = await this.encoder();
+    const base = ['-hide_banner', '-loglevel', 'error', '-nostats'], tail = [...encoder, '-c:a', 'aac', '-b:a', '192k', '-ac', '2', ...out];
+    const bad = (err) => new Error(`Não consegui melhorar a imagem. ${err.slice(-300)}`.trim());
+    if (engine !== 'esrgan') {
+      const { vf, shaders } = this.localUpscale(height, fast, targetH);
+      for (const [name, content] of Object.entries(shaders)) fs.writeFileSync(path.join(work, name), content);
+      const args = [...base, '-nostdin', ...options, '-i', input, '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
+        '-vf', vf + burn, '-map', '0:v:0', '-map', '0:a:0?', ...tail, '-progress', 'pipe:1'];
+      const { code, err } = await run(this.ffmpeg, args, { cwd: work, stdio: ['ignore', 'pipe', 'pipe'], onProc: (p) => {
+        let buf = '';
+        p.stdout.on('data', (d) => {
+          const lines = (buf += d).split('\n');
+          buf = lines.pop();
+          for (const l of lines) { const m = /^out_time_us=(\d+)/.exec(l); if (m) onProgress(+m[1] / 1e6); }
+        });
+        onProc(p);
+      } });
+      if (code !== 0) throw bad(err);
+      return;
+    }
+    // Real-ESRGAN: ffmpeg solta as imagens, o programa melhora um lote por vez e outro ffmpeg grava.
+    const exe = await this.esrganExe();
+    const [n, d] = fps.split('/'), perSecond = n / d;
+    const scale = Math.min(4, Math.max(2, Math.ceil(targetH / (height ?? 720))));
+    const procs = new Set();
+    let killed = false;
+    const track = (p) => { procs.add(p); p.on('close', () => procs.delete(p)); if (killed) p.kill(); };
+    const kill = () => { killed = true; for (const p of procs) p.kill(); };
+    onProc({ kill });
+    let dec, frames = 0, tile = ['-t', '1000'], batch = [];
+    const reading = run(this.ffmpeg, [...base, '-nostdin', '-i', input, '-map', '0:v:0', '-r', fps, '-fps_mode', 'cfr', '-pix_fmt', 'yuvj420p', '-c:v', 'mjpeg', '-q:v', '2', '-f', 'image2pipe', 'pipe:1'],
+      { stdio: ['ignore', 'pipe', 'pipe'], onProc: (p) => { dec = p; track(p); } });
+    let enc;
+    const writing = run(this.ffmpeg, [...base, '-f', 'image2pipe', '-c:v', 'mjpeg', '-framerate', fps, '-i', 'pipe:0', '-i', input,
+      '-vf', `scale=w='min(iw,${Math.round(targetH * 16 / 9)})':h='min(ih,${targetH})':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos:in_range=full:out_range=tv,format=yuv420p,setparams=colorspace=${matrix}${burn}`,
+      '-map', '0:v:0', '-map', '1:a:0?', ...tail], { cwd: work, stdio: ['pipe', 'ignore', 'pipe'], onProc: (p) => { enc = p; track(p); } });
+    enc.stdin.on('error', () => {}); // o motivo vem no código de saída
+    const src = path.join(work, 'antes'), dst = path.join(work, 'depois');
+    const flush = async () => {
+      if (!batch.length) return;
+      const done = () => fs.readdirSync(dst).length === batch.length;
+      let last;
+      do {
+        for (const x of [src, dst]) { fs.rmSync(x, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); fs.mkdirSync(x); }
+        batch.forEach((b, i) => fs.writeFileSync(path.join(src, `${String(i).padStart(4, '0')}.jpg`), b));
+        last = await run(exe, ['-i', src, '-o', dst, '-n', 'realesr-animevideov3', '-s', String(scale), '-f', 'jpg', '-j', '2:2:4', ...tile], { onProc: track });
+        if (killed) throw new Error('Cancelado.');
+        if (last.code === 0 && done() && !/failed/i.test(last.err)) break;
+        if (!tile.length) throw bad(last.err);
+        tile = []; // faltou memória na placa: deixa o programa escolher blocos menores
+      } while (true);
+      for (const f of fs.readdirSync(dst).sort()) {
+        if (enc.exitCode != null) throw bad((await writing).err);
+        if (!enc.stdin.write(fs.readFileSync(path.join(dst, f)))) await Promise.race([once(enc.stdin, 'drain').catch(() => {}), writing]);
+      }
+      onProgress((frames += batch.length) / perSecond);
+      batch = [];
+    };
+    try {
+      for await (const img of jpegs(dec.stdout)) { batch.push(img); if (batch.length === ESRGAN_FRAMES) await flush(); }
+      const read = await reading;
+      if (read.code !== 0 || !frames && !batch.length) throw bad(read.err);
+      await flush();
+      enc.stdin.end();
+      const { code, err } = await writing;
+      if (killed || code !== 0) throw bad(err);
+    } finally {
+      kill();
+      for (const x of [src, dst]) fs.rmSync(x, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
   }
   // Fansub (MKV) traz legenda soft + fontes embutidas. Extraímos as duas pra
   // queimar a legenda com o typesetting certo durante o transcode.
@@ -663,7 +802,7 @@ export class Enhancer {
     } catch {}
     return null;
   }
-  async prepare(sourceUrl, { referer, format, queued, fast, cacheKey, cancelled } = {}) {
+  async prepare(sourceUrl, { referer, format, queued, fast, quality = 1080, engine, cacheKey, cancelled } = {}) {
     const id = randomBytes(8).toString('hex');
     if (cacheKey) {
       const dir = path.join(this.cacheDir, cacheKey);
@@ -671,11 +810,12 @@ export class Enhancer {
       if (meta) {
         // Caches antigos guardavam o modo como letra (A/B/C); converte pra altura.
         const height = meta.height ?? { A: 1080, B: 720, C: 480 }[meta.mode];
-        const mode = this.modeLabel(height, fast);
+        const mode = this.label(height, fast, quality, engine);
         const session = { id, dir, proc: null, sourceUrl, mode, phase: 'ready', progress: 100, duration: meta.duration, queued: !!queued, cached: true };
         this.sessions.set(id, session);
         this.current = id;
-        return { id, session, done: Promise.resolve({ id, url: this.url(id), duration: meta.duration, mode }) };
+        const done = Promise.resolve({ id, url: this.url(id), duration: meta.duration, mode });
+        return { id, session, started: done, done };
       }
     }
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
@@ -689,80 +829,72 @@ export class Enhancer {
     const dropSource = () => { if (sourceTmp) { try { fs.unlinkSync(sourceTmp); } catch {} } };
     // shortcut: desistir não interrompe o download da fonte, só o descarta no fim; se pesar na rede, matar o curl.
     const check = () => { if (cancelled?.()) throw new Error('Cancelado.'); };
-    let duration, height, mode, encoder, dir, session, burn = '';
+    let duration, height, fps, matrix, dir, session, burn = '', options = this.sourceOptions(referer, hls);
+    let mode;
     try {
       check();
       const info = await this.probe(input, referer, hls);
-      ({ duration, height } = info);
-      const chain = this.chainFor(height, fast);
-      mode = chain.mode;
-      encoder = await this.encoder();
+      ({ duration, height, fps, matrix } = info);
+      mode = this.label(height, fast, quality, engine);
+      await this.encoder();
       check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
       dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
       if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); fs.mkdirSync(dir, { recursive: true }); }
-      fs.writeFileSync(path.join(dir, 'anime4k.glsl'), chain.shader);
-      session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, duration, queued: !!queued, cached: !!cacheKey };
+      session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, startedAt: Date.now(), made: 0, duration, queued: !!queued, cached: !!cacheKey };
       this.sessions.set(id, session);
       this.current = id;
       if (info.subtitle != null && await this.extractSubtitles(input, referer, hls, dir, info.subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
+      check();
+      if (hls && engine === 'esrgan') { // leva horas: guarda a fonte antes que o link do site vença
+        sourceTmp = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.mkv`);
+        const { code, err } = await run(this.ffmpeg, ['-loglevel', 'error', '-nostdin', ...options, '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-y', sourceTmp], { onProc: (p) => { session.proc = p; } });
+        check();
+        if (code !== 0) throw new Error(`Não consegui baixar o vídeo da fonte. ${err.slice(-200)}`.trim());
+        input = sourceTmp;
+      }
+      if (sourceTmp) options = this.sourceOptions(referer, false);
       check();
     } catch (e) {
       dropSource();
       this.stop(id);
       throw e;
     }
-    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
-      ...this.sourceOptions(referer, hls), '-i', input,
-      '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
-      '-vf', A4K_FILTER + burn,
-      '-map', '0:v:0', '-map', '0:a:0?',
-      ...encoder,
-      '-g', '96', '-keyint_min', '96',
-      '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
-      '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_playlist_type', 'vod',
-      '-hls_flags', 'independent_segments', '-hls_segment_filename', 'seg%05d.ts', 'index.m3u8',
-      '-progress', 'pipe:1'];
-    const proc = spawn(this.ffmpeg, args, { cwd: dir, windowsHide: true });
-    session.proc = proc;
-    const err = { tail: '' };
-    proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
-    let pbuf = '';
-    proc.stdout.on('data', (d) => {
-      pbuf += d;
-      let i;
-      while ((i = pbuf.indexOf('\n')) >= 0) {
-        const line = pbuf.slice(0, i); pbuf = pbuf.slice(i + 1);
-        const m = /^out_time_us=(\d+)/.exec(line);
-        if (m && duration) session.progress = Math.min(99, Math.round(+m[1] / 1e6 / duration * 100));
+    const playlist = path.join(dir, 'index.m3u8');
+    const work = this.encode({ input, options, work: dir, burn, height, fps, matrix, fast, targetH: quality, engine,
+      out: ['-force_key_frames', `expr:gte(t,n_forced*${SEGMENT})`,
+        '-f', 'hls', '-hls_time', String(SEGMENT), '-hls_list_size', '0', '-hls_playlist_type', 'vod',
+        '-hls_flags', 'independent_segments+temp_file', '-hls_segment_filename', 'seg%05d.ts', 'index.m3u8'],
+      onProc: (p) => { session.proc = p; if (session.stopped) p.kill(); },
+      onProgress: (secs) => { if (duration) session.progress = Math.min(99, Math.round(secs / duration * 100)); } });
+    const result = { id, url: this.url(id), duration, mode };
+    const done = work.then(() => {
+      const text = fs.existsSync(playlist) ? fs.readFileSync(playlist, 'utf8') : '';
+      if (!text.includes('#EXT-X-ENDLIST')) throw new Error('Não consegui melhorar a imagem.');
+      const total = [...text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + parseFloat(m[1]), 0);
+      if (duration && total < duration * 0.9) throw new Error(`Não consegui melhorar a imagem. vídeo incompleto (${total.toFixed(0)}s de ${duration.toFixed(0)}s)`);
+      dropSource();
+      session.phase = 'ready';
+      session.progress = 100;
+      if (cacheKey) {
+        try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, height })); } catch {}
+        this.evictCache();
       }
+      return result;
+    }).catch((e) => { dropSource(); this.stop(id); throw e; });
+    done.catch(() => {});
+    // Pronto para assistir antes do fim, com a folga do canStart; no pior caso, junto com o done.
+    const started = new Promise((resolve, reject) => {
+      const timer = setInterval(() => { if (canStart(duration, this.ready(session), (Date.now() - session.startedAt) / 1000)) { clearInterval(timer); resolve(result); } }, 500);
+      done.then(resolve, reject).finally(() => clearInterval(timer));
     });
-    const done = new Promise((resolve, reject) => {
-      let settled = false;
-      const fail = () => { if (settled) return; settled = true; dropSource(); this.stop(id); reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim())); };
-      proc.on('error', (e) => { err.tail = e.message; fail(); });
-      proc.on('close', (code) => {
-        if (settled) return;
-        const playlist = path.join(dir, 'index.m3u8');
-        if (code !== 0 || !fs.existsSync(playlist) || !fs.readFileSync(playlist, 'utf8').includes('#EXT-X-ENDLIST')) { fail(); return; }
-        const total = [...fs.readFileSync(playlist, 'utf8').matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + parseFloat(m[1]), 0);
-        if (duration && total < duration * 0.9) { err.tail = `vídeo incompleto (${total.toFixed(0)}s de ${duration.toFixed(0)}s)`; fail(); return; }
-        settled = true;
-        dropSource();
-        session.phase = 'ready';
-        session.progress = 100;
-        if (cacheKey) {
-          try { fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ duration, height })); } catch {}
-          this.evictCache();
-        }
-        resolve({ id, url: this.url(id), duration, mode });
-      });
-    });
-    return { id, session, done };
+    started.catch(() => {});
+    return { id, session, started, done };
   }
   stop(id = this.current) {
     const session = id && this.sessions.get(id);
     if (!session) return;
     this.sessions.delete(session.id);
+    session.stopped = true;
     if (this.current === session.id) this.current = null;
     try { session.proc?.kill(); } catch {}
     // Cache persiste entre reproduções; só o diretório temporário (sem cache) é
@@ -771,6 +903,7 @@ export class Enhancer {
       try { fs.rmSync(session.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
     }
   }
+  // Guarda 5 de cada método: os do Anime4K não podem apagar os do Real-ESRGAN, que levam horas.
   evictCache() {
     const MAX = 5;
     let entries;
@@ -778,7 +911,16 @@ export class Enhancer {
     const inUse = new Set([...this.sessions.values()].map((s) => s.dir));
     const list = entries.map((e) => { const p = path.join(this.cacheDir, e.name); let mt = 0; try { mt = fs.statSync(p).mtimeMs; } catch {} return { p, mt }; })
       .filter((x) => !inUse.has(x.p)).sort((a, b) => b.mt - a.mt);
-    for (const x of list.slice(MAX)) { try { fs.rmSync(x.p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {} }
+    const slow = (x) => x.p.endsWith('-r');
+    for (const x of [...list.filter(slow).slice(MAX), ...list.filter((x) => !slow(x)).slice(MAX)]) { try { fs.rmSync(x.p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch {} }
+  }
+  // Fechar no meio deixa o episódio baixado e a melhoria pela metade; só o que tem meta.json terminou.
+  cleanLeftovers(temp) {
+    const remove = (p) => { try { fs.rmSync(p, { recursive: true, force: true }); } catch {} };
+    const list = (dir) => { try { return fs.readdirSync(dir).map((name) => path.join(dir, name)); } catch { return []; } };
+    const inUse = new Set([...this.sessions.values()].map((s) => s.dir));
+    for (const p of list(temp)) if (path.basename(p).startsWith('senpaicast-src-')) remove(p);
+    for (const p of list(this.cacheDir)) if (!inUse.has(p) && !fs.existsSync(path.join(p, 'meta.json'))) remove(p);
   }
   clearCache() {
     const inUse = new Set([...this.sessions.values()].map((s) => s.dir));
@@ -809,6 +951,28 @@ export class Enhancer {
     if (!session || !/^(index\.m3u8|seg\d{5}\.ts)$/.test(name)) return null;
     const file = path.join(session.dir, name);
     return fs.existsSync(file) ? file : null;
+  }
+  // Segundos já melhorados. O ffmpeg só dá o nome final ao pedaço quando ele está completo.
+  ready(session) {
+    if (session.phase === 'ready') return session.duration;
+    while (fs.existsSync(path.join(session.dir, `seg${String(session.made).padStart(5, '0')}.ts`))) session.made++;
+    return session.made * SEGMENT;
+  }
+  // O que a TV e o player pedem. Pedaço que ainda não existe segura a resposta até ficar pronto.
+  async serve(id, name) {
+    const session = this.sessions.get(id);
+    if (!session) return null;
+    if (name === 'ready') return JSON.stringify({ seconds: this.ready(session), done: session.phase === 'ready' });
+    if (name === 'index.m3u8' && session.phase === 'transcoding' && session.duration) session.live = true;
+    if (name === 'index.m3u8' && session.live) return livePlaylist(session.duration);
+    const i = parseInt(name.slice(3), 10), last = session.live && i === segmentCount(session.duration) - 1;
+    while (session.live && session.phase === 'transcoding' && (last || this.ready(session) <= i * SEGMENT)) {
+      if (session.stopped) return null;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const parts = [];
+    for (let k = i, f = this.file(id, name); f; f = last ? this.file(id, `seg${String(++k).padStart(5, '0')}.ts`) : null) parts.push(fs.readFileSync(f));
+    return parts.length ? Buffer.concat(parts) : null;
   }
 }
 
@@ -860,14 +1024,14 @@ export class LocalEnhancer {
     const up = path.dirname(resolved);
     return { path: resolved, name: path.basename(resolved) || resolved, parent: up === resolved ? null : up, drives: [], shortcuts, dirs, files };
   }
-  add(filePath, fast, quality) {
+  add(filePath, fast, quality, engine) {
     if (!this.enhancer) throw new Error('A melhoria de imagem não está disponível.');
     if (typeof filePath !== 'string' || !LOCAL_VIDEO_EXT.test(filePath)) throw new Error('Escolha um arquivo de vídeo.');
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Arquivo não encontrado.');
     const targetH = [1080, 1440, 2160].includes(+quality) ? +quality : 1080;
     const outPath = path.join(path.dirname(resolved), this.outputDirName, `${path.basename(resolved, path.extname(resolved))}.mp4`);
-    const job = { id: randomBytes(6).toString('hex'), name: path.basename(resolved), path: resolved, outPath, fast: !!fast, targetH, phase: 'queued', progress: 0, mode: null, error: null, proc: null };
+    const job = { id: randomBytes(6).toString('hex'), name: path.basename(resolved), path: resolved, outPath, fast: !!fast, targetH, engine, phase: 'queued', progress: 0, mode: null, error: null, proc: null };
     this.jobs.push(job);
     this.pump();
     return job.id;
@@ -901,46 +1065,18 @@ export class LocalEnhancer {
     let work = null;
     try {
       job.phase = 'transcoding';
-      const { duration, height, subtitle } = await enh.probe(job.path, null, false);
-      const { vf, shaders, mode } = enh.localUpscale(height, job.fast, job.targetH ?? 1080);
-      job.mode = mode;
+      job.startedAt = Date.now();
+      const { duration, height, subtitle, fps, matrix } = await enh.probe(job.path, null, false);
+      job.mode = enh.label(height, job.fast, job.targetH, job.engine);
       work = fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-local-'));
-      for (const [name, content] of Object.entries(shaders)) fs.writeFileSync(path.join(work, name), content);
       let burn = '';
       if (subtitle != null && await enh.extractSubtitles(job.path, null, false, work, subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
-      const encoder = await enh.encoder();
       check();
       fs.mkdirSync(path.dirname(job.outPath), { recursive: true });
-      const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-nostats',
-        '-i', job.path,
-        '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
-        '-vf', vf + burn,
-        '-map', '0:v:0', '-map', '0:a:0?',
-        ...encoder,
-        '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
-        '-movflags', '+faststart', '-f', 'mp4', '-y', partial,
-        '-progress', 'pipe:1'];
-      await new Promise((resolve, reject) => {
-        const proc = spawn(this.ffmpeg, args, { cwd: work, windowsHide: true });
-        job.proc = proc;
-        const err = { tail: '' };
-        proc.stderr.on('data', (d) => { err.tail = (err.tail + d).slice(-4000); });
-        let pbuf = '';
-        proc.stdout.on('data', (d) => {
-          pbuf += d;
-          let i;
-          while ((i = pbuf.indexOf('\n')) >= 0) {
-            const line = pbuf.slice(0, i); pbuf = pbuf.slice(i + 1);
-            const m = /^out_time_us=(\d+)/.exec(line);
-            if (m && duration) job.progress = Math.min(99, Math.round(+m[1] / 1e6 / duration * 100));
-          }
-        });
-        proc.on('error', (e) => reject(new Error(e.message)));
-        proc.on('close', (code) => {
-          if (code !== 0 || !fs.existsSync(partial)) reject(new Error(`Não consegui melhorar a imagem. ${err.tail.slice(-300)}`.trim()));
-          else resolve();
-        });
-      });
+      await enh.encode({ input: job.path, work, burn, height, fps, matrix, fast: job.fast, targetH: job.targetH, engine: job.engine,
+        out: ['-movflags', '+faststart', '-f', 'mp4', '-y', partial],
+        onProc: (p) => { job.proc = p; if (job.phase === 'cancelled') p.kill(); },
+        onProgress: (secs) => { if (duration) job.progress = Math.min(99, Math.round(secs / duration * 100)); } });
       check();
       fs.renameSync(partial, job.outPath);
       job.phase = 'ready';
@@ -954,7 +1090,7 @@ export class LocalEnhancer {
     }
   }
   status() {
-    return this.jobs.map((j) => ({ id: j.id, name: j.name, path: j.path, outPath: j.outPath, fast: j.fast, phase: j.phase, progress: j.progress, mode: j.mode, error: j.error }));
+    return this.jobs.map((j) => ({ id: j.id, name: j.name, path: j.path, outPath: j.outPath, fast: j.fast, phase: j.phase, progress: j.progress, eta: j.phase === 'transcoding' ? eta(j) : null, mode: j.mode, error: j.error }));
   }
 }
 
@@ -991,11 +1127,12 @@ export async function resolveLink(link, episode, audio) {
 
 // Chave estável do cache: o stream resolvido pode ter token que expira, então
 // indexamos pelo link + episódio + modo rápido (não pela URL do stream).
-export function cacheKeyFor(link, episode, fast, audio) {
+export function cacheKeyFor(link, episode, fast, audio, quality = 1080, engine) {
   // Dublado é o padrão (mantém a chave legada); legendado ganha sufixo próprio pra
   // não reaproveitar o transcode de uma faixa na outra (áudio/hardsub diferentes).
   const leg = audio === 'legendado' ? '|legendado' : '';
-  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}${leg}`).digest('hex').slice(0, 32);
+  const q = quality === 1080 ? '' : `|${quality}`; // 1080p é o padrão e também mantém a chave antiga
+  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}${leg}${q}`).digest('hex').slice(0, 32) + (engine === 'esrgan' ? '-r' : '');
 }
 
 // Enquanto um episódio toca, o próximo já transcodifica em background; quando o
@@ -1007,6 +1144,8 @@ export class Queue {
     this.items = [];
     this.preparing = null; // o próximo da fila, em segundo plano
     this.job = null; // o que vai para a TV assim que ficar pronto
+    this.finishing = new Set(); // já passando, com o resto ainda sendo melhorado
+    this.watching = null; // sessão aberta no player do PC
     this.advancing = false;
     this.autoPlay = true;
     this.pending = null;
@@ -1024,15 +1163,17 @@ export class Queue {
   // Começa um preparo do qual dá para desistir em qualquer etapa (baixando, lendo ou gravando).
   prepare(item, queued = false) {
     const job = { item, queued, cancelled: false, id: null, session: null, error: null };
+    job.started = new Promise((resolve) => { job.start = resolve; });
     job.done = new Promise((resolve, reject) => {
       job.cancel = () => {
         job.cancelled = true;
         if (job.id) this.enhancer.stop(job.id);
         reject(new Error('Cancelado.'));
       };
-      this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued, fast: item.fast, cacheKey: item.cacheKey, cancelled: () => job.cancelled })
-        .then(({ id, done }) => {
+      this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued, fast: item.fast, quality: item.quality, engine: item.engine, cacheKey: item.cacheKey, cancelled: () => job.cancelled })
+        .then(({ id, started, done }) => {
           job.id = id;
+          started?.then(job.start, () => {});
           if (job.cancelled) this.enhancer.stop(id);
           this.showProgress(job);
           return done;
@@ -1041,6 +1182,22 @@ export class Queue {
     });
     job.done.catch(() => {});
     return job;
+  }
+  // Espera o episódio inteiro ou, se pediram, só a folga para começar. O resto termina em segundo plano.
+  async waitFor(job, watching = false) {
+    const session = await (job.item.live ? Promise.race([job.started, job.done]) : job.done);
+    if (job.session || job === this.preparing) return session;
+    job.watching = watching;
+    this.finishing.add(job);
+    job.done.catch((e) => {
+      if (job.cancelled) return;
+      if (this.pending?.session.id === session.id) this.pending = null;
+      const c = this.castor.cast;
+      if (!watching && (c?.enhanceId !== session.id || c.phase === 'ended')) return; // pararam ou trocaram de episódio
+      this.error = `A melhoria parou no meio. ${e.message}`;
+      if (!watching) c.phase = 'failed';
+    }).finally(() => { this.finishing.delete(job); this.kick(); });
+    return session;
   }
   // O preparo do próximo vira a barra de progresso principal quando chega a vez dele.
   showProgress(job) {
@@ -1052,7 +1209,8 @@ export class Queue {
     job.queued = false;
     this.showProgress(job);
     try {
-      const session = await job.done;
+      const session = await this.waitFor(job);
+      job.session ??= session;
       if (this.autoPlay) await this.cast(job.item, session);
       else this.pending = { info: job.item, session };
       // Desistiu enquanto a TV abria o vídeo.
@@ -1066,12 +1224,13 @@ export class Queue {
     catch (e) { if (!job.cancelled) throw e; }
     finally { this.kick(); }
   }
-  // Melhora e devolve o arquivo para o player do app, sem mexer na TV nem na fila.
+  // Melhora e devolve o que o player do app abre, sem mexer na TV nem na fila.
   async watch(info) {
     if (this.job) {
       if (this.job === this.preparing) this.preparing = null;
       this.job.cancel();
     }
+    this.stopWatching();
     // Se o próximo da fila é o mesmo episódio, aproveita o preparo dele.
     const next = this.preparing;
     const job = next && !next.error && next.item.cacheKey === info.cacheKey ? next : this.prepare(info);
@@ -1080,11 +1239,13 @@ export class Queue {
     job.queued = false;
     this.showProgress(job);
     try {
-      const { id } = await job.done;
-      const file = path.join(this.enhancer.sessions.get(id).dir, 'index.m3u8');
-      if (job !== this.preparing) this.enhancer.stop(id); // o arquivo fica no cache
+      const { id, url } = await this.waitFor(job, true);
+      const session = this.enhancer.sessions.get(id);
       this.onCast?.(info);
-      return file;
+      // shortcut: a sessão fica aberta até o próximo Assistir no PC; se pesar, o player avisa ao fechar.
+      if (session.phase === 'transcoding') { if (job !== this.preparing) this.watching = id; return url; }
+      if (job !== this.preparing) this.enhancer.stop(id); // o arquivo fica no cache
+      return path.join(session.dir, 'index.m3u8');
     } catch (e) {
       if (!job.cancelled) throw e;
       return null;
@@ -1092,6 +1253,14 @@ export class Queue {
       if (this.job === job) this.job = null;
       this.kick();
     }
+  }
+  // Desiste do que ainda está sendo melhorado para o player do PC. Devolve se havia algo.
+  stopWatching() {
+    const jobs = [...this.finishing].filter((j) => j.watching);
+    for (const j of jobs) j.cancel();
+    if (this.watching) this.enhancer.stop(this.watching);
+    this.watching = null;
+    return jobs.length > 0;
   }
   async startPending() {
     if (!this.pending) return false;
@@ -1112,7 +1281,7 @@ export class Queue {
     if (!c || c.phase === 'ended' || c.phase === 'failed') this.advance();
   }
   pump() {
-    if (this.preparing || this.job || !this.items.length || !this.enhancer) return;
+    if (this.preparing || this.job || this.finishing.size || !this.items.length || !this.enhancer) return;
     this.preparing = this.prepare(this.items[0], true);
   }
   // Pula o episódio atual e entra o próximo da fila na hora. Se o próximo ainda
@@ -1128,7 +1297,7 @@ export class Queue {
   // Episódio que não dá para preparar é pulado, com aviso. Se quem falhou foi a TV,
   // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder.
   async advance(propagateError = false) {
-    if (this.advancing || this.job || this.pending || !this.items.length || !this.enhancer) return;
+    if (this.advancing || this.job || this.pending || !this.items.length || !this.enhancer || [...this.finishing].some((j) => j.watching)) return;
     this.advancing = true;
     let failure = null;
     try {
@@ -1178,7 +1347,7 @@ export class Queue {
     this.job = null;
     this.clear();
     job?.cancel();
-    return !!job;
+    return this.stopWatching() || !!job;
   }
   status() {
     return this.items.map((it) => {
@@ -1189,6 +1358,15 @@ export class Queue {
         progress: prep?.session ? 100 : (sess?.progress ?? 0), error: prep?.error ?? null };
     });
   }
+}
+
+// O que a tela pediu, já conferido. O Castor reduz tudo para 1080p na TV; melhorar além disso só gastaria tempo.
+export function queueItem(link, body, { streamUrl, referer, format }, tv) {
+  const engine = body.engine === 'esrgan' ? 'esrgan' : 'anime4k', fast = !!body.fast && engine === 'anime4k';
+  const asked = [720, 1080, 1440, 2160].includes(+body.quality) ? +body.quality : 1080, quality = tv ? Math.min(asked, 1080) : asked;
+  return { link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast, quality, engine,
+    live: !!body.live && engine === 'anime4k', // o Real-ESRGAN é lento demais para passar enquanto melhora
+    audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, fast, body.audio, quality, engine) };
 }
 
 // ---------- HTTP ----------
@@ -1255,13 +1433,13 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
     if (url === '/favicon.ico') return send(204, '');
     // HLS local do Anime4K (já completo): o Castor (no mesmo PC) busca playlist e
     // segmentos. O nome é validado por regex, então não há path traversal.
-    const hls = /^\/hls\/([a-f0-9]{16})\/(index\.m3u8|seg\d{5}\.ts)$/.exec(url);
+    const hls = /^\/hls\/([a-f0-9]{16})\/(index\.m3u8|seg\d{5}\.ts|ready)$/.exec(url);
     if (req.method === 'GET' && hls) {
-      const file = enhancer?.file(hls[1], hls[2]);
-      if (!file) return send(404, '');
-      const type = hls[2].endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
+      const data = await enhancer?.serve(hls[1], hls[2]);
+      if (!data) return send(404, '');
+      const type = hls[2] === 'ready' ? 'application/json' : hls[2].endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
-      return res.end(fs.readFileSync(file));
+      return res.end(data);
     }
     try {
       if (url.startsWith('/api/')) {
@@ -1274,10 +1452,12 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         if (!auth.configured) return send(200, JSON.stringify({ setup: isLocalSocket(req) ? 'here' : 'on-pc' }));
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
         castor.tickEnhance?.();
-        const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued);
-        const enhancing = main ? { progress: main.progress, mode: main.mode } : queue?.job ? { progress: 0, mode: null } : null;
+        const main = enhancer && [...enhancer.sessions.values()].find((s) => s.phase === 'transcoding' && !s.queued && s.id !== castor.cast?.enhanceId);
+        const onTv = enhancer?.sessions.get(castor.cast?.enhanceId);
+        const finishing = onTv?.phase === 'transcoding' ? { progress: onTv.progress, ready: enhancer.ready(onTv) } : null; // a TV já passa, o resto ainda melhora
+        const enhancing = main ? { progress: main.progress, mode: main.mode, eta: eta(main) } : queue?.job ? { progress: 0, mode: null } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, hardware: enhancer?.hardware ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, finishing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, hardware: enhancer?.hardware ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method === 'GET' && url === '/api/local/list') {
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
@@ -1306,7 +1486,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const resolved = await resolveLink(link, body.episode, body.audio);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) });
+        queue.add(queueItem(link, body, resolved, true));
         return send(200, JSON.stringify({ ok: true, queued: true }));
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
@@ -1322,7 +1502,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (url === '/api/history/clear') { history.clear(); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/local/enhance') {
         if (!local) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
-        const id = local.add(body.path, body.fast, body.quality);
+        const id = local.add(body.path, body.fast, body.quality, body.engine === 'esrgan' ? 'esrgan' : 'anime4k');
         return send(200, JSON.stringify({ ok: true, id }));
       }
       if (url === '/api/local/cancel') { local?.cancel(body.id); return send(200, JSON.stringify({ ok: true })); }
@@ -1335,11 +1515,11 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         history.link(link);
         const resolved = await resolveLink(link, body.episode, body.audio);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
-        const { streamUrl, delivery, referer, format } = resolved;
+        const { streamUrl, delivery } = resolved;
         if (body.enhance || action === 'watch') {
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          const item = { link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) };
+          const item = queueItem(link, body, resolved, action === 'cast');
           if (action === 'watch') return send(200, JSON.stringify({ ok: true, file: await queue.watch(item) }));
           await queue.playNow(item);
         } else {
@@ -1366,6 +1546,8 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         }
         if (!Number.isFinite(position) || position < 0) throw new HttpError(400, 'Posição inválida.');
         if (c?.duration != null) position = Math.min(position, c.duration);
+        const making = enhancer?.sessions.get(c?.enhanceId);
+        if (making?.phase === 'transcoding') position = Math.min(position, Math.max(0, enhancer.ready(making) - 2 * SEGMENT)); // só até onde já foi melhorado
         await castor.control('seek', position);
       } else {
         const playing = castor.cast && castor.cast.phase !== 'ended' && castor.cast.phase !== 'failed';
@@ -1396,6 +1578,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.exit(1);
   });
   server.listen(PORT, HOST, () => {
+    enhancer.cleanLeftovers(os.tmpdir()); // com a porta aberta, não há outro Senpai Cast usando esses arquivos
     console.log(`Senpai Cast no ar: http://localhost:${PORT}`);
     console.log('No celular, use o endereço que o Castor mostra na rede (porta ' + PORT + ').');
   });

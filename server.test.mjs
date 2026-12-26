@@ -1,11 +1,11 @@
 // Rodar: node --test
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -505,7 +505,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
 
   // Link de arquivo direto com melhoria: HLS local vai pro Castor com SERVE.
   assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', enhance: true })).status, 200);
-  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false, cacheKey: cacheKeyFor('https://a.com/v.mp4', undefined, false) }]);
+  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false, quality: 1080, engine: 'anime4k', cacheKey: cacheKeyFor('https://a.com/v.mp4', undefined, false) }]);
   assert.deepEqual(calls.at(-1), ['cast', 'https://a.com/v.mp4', `http://127.0.0.1:8090/hls/${id}/index.m3u8`,
     { delivery: 'DELIVERY_SERVE', enhanceId: id, enhanceMode: '480p', duration: 1440 }]);
 
@@ -689,7 +689,7 @@ test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limp
     assert.equal(session.proc, null);
     const r = await done;
     assert.equal(r.duration, 123);
-    assert.equal(r.mode, '480p');
+    assert.equal(r.mode, '480p → 1080p');
     assert.equal(enh.cacheInfo().count, 1);
 
     enh.stop(session.id);
@@ -704,7 +704,7 @@ test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limp
     writeFileSync(path.join(entry2, 'meta.json'), JSON.stringify({ duration: 123, height: 720 }));
     writeFileSync(path.join(entry2, 'index.m3u8'), '#EXTM3U\n#EXT-X-ENDLIST\n');
     const hit2 = await enh.prepare('https://x/v.mkv', { cacheKey: key2, fast: true });
-    assert.equal((await hit2.done).mode, '720p · rápido');
+    assert.equal((await hit2.done).mode, '720p → 1080p · rápido');
     enh.stop(hit2.session.id);
     assert.equal(enh.clearCache(), 1);
   } finally { rmSync(cacheDir, { recursive: true, force: true }); }
@@ -979,4 +979,93 @@ test('LocalEnhancer: falhar ou cancelar no início preserva a cópia que já exi
     assert.equal(local.jobs.at(-1).phase, 'cancelled');
     assert.equal(readFileSync(out, 'utf8'), 'cópia boa');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('começar antes do fim: espera uma folga que dure até o episódio acabar', () => {
+  assert.equal(canStart(1440, 28, 10), false); // menos de 30 s prontos
+  assert.equal(canStart(1440, 32, 21), true); // 1,5x o tempo real
+  assert.equal(canStart(1440, 60, 60), false); // no ritmo do vídeo, a TV alcançaria
+  assert.equal(canStart(1440, 300, 300), true);
+  assert.equal(canStart(null, 300, 10), false);
+});
+
+test('começar antes do fim: a lista sai completa e o pedaço que falta espera', async () => {
+  assert.equal(livePlaylist(13.5).match(/seg\d{5}\.ts/g).length, 3);
+  assert.match(livePlaylist(13.5), /#EXTINF:5\.500,\nseg00002\.ts\n#EXT-X-ENDLIST/);
+  const work = mkdtempSync(path.join(tmpdir(), 'senpaicast-live-'));
+  try {
+    const enh = new Enhancer({ port: 8090 });
+    const session = { id: 'x', dir: work, phase: 'transcoding', duration: 9, made: 0 };
+    enh.sessions.set('x', session);
+    const seg = (n) => writeFileSync(path.join(work, `seg0000${n}.ts`), String(n));
+    seg(0);
+    assert.equal(String(await enh.serve('x', 'index.m3u8')), livePlaylist(9));
+    assert.equal(String(await enh.serve('x', 'seg00000.ts')), '0');
+    assert.deepEqual(JSON.parse(await enh.serve('x', 'ready')), { seconds: 4, done: false });
+    const last = enh.serve('x', 'seg00001.ts');
+    seg(1); seg(2);
+    assert.equal(await Promise.race([last, pause(300)]), undefined);
+    session.phase = 'ready';
+    assert.equal(String(await last), '12'); // o último leva a sobra
+    session.phase = 'transcoding'; session.made = 1;
+    const given = enh.serve('x', 'seg00001.ts');
+    enh.stop('x');
+    assert.equal(await given, null);
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});
+
+test('começar antes do fim: a TV toca, a fila espera a placa e a falha no meio aparece', async () => {
+  const { castor, enhancer, q, played, prepared } = fakes();
+  let finish, breakIt;
+  const prepare = enhancer.prepare;
+  enhancer.prepare = async function (url, opts) {
+    if (!url.startsWith('vivo')) return prepare.call(this, url, opts);
+    this.sessions.set(url, { id: url, phase: 'transcoding', progress: 0 });
+    const r = { id: url, url, duration: 99, mode: 'x' };
+    return { id: url, started: Promise.resolve(r), done: new Promise((ok, no) => { finish = () => ok(r); breakIt = () => no(new Error('caiu')); }) };
+  };
+  await q.playNow({ ...ep('vivo1'), live: true });
+  q.add(ep('ep2'));
+  await pause(10);
+  assert.deepEqual([played, prepared], [['vivo1'], []]);
+  finish(); await pause(10);
+  assert.deepEqual(prepared, ['ep2']);
+  q.clear();
+  await q.playNow({ ...ep('vivo2'), live: true });
+  breakIt(); await pause(10);
+  assert.equal(castor.cast.phase, 'failed');
+  assert.match(q.error, /parou no meio.*caiu/);
+  assert.equal(await q.watch({ ...ep('vivo3'), live: true }), 'vivo3');
+  assert.equal(q.cancelAll(), true);
+});
+
+test('pedido: na TV vai até 1080p, e o Real-ESRGAN nunca começa antes do fim', () => {
+  const make = (body, tv) => queueItem('l', body, { streamUrl: 's' }, tv);
+  assert.equal(make({ quality: 2160 }, true).quality, 1080);
+  assert.equal(make({ quality: 2160 }, false).quality, 2160);
+  assert.equal(make({ quality: 5 }, false).quality, 1080);
+  const slow = make({ engine: 'esrgan', live: true, fast: true }, false);
+  assert.deepEqual([slow.engine, slow.live, slow.fast], ['esrgan', false, false]);
+  assert.equal(make({ live: true }, true).live, true);
+  assert.equal(make({}, true).cacheKey, cacheKeyFor('l', undefined, false));
+  assert.equal(new Set([{}, { quality: 720 }, { engine: 'esrgan' }].map((b) => make(b, false).cacheKey)).size, 3);
+});
+
+test('Real-ESRGAN: separa as imagens mesmo cortadas no meio', async () => {
+  const a = Buffer.from('ffd8ff01ffd9', 'hex'), b = Buffer.from('ffd8ff0203ffd9', 'hex'), all = Buffer.concat([a, b, a]);
+  for (const size of [1, 5, 99]) {
+    const got = [];
+    for await (const x of jpegs((async function* () { for (let i = 0; i < all.length; i += size) yield all.subarray(i, i + size); })())) got.push(x.toString('hex'));
+    assert.deepEqual(got, [a, b, a].map((x) => x.toString('hex')));
+  }
+});
+
+test('ao abrir, apaga só o que ficou pela metade', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-limpeza-'));
+  const cacheDir = path.join(dir, 'cache');
+  for (const [d, f] of [['meio', 'seg00000.ts'], ['pronto', 'meta.json']]) { mkdirSync(path.join(cacheDir, d), { recursive: true }); writeFileSync(path.join(cacheDir, d, f), 'x'); }
+  for (const f of ['senpaicast-src-1.bin', 'outro.txt']) writeFileSync(path.join(dir, f), 'x');
+  new Enhancer({ cacheDir }).cleanLeftovers(dir);
+  assert.deepEqual([readdirSync(cacheDir), readdirSync(dir).sort()], [['pronto'], ['cache', 'outro.txt']]);
+  rmSync(dir, { recursive: true, force: true });
 });

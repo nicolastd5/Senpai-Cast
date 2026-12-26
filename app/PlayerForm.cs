@@ -1,38 +1,53 @@
+using System.ComponentModel;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using LibVLCSharp.Shared;
 using LibVLCSharp.WinForms;
 
 namespace SenpaiCast;
 
-// Player nativo (LibVLC): assiste qualquer arquivo e compara original × melhorado
-// lado a lado com playback sincronizado (ou A/B). Janela separada, redimensionável.
+// Player nativo (LibVLC): assiste arquivos e o que ainda está sendo melhorado (link http do
+// servidor), e compara original × melhorado lado a lado. Em tela cheia, a barra flutua e some.
 sealed class PlayerForm : Form
 {
+    static readonly Color Bg = Color.FromArgb(26, 26, 28), Ink = Color.FromArgb(243, 243, 244), Dim = Color.FromArgb(173, 173, 181);
+    const string PlayIcon = "\uE768", PauseIcon = "\uE769", FullIcon = "\uE740", WindowIcon = "\uE73F", VolIcon = "\uE767", MuteIcon = "\uE74F";
+    const int BarHeight = 64;
+
     readonly LibVLC _libvlc;
     readonly List<MediaPlayer> _players = new();
     readonly List<VideoView> _views = new();
     readonly List<Panel> _cells = new();
-    readonly TableLayoutPanel _video = new() { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Color.Black };
-    readonly TrackBar _seek = new() { Dock = DockStyle.Fill, Minimum = 0, Maximum = 1000, TickStyle = TickStyle.None };
-    readonly Label _time = new() { AutoSize = true, ForeColor = Color.FromArgb(147, 161, 176), Text = "00:00 / 00:00", Margin = new Padding(8, 10, 8, 0) };
-    readonly Button _play = new() { Text = "▶", Width = 48 };
-    readonly Button _ab = new() { Text = "A/B", Width = 56 };
-    readonly Button _full = new() { Text = "⛶", Width = 44 };
-    readonly TrackBar _vol = new() { Width = 110, Minimum = 0, Maximum = 100, Value = 80, TickStyle = TickStyle.None };
-    readonly System.Windows.Forms.Timer _timer = new() { Interval = 250 };
+    readonly List<Label> _labels = new();
+    readonly TableLayoutPanel _video = new() { ColumnCount = 2, RowCount = 1, BackColor = Color.Black };
+    readonly TableLayoutPanel _bar = new() { RowCount = 1, Height = BarHeight, Padding = new Padding(10, 12, 10, 12), BackColor = Bg };
+    readonly Slider _seek = new() { Dock = DockStyle.Fill, AccessibleName = "Posição do vídeo" };
+    readonly Slider _vol = new() { Dock = DockStyle.Fill, Value = 0.8, AccessibleName = "Volume" };
+    readonly Label _time = new() { AutoSize = true, Anchor = AnchorStyles.None, ForeColor = Dim, Font = new Font("Segoe UI", 9.5f), Text = "0:00 / 0:00", Margin = new Padding(8, 0, 8, 0) };
+    readonly Button _play, _mute, _ab, _full;
+    readonly ToolTip _tips = new();
+    readonly System.Windows.Forms.Timer _timer = new() { Interval = 200 };
     readonly bool _compare;
+    readonly string? _readyUrl; // ainda sendo melhorado: onde perguntar até onde já dá para ir
+    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(3) };
+    double? _ready; // segundos já melhorados; null = vídeo inteiro
+    bool _asking;
     int _abState; // 0 = ambos, 1 = original, 2 = melhorado
-    bool _dragging, _playing, _fullscreen;
-    FormBorderStyle _oldBorder;
+    bool _playing, _fullscreen, _muted, _cursorHidden;
+    Rectangle _oldBounds;
     FormWindowState _oldState;
+    Point _lastMouse;
+    long _movedAt;
 
     public PlayerForm((string path, string label)[] files)
     {
         _compare = files.Length >= 2;
-        Text = _compare ? "Senpai Cast — Comparar qualidade" : "Senpai Cast — Player";
-        ClientSize = new Size(_compare ? 1280 : 960, 720);
+        Text = _compare ? "Comparar qualidade - Senpai Cast" : $"{files[0].label} - Senpai Cast";
+        ClientSize = new Size(_compare ? 1280 : 1060, _compare ? 720 : 660);
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(15, 20, 27);
+        BackColor = Color.Black;
         KeyPreview = true;
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
@@ -44,138 +59,308 @@ sealed class PlayerForm : Form
         for (int i = 0; i < (_compare ? 2 : 1); i++)
         {
             var (path, label) = files[i];
-            var cell = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black };
-            var lbl = new Label { Text = label, Dock = DockStyle.Top, Height = 26, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.FromArgb(238, 242, 246), BackColor = Color.FromArgb(26, 34, 45), Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
+            var live = path.StartsWith("http://", StringComparison.Ordinal);
+            if (live) { _readyUrl = path.Replace("index.m3u8", "ready"); _ready = 0; }
+            var cell = new Panel { Dock = DockStyle.Fill, BackColor = Color.Black, Margin = Padding.Empty };
             var vv = new VideoView { Dock = DockStyle.Fill, BackColor = Color.Black };
-            var mp = new MediaPlayer(_libvlc);
+            // Sem isto o VLC fica com o mouse e o teclado, e a janela não percebe os cliques.
+            var mp = new MediaPlayer(_libvlc) { EnableMouseInput = false, EnableKeyInput = false };
             vv.MediaPlayer = mp;
-            mp.Media = new Media(_libvlc, path, FromType.FromPath);
-            mp.Volume = _vol.Value;
+            using (var media = new Media(_libvlc, path, live ? FromType.FromLocation : FromType.FromPath)) mp.Media = media;
+            mp.Volume = 80;
+            vv.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) TogglePlay(); };
+            vv.MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) { TogglePlay(); ToggleFullscreen(); } };
             cell.Controls.Add(vv);
-            cell.Controls.Add(lbl);
+            if (_compare)
+            {
+                var lbl = new Label { Text = label, Dock = DockStyle.Top, Height = 28, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Ink, BackColor = Bg, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold) };
+                cell.Controls.Add(lbl);
+                _labels.Add(lbl);
+            }
             _cells.Add(cell); _views.Add(vv); _players.Add(mp);
             _video.Controls.Add(cell, i, 0);
         }
+        _video.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        _play = Btn(PauseIcon, "Pausar (espaço)", TogglePlay);
+        var back = Btn("−10 s", "Voltar 10 segundos (seta para a esquerda)", () => Jump(-10), 64);
+        var next = Btn("+10 s", "Avançar 10 segundos (seta para a direita)", () => Jump(10), 64);
+        _mute = Btn(VolIcon, "Sem som (M)", ToggleMute);
+        _ab = Btn("A/B", "Alternar entre os dois e só um (A)", ToggleAb, 64);
+        foreach (var b in new[] { back, next, _ab }) b.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
+        _full = Btn(FullIcon, "Tela cheia (F ou dois cliques)", ToggleFullscreen);
+        _ab.Visible = _compare;
+
+        void Add(Control c, SizeType type = SizeType.AutoSize, float size = 0) { _bar.ColumnStyles.Add(new ColumnStyle(type, size)); _bar.Controls.Add(c, _bar.ColumnCount++, 0); }
+        _bar.ColumnCount = 0;
+        _bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        Add(back); Add(_play); Add(next);
+        Add(_seek, SizeType.Percent, 100);
+        Add(_time); Add(_ab); Add(_mute);
+        Add(_vol, SizeType.Absolute, 110);
+        Add(_full);
+
+        Controls.Add(_bar); // antes do vídeo: fica por cima quando flutua
+        Controls.Add(_video);
         ApplyLayout();
 
-        var controls = new TableLayoutPanel { Dock = DockStyle.Bottom, ColumnCount = 6, RowCount = 1, Height = 56, Padding = new Padding(10, 8, 10, 8), BackColor = Color.FromArgb(19, 26, 35) };
-        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 52));
-        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 150));
-        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 60));
-        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
-        controls.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48));
-        StyleBtn(_play); StyleBtn(_ab); StyleBtn(_full);
-        _ab.Visible = _compare;
-        controls.Controls.Add(_play, 0, 0);
-        controls.Controls.Add(_seek, 1, 0);
-        controls.Controls.Add(_time, 2, 0);
-        controls.Controls.Add(_ab, 3, 0);
-        controls.Controls.Add(_vol, 4, 0);
-        controls.Controls.Add(_full, 5, 0);
-
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 56));
-        root.Controls.Add(_video, 0, 0);
-        root.Controls.Add(controls, 0, 1);
-        Controls.Add(root);
-
-        _play.Click += (_, _) => TogglePlay();
-        _ab.Click += (_, _) => { _abState = (_abState + 1) % 3; ApplyLayout(); };
-        _full.Click += (_, _) => ToggleFullscreen();
-        _seek.Scroll += (_, _) => { _dragging = true; SeekTo(_seek.Value); };
-        _seek.MouseUp += (_, _) => _dragging = false;
-        _vol.ValueChanged += (_, _) => { foreach (var mp in _players) mp.Volume = _vol.Value; };
-        _timer.Tick += (_, _) => UpdateTime();
-        _timer.Start();
+        _seek.Moved += SeekTo;
+        _vol.Moved += v => { SetVolume(v); };
+        MouseWheel += (_, e) => SetVolume(_vol.Value + Math.Sign(e.Delta) * 0.05);
+        _timer.Tick += (_, _) => Tick();
         KeyDown += OnKey;
         FormClosing += (_, _) => Cleanup();
-        Shown += (_, _) => { foreach (var mp in _players) mp.Play(); _playing = true; _play.Text = "⏸"; };
+        Shown += (_, _) => { foreach (var mp in _players) mp.Play(); _playing = true; _timer.Start(); _views[0].Focus(); };
     }
 
-    void StyleBtn(Button b)
+    Button Btn(string icon, string tip, Action click, int width = 44)
     {
-        b.FlatStyle = FlatStyle.Flat;
-        b.FlatAppearance.BorderColor = Color.FromArgb(42, 53, 67);
-        b.BackColor = Color.FromArgb(32, 42, 55);
-        b.ForeColor = Color.FromArgb(238, 242, 246);
-        b.Font = new Font("Segoe UI", 11f, FontStyle.Bold);
-        b.Cursor = Cursors.Hand;
-        b.Margin = new Padding(3);
-        b.Height = 34;
+        var b = new IconButton { Text = icon, Width = width, Height = 40, Margin = new Padding(2, 0, 2, 0), FlatStyle = FlatStyle.Flat, BackColor = Bg, ForeColor = Ink, Font = new Font("Segoe MDL2 Assets", 12f), Cursor = Cursors.Hand, AccessibleName = tip, TabStop = false };
+        b.FlatAppearance.BorderSize = 0;
+        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(61, 61, 66);
+        b.FlatAppearance.MouseDownBackColor = Color.FromArgb(50, 50, 54);
+        b.Click += (_, _) => click();
+        _tips.SetToolTip(b, tip);
+        return b;
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        int dark = 1;
+        _ = DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); // barra de título escura
+    }
+
+    protected override void OnLayout(LayoutEventArgs e) { base.OnLayout(e); PlaceBars(); }
+
+    // Na janela, a barra fica embaixo do vídeo; em tela cheia o vídeo ocupa tudo e ela flutua por cima.
+    void PlaceBars()
+    {
+        if (_full == null) return;
+        _bar.SetBounds(0, ClientSize.Height - BarHeight, ClientSize.Width, BarHeight);
+        _video.SetBounds(0, 0, ClientSize.Width, _fullscreen ? ClientSize.Height : ClientSize.Height - BarHeight);
     }
 
     void ApplyLayout()
     {
         _video.ColumnStyles.Clear();
-        if (!_compare)
+        _video.ColumnCount = _cells.Count;
+        for (int i = 0; i < _cells.Count; i++)
         {
-            _video.ColumnCount = 1;
-            _video.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            _cells[0].Visible = true;
-            return;
+            _cells[i].Visible = _abState == 0 || _abState == i + 1;
+            _video.ColumnStyles.Add(_cells[i].Visible ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.Absolute, 0));
         }
-        _video.ColumnCount = 2;
-        if (_abState == 0) { _video.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); _video.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); _cells[0].Visible = true; _cells[1].Visible = true; }
-        else if (_abState == 1) { _video.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); _video.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0)); _cells[0].Visible = true; _cells[1].Visible = false; }
-        else { _video.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 0)); _video.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); _cells[0].Visible = false; _cells[1].Visible = true; }
         _ab.Text = _abState switch { 1 => "Só A", 2 => "Só B", _ => "A/B" };
     }
 
+    void ToggleAb() { _abState = (_abState + 1) % 3; ApplyLayout(); }
+
     void TogglePlay()
     {
-        if (_playing) { foreach (var mp in _players) mp.SetPause(true); _playing = false; _play.Text = "▶"; }
-        else { foreach (var mp in _players) mp.SetPause(false); _playing = true; _play.Text = "⏸"; }
+        _playing = !_playing;
+        foreach (var mp in _players)
+        {
+            if (_playing && mp.State == VLCState.Ended) { mp.Stop(); mp.Play(); } // acabou: começa de novo
+            else mp.SetPause(!_playing);
+        }
     }
 
-    void SeekTo(int permille)
+    void ToggleMute() { _muted = !_muted; SetVolume(_vol.Value, keepMute: true); }
+
+    void SetVolume(double v, bool keepMute = false)
+    {
+        if (!keepMute) _muted = false;
+        _vol.Value = Math.Clamp(v, 0, 1);
+        foreach (var mp in _players) mp.Volume = _muted ? 0 : (int)Math.Round(_vol.Value * 100);
+        _mute.Text = _muted || _vol.Value == 0 ? MuteIcon : VolIcon;
+        _movedAt = Environment.TickCount64; // mostra a barra também quando muda pelo teclado
+    }
+
+    void SeekTo(double fraction) => GoTo((long)(_players[0].Length * fraction));
+    void Jump(int seconds) => GoTo(_players[0].Time + seconds * 1000);
+
+    void GoTo(long ms)
     {
         var len = _players[0].Length;
         if (len <= 0) return;
-        var t = (long)(len * (permille / 1000.0));
+        // Só até onde já foi melhorado, com uma sobra para o vídeo não parar esperando.
+        var max = _ready is { } r ? Math.Max(_players[0].Time, (long)((r - 8) * 1000)) : len - 500;
+        var t = Math.Clamp(ms, 0, Math.Max(0, max));
         foreach (var mp in _players) mp.Time = t;
+        _seek.Value = (double)t / len;
+        _movedAt = Environment.TickCount64;
     }
 
-    void UpdateTime()
+    void Tick()
     {
-        if (_players.Count == 0) return;
         var mp = _players[0];
         var len = mp.Length;
-        var cur = mp.Time;
-        if (len > 0 && !_dragging) _seek.Value = Math.Clamp((int)(cur * 1000.0 / len), 0, 1000);
-        _time.Text = $"{Fmt(cur)} / {Fmt(len)}";
-        if (_playing && !mp.IsPlaying && len > 0 && cur >= len - 300) { _playing = false; _play.Text = "▶"; }
+        var cur = Math.Max(0, mp.Time);
+        if (len > 0) _seek.Value = (double)cur / len;
+        _seek.Loaded = _ready is { } r && len > 0 ? Math.Min(1, r * 1000 / len) : 1;
+        if (mp.State is VLCState.Ended or VLCState.Error) _playing = false;
+        _time.Text = mp.State == VLCState.Error ? "Não consegui abrir o vídeo" : len <= 0 ? "Abrindo…" : $"{Fmt(cur)} / {Fmt(len)}";
+        _play.Text = _playing ? PauseIcon : PlayIcon;
+        if (_ready != null && !_asking) _ = AskReady();
+        HideWhenIdle();
+    }
+
+    async Task AskReady()
+    {
+        _asking = true;
+        try
+        {
+            using var doc = JsonDocument.Parse(await Http.GetStringAsync(_readyUrl));
+            _ready = doc.RootElement.GetProperty("done").GetBoolean() ? null : doc.RootElement.GetProperty("seconds").GetDouble();
+            await Task.Delay(1000);
+        }
+        catch { await Task.Delay(3000); }
+        finally { _asking = false; }
+    }
+
+    // Em tela cheia, barra e cursor somem depois de 2,5 s sem mexer o mouse.
+    void HideWhenIdle()
+    {
+        if (Cursor.Position != _lastMouse) { _lastMouse = Cursor.Position; _movedAt = Environment.TickCount64; }
+        var over = _bar.Visible && _bar.RectangleToScreen(_bar.ClientRectangle).Contains(_lastMouse);
+        var idle = _fullscreen && _playing && !over && Environment.TickCount64 - _movedAt > 2500;
+        if (_bar.Visible == idle) _bar.Visible = !idle;
+        var hide = idle && ActiveForm == this;
+        if (_cursorHidden == hide) return;
+        _cursorHidden = hide;
+        if (hide) Cursor.Hide(); else Cursor.Show();
     }
 
     static string Fmt(long ms)
     {
-        if (ms < 0) ms = 0;
-        var s = ms / 1000;
-        return $"{s / 60}:{s % 60:D2}";
+        var t = TimeSpan.FromMilliseconds(Math.Max(0, ms));
+        return t.TotalHours >= 1 ? $"{(int)t.TotalHours}:{t:mm\\:ss}" : $"{t.Minutes}:{t:ss}";
     }
 
+    // Cobre a tela inteira, inclusive a barra do Windows. Precisa sair do maximizado antes:
+    // uma janela maximizada só vai até a barra de tarefas.
     void ToggleFullscreen()
     {
-        if (!_fullscreen) { _oldBorder = FormBorderStyle; _oldState = WindowState; FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; _fullscreen = true; }
-        else { FormBorderStyle = _oldBorder; WindowState = _oldState; _fullscreen = false; }
+        SuspendLayout();
+        if (!_fullscreen)
+        {
+            var screen = Screen.FromControl(this).Bounds;
+            _oldState = WindowState;
+            _oldBounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            _fullscreen = true;
+            WindowState = FormWindowState.Normal;
+            FormBorderStyle = FormBorderStyle.None;
+            Bounds = screen;
+            TopMost = true;
+        }
+        else
+        {
+            _fullscreen = false;
+            TopMost = false;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            Bounds = _oldBounds;
+            WindowState = _oldState;
+        }
+        foreach (var l in _labels) l.Visible = !_fullscreen;
+        _full.Text = _fullscreen ? WindowIcon : FullIcon;
+        _movedAt = Environment.TickCount64;
+        ResumeLayout(true);
+        PlaceBars();
     }
+
+    // Alt+Tab com a tela cheia ligada: não pode ficar na frente do outro programa.
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); TopMost = false; }
+    protected override void OnActivated(EventArgs e) { base.OnActivated(e); TopMost = _fullscreen; }
 
     void OnKey(object? sender, KeyEventArgs e)
     {
-        if (e.KeyCode == Keys.Space) { TogglePlay(); e.Handled = true; }
-        else if (e.KeyCode == Keys.Escape && _fullscreen) ToggleFullscreen();
-        else if (e.KeyCode == Keys.F) ToggleFullscreen();
-        else if (e.KeyCode == Keys.Left) { foreach (var mp in _players) mp.Time = Math.Max(0, mp.Time - 10000); }
-        else if (e.KeyCode == Keys.Right) { foreach (var mp in _players) mp.Time += 10000; }
-        else if (e.KeyCode == Keys.A && _compare) { _abState = (_abState + 1) % 3; ApplyLayout(); }
+        Action? act = e.KeyCode switch
+        {
+            Keys.Space or Keys.K => TogglePlay,
+            Keys.Escape when _fullscreen => ToggleFullscreen,
+            Keys.F or Keys.F11 => ToggleFullscreen,
+            Keys.Left => () => Jump(-10),
+            Keys.Right => () => Jump(10),
+            Keys.Up => () => SetVolume(_vol.Value + 0.05),
+            Keys.Down => () => SetVolume(_vol.Value - 0.05),
+            Keys.M => ToggleMute,
+            Keys.A when _compare => ToggleAb,
+            _ => null,
+        };
+        if (act == null) return;
+        act();
+        e.Handled = e.SuppressKeyPress = true;
+    }
+
+    // As setas são do vídeo, não de mudar o foco entre os botões.
+    protected override bool ProcessCmdKey(ref Message msg, Keys key)
+    {
+        if (key is not (Keys.Left or Keys.Right or Keys.Up or Keys.Down)) return base.ProcessCmdKey(ref msg, key);
+        OnKey(this, new KeyEventArgs(key));
+        return true;
     }
 
     void Cleanup()
     {
         _timer.Stop();
+        if (_cursorHidden) Cursor.Show();
         foreach (var mp in _players) { try { mp.Stop(); } catch { } mp.Dispose(); }
         foreach (var vv in _views) vv.Dispose();
+        _tips.Dispose();
         _libvlc.Dispose();
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    // Sem foco pelo clique: o espaço tem que pausar, não apertar de novo o último botão.
+    sealed class IconButton : Button
+    {
+        public IconButton() => SetStyle(ControlStyles.Selectable, false);
+        protected override bool ShowFocusCues => false;
+        public override void NotifyDefault(bool value) => base.NotifyDefault(false); // senão ganha um contorno branco
+    }
+}
+
+// Barra de posição e de volume: clica ou arrasta em qualquer ponto. Valores de 0 a 1.
+sealed class Slider : Control
+{
+    static readonly Color Track = Color.FromArgb(61, 61, 66), Done = Color.FromArgb(116, 116, 124), Accent = Color.FromArgb(255, 185, 56);
+    double _value, _loaded = 1;
+    bool _drag;
+    public event Action<double>? Moved;
+
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public double Value { get => _value; set { if (_drag || Math.Abs(_value - value) < 1e-5) return; _value = value; Invalidate(); } }
+    // Até onde já dá para assistir.
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public double Loaded { get => _loaded; set { if (Math.Abs(_loaded - value) < 1e-5) return; _loaded = value; Invalidate(); } }
+
+    public Slider()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        SetStyle(ControlStyles.Selectable, false);
+        Cursor = Cursors.Hand;
+        AccessibleRole = AccessibleRole.Slider;
+    }
+
+    const int Pad = 9;
+    double At(int x) => Math.Clamp((x - Pad) / (double)Math.Max(1, Width - 2 * Pad), 0, 1);
+
+    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _drag = true; _value = At(e.X); Invalidate(); } }
+    protected override void OnMouseMove(MouseEventArgs e) { if (_drag) { _value = At(e.X); Invalidate(); } }
+    protected override void OnMouseUp(MouseEventArgs e) { if (!_drag) return; _drag = false; Moved?.Invoke(_value); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int w = Width - 2 * Pad, y = Height / 2 - 2;
+        void Bar(Color c, double to) { if (w * to < 1) return; using var b = new SolidBrush(c); g.FillRectangle(b, Pad, y, (float)(w * to), 4); }
+        Bar(Track, 1);
+        if (_loaded < 1) Bar(Done, _loaded);
+        Bar(Accent, _value);
+        using var dot = new SolidBrush(Accent);
+        g.FillEllipse(dot, (float)(Pad + w * _value - 7), Height / 2f - 7, 14, 14);
     }
 }

@@ -9,8 +9,9 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 ## O que ele faz
 
 - **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Em outras páginas, o Castor tenta achar o vídeo sozinho.
-- **Melhora a imagem.** Usa Anime4K na placa de vídeo, com saída até 1080p para a TV. O modo rápido termina antes, com menos qualidade.
-- **Assiste no próprio PC.** No aplicativo, **Assistir no PC** melhora o episódio do site e abre no player, sem usar a TV.
+- **Melhora a imagem.** Você escolhe a qualidade (720p a 4K, ou até 1080p na TV) e o método: **Anime4K**, rápido e fiel ao desenho, ou **Real-ESRGAN**, que limpa muito mais a imagem e leva de 45 minutos a 3 horas por episódio numa RTX 2060.
+- **Começa antes de terminar.** Com o Anime4K, o episódio abre depois de uma pequena folga e o resto é melhorado enquanto você assiste.
+- **Assiste no próprio PC.** No aplicativo, **Assistir no PC** melhora o episódio do site e abre no player, sem usar a TV. O player tem tela cheia de verdade, que cobre até a barra do Windows.
 - **Prepara o próximo episódio.** A fila processa o seguinte enquanto o atual passa e avança sozinha.
 - **Escolhe dublado ou legendado**, quando o episódio tem os dois.
 - **Grava a legenda no vídeo.** Legendas embutidas em MKV aparecem em qualquer TV.
@@ -136,6 +137,7 @@ O Senpai Cast junta o trabalho de outros projetos de código aberto. O essencial
 | Projeto | Autoria | O que faz aqui | Licença |
 |---|---|---|---|
 | [Anime4K](https://github.com/bloc97/Anime4K) | bloc97 | Os filtros que melhoram a imagem | MIT |
+| [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) e [Real-ESRGAN-ncnn-vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) | Xintao Wang | O segundo método de melhoria, baixado na primeira vez que é usado | BSD 3-Clause e MIT |
 | [Castor](https://github.com/stupside/castor) | stupside | Acha o vídeo nas páginas e envia para a TV | MIT |
 | [FFmpeg](https://ffmpeg.org/) | Equipe do FFmpeg | Lê, converte e grava os vídeos | LGPL/GPL |
 | [libplacebo](https://github.com/haasn/libplacebo) | Niklas Haas e colaboradores | Roda os filtros na placa de vídeo | LGPL 2.1 |

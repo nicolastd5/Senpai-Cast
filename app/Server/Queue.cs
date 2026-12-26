@@ -12,6 +12,9 @@ sealed class QueueItem
     public bool Fast { get; set; }
     public string? Audio { get; set; }
     public string? CacheKey { get; set; }
+    public int Quality { get; set; } = 1080;
+    public string Engine { get; set; } = "anime4k";
+    public bool Live { get; set; } // começa antes de terminar
 }
 
 // Um preparo do qual dá para desistir em qualquer etapa (baixando, lendo ou gravando).
@@ -22,6 +25,8 @@ sealed class Job(QueueItem item, bool queued)
     public volatile bool Cancelled;
     public volatile string? Id;
     public DoneResult? Session { get; set; }
+    public bool Watching { get; set; }
+    public TaskCompletionSource<DoneResult> Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public string? Error { get; set; }
     public TaskCompletionSource<DoneResult> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
@@ -36,6 +41,8 @@ sealed class Queue
     readonly object _gate = new(); // telas, relógio e ffmpeg chegam por threads diferentes
     Job? _preparing; // o próximo da fila, em segundo plano
     Job? _job; // o que vai para a TV assim que ficar pronto
+    readonly HashSet<Job> _finishing = []; // já passando, com o resto ainda sendo melhorado
+    string? _watching; // sessão aberta no player do PC
     bool _advancing;
     public bool AutoPlay { get; set; } = true;
     public (QueueItem info, DoneResult session)? Pending { get; private set; }
@@ -66,10 +73,11 @@ sealed class Queue
         try
         {
             var it = job.Item;
-            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled);
+            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled, it.Quality, it.Engine);
             job.Id = pr.Id;
             if (job.Cancelled) _enh.Stop(pr.Id);
             ShowProgress(job);
+            _ = pr.Started.ContinueWith(t => { if (t.IsCompletedSuccessfully) job.Started.TrySetResult(t.Result); else _ = t.Exception; });
             job.Session = await pr.Done;
             job.Done.TrySetResult(job.Session);
         }
@@ -86,6 +94,51 @@ sealed class Queue
     // O preparo do próximo vira a barra de progresso principal quando chega a vez dele.
     void ShowProgress(Job job) { if (job.Id != null && _enh.Sessions.TryGetValue(job.Id, out var s)) s.Queued = job.Queued; }
 
+    // Espera o episódio inteiro ou, se pediram, só a folga para começar. O resto termina em segundo plano.
+    async Task<DoneResult> WaitFor(Job job, bool watching = false)
+    {
+        var session = await (job.Item.Live ? await Task.WhenAny(job.Started.Task, job.Done.Task) : job.Done.Task);
+        lock (_gate)
+        {
+            if (job.Session != null || job.Done.Task.IsCompleted || job == _preparing) return session;
+            job.Watching = watching;
+            _finishing.Add(job);
+        }
+        _ = Finish(job, session, watching);
+        return session;
+    }
+
+    async Task Finish(Job job, DoneResult session, bool watching)
+    {
+        try { await job.Done.Task; }
+        catch (Exception e)
+        {
+            var c = _castor.Cast;
+            // Fora isso, pararam ou trocaram de episódio.
+            if (!job.Cancelled && (watching || c?.EnhanceId == session.Id && c.Phase != "ended"))
+            {
+                Error = $"A melhoria parou no meio. {e.Message}";
+                if (!watching) c!.Phase = "failed";
+            }
+            if (!job.Cancelled && Pending?.session.Id == session.Id) Pending = null;
+        }
+        lock (_gate) _finishing.Remove(job);
+        Kick();
+    }
+
+    // Desiste do que ainda está sendo melhorado para o player do PC. Devolve se havia algo.
+    bool StopWatching()
+    {
+        lock (_gate)
+        {
+            var jobs = _finishing.Where(j => j.Watching).ToList();
+            foreach (var j in jobs) Cancel(j);
+            if (_watching != null) _enh.Stop(_watching);
+            _watching = null;
+            return jobs.Count > 0;
+        }
+    }
+
     async Task Play(Job job)
     {
         lock (_gate) _job = job;
@@ -93,7 +146,8 @@ sealed class Queue
         ShowProgress(job);
         try
         {
-            var session = await job.Done.Task;
+            var session = await WaitFor(job);
+            job.Session ??= session;
             if (AutoPlay) await Cast(job.Item, session);
             else Pending = (job.Item, session);
             // Desistiu enquanto a TV abria o vídeo.
@@ -111,7 +165,7 @@ sealed class Queue
         finally { Kick(); }
     }
 
-    // Melhora e devolve o arquivo para o player do app, sem mexer na TV nem na fila.
+    // Melhora e devolve o que o player do app abre, sem mexer na TV nem na fila.
     public async Task<string?> Watch(QueueItem info)
     {
         Job job;
@@ -122,6 +176,7 @@ sealed class Queue
                 if (_job == _preparing) _preparing = null;
                 Cancel(_job);
             }
+            StopWatching();
             // Se o próximo da fila é o mesmo episódio, aproveita o preparo dele.
             _job = job = _preparing is { Error: null } next && next.Item.CacheKey == info.CacheKey ? next : Prepare(info);
             Error = null;
@@ -130,11 +185,13 @@ sealed class Queue
         ShowProgress(job);
         try
         {
-            var session = await job.Done.Task;
-            var file = Path.Combine(_enh.Sessions[session.Id].Dir, "index.m3u8");
-            if (job != _preparing) _enh.Stop(session.Id); // o arquivo fica no cache
+            var done = await WaitFor(job, watching: true);
+            var session = _enh.Sessions[done.Id];
             OnCast?.Invoke(info);
-            return file;
+            // shortcut: a sessão fica aberta até o próximo Assistir no PC; se pesar, o player avisa ao fechar.
+            if (session.Phase == "transcoding") { if (job != _preparing) _watching = done.Id; return done.Url; }
+            if (job != _preparing) _enh.Stop(done.Id); // o arquivo fica no cache
+            return Path.Combine(session.Dir, "index.m3u8");
         }
         catch when (job.Cancelled) { return null; }
         finally
@@ -170,7 +227,7 @@ sealed class Queue
     void Pump()
     {
         lock (_gate)
-            if (_preparing == null && _job == null && _items.Count > 0) _preparing = Prepare(_items[0], queued: true);
+            if (_preparing == null && _job == null && _finishing.Count == 0 && _items.Count > 0) _preparing = Prepare(_items[0], queued: true);
     }
 
     public async Task Skip()
@@ -187,7 +244,7 @@ sealed class Queue
     {
         lock (_gate)
         {
-            if (_advancing || _job != null || Pending != null || _items.Count == 0) return;
+            if (_advancing || _job != null || Pending != null || _items.Count == 0 || _finishing.Any(j => j.Watching)) return;
             _advancing = true;
         }
         Exception? failure = null;
@@ -264,7 +321,7 @@ sealed class Queue
             _job = null;
             Clear();
             if (job != null) Cancel(job);
-            return job != null;
+            return StopWatching() || job != null;
         }
     }
 

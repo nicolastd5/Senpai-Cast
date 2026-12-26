@@ -308,10 +308,10 @@ static class Resolvers
         return new Resolved { StreamUrl = streamUrl };
     }
 
-    public static string CacheKeyFor(string link, string? episode, bool fast, string? audio)
+    public static string CacheKeyFor(string link, string? episode, bool fast, string? audio, int quality = 1080, string? engine = null)
     {
         var leg = audio == "legendado" ? "|legendado" : "";
-        var input = $"{link}|{episode ?? ""}|{(fast ? 1 : 0)}{leg}";
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant()[..32];
+        var input = $"{link}|{episode ?? ""}|{(fast ? 1 : 0)}{leg}{(quality == 1080 ? "" : $"|{quality}")}"; // 1080p é o padrão e também mantém a chave antiga
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant()[..32] + (engine == "esrgan" ? "-r" : "");
     }
 }

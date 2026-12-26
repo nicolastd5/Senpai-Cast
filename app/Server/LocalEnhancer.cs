@@ -15,7 +15,9 @@ sealed class LocalJob
     public int Progress { get; set; }
     public string? Mode { get; set; }
     public string? Error { get; set; }
-    public Process? Proc { get; set; }
+    public Action? Kill { get; set; }
+    public long StartedAt { get; set; }
+    public string Engine { get; set; } = "anime4k";
 }
 
 // Porte do LocalEnhancer: navega pastas do PC e melhora um vídeo baixado com
@@ -66,14 +68,14 @@ sealed class LocalEnhancer
         return new { path = resolved, name = Path.GetFileName(resolved).Length > 0 ? Path.GetFileName(resolved) : resolved, parent = up == resolved ? null : up, drives = Array.Empty<string>(), shortcuts, dirs, files };
     }
 
-    public string Add(string filePath, bool fast, int quality)
+    public string Add(string filePath, bool fast, int quality, string engine = "anime4k")
     {
         if (!VideoExt.IsMatch(filePath)) throw new Exception("Escolha um arquivo de vídeo.");
         var resolved = Path.GetFullPath(filePath);
         if (!File.Exists(resolved)) throw new Exception("Arquivo não encontrado.");
         var targetH = quality is 1080 or 1440 or 2160 ? quality : 1080;
         var outPath = Path.Combine(Path.GetDirectoryName(resolved)!, _outDirName, Path.GetFileNameWithoutExtension(resolved) + ".mp4");
-        var job = new LocalJob { Id = Guid.NewGuid().ToString("N")[..12], Name = Path.GetFileName(resolved), Path = resolved, OutPath = outPath, Fast = fast, TargetH = targetH };
+        var job = new LocalJob { Id = Guid.NewGuid().ToString("N")[..12], Name = Path.GetFileName(resolved), Path = resolved, OutPath = outPath, Fast = fast, TargetH = targetH, Engine = engine };
         Jobs.Add(job);
         Pump();
         return job.Id;
@@ -84,7 +86,7 @@ sealed class LocalEnhancer
         var job = Jobs.FirstOrDefault(j => j.Id == id);
         if (job == null) return false;
         if (job.Phase == "queued") { Jobs.Remove(job); return true; }
-        if (job.Phase == "transcoding") { job.Phase = "cancelled"; try { job.Proc?.Kill(true); } catch { } }
+        if (job.Phase == "transcoding") { job.Phase = "cancelled"; try { job.Kill?.Invoke(); } catch { } }
         return true;
     }
 
@@ -116,37 +118,21 @@ sealed class LocalEnhancer
         try
         {
             job.Phase = "transcoding";
-            var (duration, height, subtitle) = await _enh.Probe(job.Path, null, false);
-            var (vf, _, shaders, mode) = _enh.LocalUpscale(height, job.Fast, job.TargetH);
-            job.Mode = mode;
+            job.StartedAt = Environment.TickCount64;
+            var info = await _enh.Probe(job.Path, null, false);
+            job.Mode = _enh.Label(info.Height, job.Fast, job.TargetH, job.Engine);
             work = Path.Combine(Path.GetTempPath(), "senpaicast-local-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(work);
-            foreach (var kv in shaders) File.WriteAllText(Path.Combine(work, kv.Key), kv.Value);
             var burn = "";
-            if (subtitle != null && await _enh.ExtractSubtitles(job.Path, null, false, work, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
-            var encoder = await _enh.Encoder();
+            if (info.Subtitle != null && await _enh.ExtractSubtitles(job.Path, null, false, work, info.Subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
             Check();
             Directory.CreateDirectory(Path.GetDirectoryName(job.OutPath)!);
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-i", job.Path, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", vf + burn, "-map", "0:v:0", "-map", "0:a:0?" };
-            args.AddRange(encoder);
-            args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", "-y", partial, "-progress", "pipe:1" });
-            var psi = new ProcessStartInfo { FileName = _enh.Ffmpeg, WorkingDirectory = work, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            foreach (var a in args) psi.ArgumentList.Add(a);
-            using var proc = Process.Start(psi)!;
-            job.Proc = proc;
-            if (job.Phase == "cancelled") proc.Kill(true); // cancelado enquanto o processo abria
-            var errTail = new System.Text.StringBuilder();
-            proc.ErrorDataReceived += (_, e) => { if (e.Data != null) { errTail.Append(e.Data); if (errTail.Length > 4000) errTail.Remove(0, errTail.Length - 4000); } };
-            proc.BeginErrorReadLine();
-            proc.OutputDataReceived += (_, e) =>
+            await _enh.Encode(new(job.Path, work, info, ["-movflags", "+faststart", "-f", "mp4", "-y", partial])
             {
-                if (e.Data == null) return;
-                var m = Regex.Match(e.Data, @"^out_time_us=(\d+)");
-                if (m.Success && duration != null) job.Progress = Math.Min(99, (int)Math.Round(long.Parse(m.Groups[1].Value) / 1e6 / duration.Value * 100));
-            };
-            proc.BeginOutputReadLine();
-            await proc.WaitForExitAsync();
-            if (proc.ExitCode != 0 || !File.Exists(partial)) { var t = errTail.ToString(); throw new Exception($"Não consegui melhorar a imagem. {(t.Length > 300 ? t[^300..] : t)}"); }
+                Burn = burn, Fast = job.Fast, TargetH = job.TargetH, Engine = job.Engine,
+                OnKill = kill => { job.Kill = kill; if (job.Phase == "cancelled") kill(); },
+                OnProgress = secs => { if (info.Duration != null) job.Progress = Math.Min(99, (int)Math.Round(secs / info.Duration.Value * 100)); },
+            });
             Check();
             File.Move(partial, job.OutPath, true);
             job.Phase = "ready"; job.Progress = 100;
@@ -158,10 +144,10 @@ sealed class LocalEnhancer
         }
         finally
         {
-            job.Proc = null;
+            job.Kill = null;
             if (work != null) { try { Directory.Delete(work, true); } catch { } }
         }
     }
 
-    public object Status() => Jobs.Select(j => new { id = j.Id, name = j.Name, path = j.Path, outPath = j.OutPath, fast = j.Fast, phase = j.Phase, progress = j.Progress, mode = j.Mode, error = j.Error }).ToList();
+    public object Status() => Jobs.Select(j => new { id = j.Id, name = j.Name, path = j.Path, outPath = j.OutPath, fast = j.Fast, phase = j.Phase, progress = j.Progress, eta = j.Phase == "transcoding" ? Enhancer.EtaOf(j.Progress, j.StartedAt) : null, mode = j.Mode, error = j.Error }).ToList();
 }

@@ -46,6 +46,35 @@ async Task Answer(HttpListenerContext c)
     c.Response.Close(Encoding.UTF8.GetBytes(reply), false);
 }
 
+// Começar antes do fim: a folga, a lista completa e o pedaço que espera.
+Check(!Enhancer.CanStart(1440, 28, 10) && Enhancer.CanStart(1440, 32, 21) && !Enhancer.CanStart(1440, 60, 60) && !Enhancer.CanStart(null, 300, 10), "só começa com folga até o fim do episódio");
+Check(Enhancer.LivePlaylist(13.5).EndsWith("#EXTINF:5.500,\nseg00002.ts\n#EXT-X-ENDLIST\n"), "a lista já sai completa, com ponto decimal");
+{
+    var enh = new Enhancer(root); var dir = Directory.CreateDirectory(Path.Combine(root, "vivo")).FullName;
+    var s = enh.Sessions["x"] = new Session { Id = "x", Dir = dir, Duration = 9 };
+    void Seg(int n) => File.WriteAllText(Path.Combine(dir, $"seg0000{n}.ts"), $"{n}");
+    async Task<string?> Get(string name) => await enh.Serve("x", name) is { } b ? Encoding.UTF8.GetString(b) : null;
+    Seg(0);
+    Check(await Get("index.m3u8") == Enhancer.LivePlaylist(9) && await Get("seg00000.ts") == "0" && (await Get("ready"))!.Contains("\"seconds\":4"), "entrega o que já está pronto");
+    var last = Get("seg00001.ts"); Seg(1); Seg(2);
+    Check(await Task.WhenAny(last, Task.Delay(400)) != last, "o pedaço que falta espera");
+    s.Phase = "ready";
+    Check(await last == "12", "o último pedaço leva a sobra");
+    s.Phase = "transcoding"; s.Made = 1; last = Get("seg00001.ts"); enh.Stop("x");
+    Check(await last == null, "parar solta quem esperava");
+    byte[] a = [0xFF, 0xD8, 1, 0xFF, 0xD9], b = [0xFF, 0xD8, 2, 3, 0xFF, 0xD9]; var imgs = new List<byte[]>();
+    await foreach (var x in Enhancer.Jpegs(new MemoryStream([.. a, .. b, .. a]))) imgs.Add(x);
+    Check(imgs.Count == 3 && imgs[1].SequenceEqual(b), "separa as imagens do Real-ESRGAN");
+    var limpo = new Enhancer(root, cacheDir: Path.Combine(root, "limpo")); var tmp = Directory.CreateDirectory(Path.Combine(root, "tmp")).FullName;
+    foreach (var d in new[] { "meio", "pronto" }) File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(limpo.CacheDir, d)).FullName, d == "pronto" ? "meta.json" : "seg00000.ts"), "x");
+    foreach (var f in new[] { "senpaicast-src-1.bin", "outro.txt" }) File.WriteAllText(Path.Combine(tmp, f), "x");
+    limpo.CleanLeftovers(tmp);
+    Check(Directory.GetDirectories(limpo.CacheDir).Single().EndsWith("pronto") && Directory.GetFiles(tmp).Single().EndsWith("outro.txt"), "ao abrir, apaga só o que ficou pela metade");
+    QueueItem Item(string json, bool tv) => MidiServer.Item("l", JsonDocument.Parse(json).RootElement, new Resolved { StreamUrl = "s" }, tv);
+    Check(Item("""{"quality":2160}""", true).Quality == 1080 && Item("""{"quality":2160}""", false).Quality == 2160 && Item("""{"quality":5}""", false).Quality == 1080, "na TV vai até 1080p");
+    Check(Item("""{"engine":"esrgan","live":true,"fast":true}""", false) is { Engine: "esrgan", Live: false, Fast: false } && Item("""{"live":true}""", true).Live, "Real-ESRGAN só depois de terminar");
+}
+
 // Um episódio já melhorado, com a duração pedida.
 QueueItem Ready(string name, double seconds)
 {

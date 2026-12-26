@@ -12,7 +12,6 @@ sealed class Session
 {
     public string Id { get; set; } = "";
     public string Dir { get; set; } = "";
-    public Process? Proc { get; set; }
     public string SourceUrl { get; set; } = "";
     public string Mode { get; set; } = "";
     public string Phase { get; set; } = "transcoding";
@@ -20,22 +19,30 @@ sealed class Session
     public double? Duration { get; set; }
     public bool Queued { get; set; }
     public bool Cached { get; set; }
+    public long StartedAt { get; } = Environment.TickCount64;
+    public int Made; // pedaços já prontos
+    public volatile bool Live; // alguém recebeu a lista antes do fim
+    public volatile bool Stopped;
+    public Action? Kill;
+    public double? Eta => Enhancer.EtaOf(Progress, StartedAt);
 }
 
-sealed record PrepareResult(string Id, Session Session, Task<DoneResult> Done);
+// O que a fonte tem. Matrix é a etiqueta de cor, que o JPEG do Real-ESRGAN perde pelo caminho.
+sealed record SourceInfo(double? Duration, double? Height, int? Subtitle, string Fps, string Matrix);
+
+sealed record PrepareResult(string Id, Session Session, Task<DoneResult> Started, Task<DoneResult> Done);
 sealed record DoneResult(string Id, string Url, double? Duration, string Mode);
 
 // Porte do Enhancer: transcodifica com Anime4K (Vulkan/libplacebo) em HLS
 // VOD completo antes de castar. Probe/legendas/cache/eviction iguais ao server.mjs.
-sealed class Enhancer
+sealed partial class Enhancer
 {
-    public const string A4kFilter = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
     // Gravação em H.264 da mais rápida para a que roda em qualquer PC: NVIDIA, AMD, processador.
     static readonly string[][] Encoders =
     {
-        new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-profile:v", "high" },
-        new[] { "-c:v", "h264_amf", "-usage", "transcoding", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23", "-qp_b", "25", "-profile:v", "high" },
-        new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high" },
+        new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-profile:v", "high", "-forced-idr", "1" },
+        new[] { "-c:v", "h264_amf", "-usage", "transcoding", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23", "-qp_b", "25", "-profile:v", "high", "-forced_idr", "1" },
+        new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high", "-forced-idr", "1" },
     };
     Task<string[]>? _encoder;
     readonly string _root;
@@ -111,6 +118,9 @@ sealed class Enhancer
         return (mode, string.Join("\n", Shaders["clamp"], Shaders["denoiseC"]));
     }
 
+    public string Label(double? height, bool fast, int targetH = 1080, string? engine = null) =>
+        $"{(int)(height ?? 720)}p → {targetH}p{(engine == "esrgan" ? " · Real-ESRGAN" : fast ? " · rápido" : "")}";
+
     public (string vf, int passes, Dictionary<string, string> shaders, string mode) LocalUpscale(double? height, bool fast, int targetH)
     {
         var srcH = (int)(height ?? 720);
@@ -122,7 +132,7 @@ sealed class Enhancer
         var vf = "hwupload," + Lp("p1.glsl");
         for (int i = 1; i < passes; i++) vf += "," + Lp("up.glsl");
         vf += ",hwdownload,format=yuv420p";
-        return (vf, passes, new() { ["p1.glsl"] = p1, ["up.glsl"] = up }, $"{srcH}p → {targetH}p{(fast ? " · rápido" : "")}");
+        return (vf, passes, new() { ["p1.glsl"] = p1, ["up.glsl"] = up }, Label(height, fast, targetH));
     }
 
     public List<string> SourceOptions(string? referer, bool hls)
@@ -194,16 +204,16 @@ sealed class Enhancer
         return best != null ? new Uri(new Uri(masterUrl), best).AbsoluteUri : masterUrl;
     }
 
-    public async Task<(double? duration, double? height, int? subtitle)> Probe(string sourceUrl, string? referer, bool hls)
+    public async Task<SourceInfo> Probe(string sourceUrl, string? referer, bool hls)
     {
         var args = new List<string> { "-v", "error" };
         args.AddRange(SourceOptions(referer, hls));
-        args.AddRange(new[] { "-show_entries", "stream=index,codec_type,codec_name,height:stream_tags=language:format=duration", "-of", "json", sourceUrl });
+        args.AddRange(new[] { "-show_entries", "stream=index,codec_type,codec_name,height,avg_frame_rate,r_frame_rate,color_space:stream_tags=language:format=duration", "-of", "json", sourceUrl });
         var (code, stdout, stderr) = await RunCapture(Ffprobe, args, timeoutMs: 20_000);
         if (code != 0) throw new Exception(stderr.Length > 0 ? stderr : "timeout");
         JsonDocument doc;
         try { doc = JsonDocument.Parse(stdout); } catch { doc = JsonDocument.Parse("{}"); }
-        double? duration = null, height = null; int? subtitle = null;
+        double? duration = null, height = null; int? subtitle = null; string? fps = null, matrix = null;
         if (doc.RootElement.TryGetProperty("format", out var fmt) && fmt.TryGetProperty("duration", out var d) && double.TryParse(d.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var dv) && dv > 0) duration = dv;
         var subs = new List<(int index, string lang)>();
         if (doc.RootElement.TryGetProperty("streams", out var streams))
@@ -211,6 +221,12 @@ sealed class Enhancer
             {
                 var type = s.TryGetProperty("codec_type", out var ct) ? ct.GetString() : "";
                 if (type == "video" && height == null && s.TryGetProperty("height", out var hh) && hh.TryGetInt32(out var hv) && hv > 0) height = hv;
+                if (type == "video" && fps == null)
+                {
+                    string Text(string k) => s.TryGetProperty(k, out var v) ? v.GetString() ?? "" : "";
+                    fps = new[] { Text("avg_frame_rate"), Text("r_frame_rate") }.FirstOrDefault(r => Regex.IsMatch(r, @"^[1-9]\d*/[1-9]\d*$")) ?? "24000/1001";
+                    matrix = Regex.IsMatch(Text("color_space"), @"^\w+$") ? Text("color_space") : null;
+                }
                 if (type == "subtitle")
                 {
                     var codec = s.TryGetProperty("codec_name", out var cn) ? cn.GetString() ?? "" : "";
@@ -226,7 +242,7 @@ sealed class Enhancer
             var pt = subs.FirstOrDefault(x => Regex.IsMatch(x.lang ?? "", @"^(por|pt|pob|pt-br)$", RegexOptions.IgnoreCase));
             subtitle = (pt.lang != null ? pt : subs[0]).index;
         }
-        return (duration, height, subtitle);
+        return new(duration, height, subtitle, fps ?? "24000/1001", matrix ?? "unknown");
     }
 
     public async Task<bool> ExtractSubtitles(string input, string? referer, bool hls, string dir, int index)
@@ -250,7 +266,7 @@ sealed class Enhancer
         return null;
     }
 
-    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null)
+    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null, int quality = 1080, string? engine = null)
     {
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         if (cacheKey != null)
@@ -261,11 +277,12 @@ sealed class Enhancer
             {
                 double? height = meta.Value.TryGetProperty("height", out var hh) && hh.ValueKind == JsonValueKind.Number ? hh.GetDouble() : null;
                 if (height == null && meta.Value.TryGetProperty("mode", out var mm)) height = mm.GetString() switch { "A" => 1080, "B" => 720, "C" => 480, _ => null };
-                var mode = ModeLabel(height, fast);
+                var mode = Label(height, fast, quality, engine);
                 var dur = meta.Value.GetProperty("duration").GetDouble();
                 var session = new Session { Id = id, Dir = dir, SourceUrl = sourceUrl, Mode = mode, Phase = "ready", Progress = 100, Duration = dur, Queued = queued, Cached = true };
                 Sessions[id] = session; Current = id;
-                return new PrepareResult(id, session, Task.FromResult(new DoneResult(id, Url(id), dur, mode)));
+                var ready = Task.FromResult(new DoneResult(id, Url(id), dur, mode));
+                return new PrepareResult(id, session, ready, ready);
             }
         }
         var hls = format == "hls" || Regex.IsMatch(sourceUrl, @"\.m3u8($|\?)", RegexOptions.IgnoreCase);
@@ -280,69 +297,121 @@ sealed class Enhancer
         void DropSource() { if (sourceTmp != null) { try { File.Delete(sourceTmp); } catch { } } }
         // shortcut: desistir não interrompe o download da fonte, só o descarta no fim; se pesar na rede, matar o curl.
         void Check() { if (cancelled?.Invoke() == true) throw new OperationCanceledException("Cancelado."); }
-        double? duration, height2; string mode2, dir2, burn = ""; string[] encoder; Session sess;
+        SourceInfo info; string mode2, dir2, burn = ""; Session sess; var options = SourceOptions(referer, hls);
         try
         {
             Check();
-            (duration, height2, var subtitle) = await Probe(input, referer, hls);
-            (mode2, var shader) = ChainFor(height2, fast);
-            encoder = await Encoder();
+            info = await Probe(input, referer, hls);
+            mode2 = Label(info.Height, fast, quality, engine);
+            await Encoder();
             Check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
             dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
             if (cacheKey != null) await DeleteDir(dir2);
             Directory.CreateDirectory(dir2);
-            File.WriteAllText(Path.Combine(dir2, "anime4k.glsl"), shader);
-            sess = new Session { Id = id, Dir = dir2, SourceUrl = sourceUrl, Mode = mode2, Phase = "transcoding", Progress = 0, Duration = duration, Queued = queued, Cached = cacheKey != null };
+            sess = new Session { Id = id, Dir = dir2, SourceUrl = sourceUrl, Mode = mode2, Phase = "transcoding", Progress = 0, Duration = info.Duration, Queued = queued, Cached = cacheKey != null };
             Sessions[id] = sess; Current = id;
-            if (subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
+            if (info.Subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, info.Subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
+            Check();
+            if (hls && engine == "esrgan") // leva horas: guarda a fonte antes que o link do site vença
+            {
+                sourceTmp = Path.Combine(Path.GetTempPath(), $"senpaicast-src-{Guid.NewGuid():N}.mkv");
+                using var copy = Run(Ffmpeg, ["-loglevel", "error", "-nostdin", .. options, "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-y", sourceTmp], null);
+                sess.Kill = () => copy.Kill();
+                Check();
+                var err = await copy.StandardError.ReadToEndAsync();
+                await copy.WaitForExitAsync();
+                Check();
+                if (copy.ExitCode != 0) throw new Exception($"Não consegui baixar o vídeo da fonte. {Tail(err)}");
+                input = sourceTmp;
+            }
+            if (sourceTmp != null) options = SourceOptions(referer, false);
             Check();
         }
         catch { DropSource(); Stop(id); throw; }
-        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats" };
-        args.AddRange(SourceOptions(referer, hls));
-        args.AddRange(new[] { "-i", input, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", A4kFilter + burn, "-map", "0:v:0", "-map", "0:a:0?" });
-        args.AddRange(encoder);
-        args.AddRange(new[] { "-g", "96", "-keyint_min", "96", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "vod", "-hls_flags", "independent_segments", "-hls_segment_filename", "seg%05d.ts", "index.m3u8", "-progress", "pipe:1" });
-        var psi = new ProcessStartInfo { FileName = Ffmpeg, WorkingDirectory = dir2, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        var proc = Process.Start(psi)!;
-        sess.Proc = proc;
-        var errTail = new StringBuilder();
-        proc.ErrorDataReceived += (_, e) => { if (e.Data != null) { errTail.Append(e.Data); if (errTail.Length > 4000) errTail.Remove(0, errTail.Length - 4000); } };
-        proc.BeginErrorReadLine();
-        var tcs = new TaskCompletionSource<DoneResult>();
-        proc.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data == null) return;
-            var m = Regex.Match(e.Data, @"^out_time_us=(\d+)");
-            if (m.Success && duration != null) sess.Progress = Math.Min(99, (int)Math.Round(long.Parse(m.Groups[1].Value) / 1e6 / duration.Value * 100));
-        };
-        proc.BeginOutputReadLine();
-        proc.EnableRaisingEvents = true;
-        proc.Exited += (_, _) =>
+        var duration = info.Duration;
+        var result = new DoneResult(id, Url(id), duration, mode2);
+        async Task<DoneResult> Work()
         {
             try
             {
+                await Encode(new(input, dir2, info, [
+                    "-force_key_frames", $"expr:gte(t,n_forced*{SegmentSeconds})",
+                    "-f", "hls", "-hls_time", $"{SegmentSeconds}", "-hls_list_size", "0", "-hls_playlist_type", "vod",
+                    "-hls_flags", "independent_segments+temp_file", "-hls_segment_filename", "seg%05d.ts", "index.m3u8"])
+                {
+                    Options = options, Burn = burn, Fast = fast, TargetH = quality, Engine = engine,
+                    OnKill = kill => { sess.Kill = kill; if (sess.Stopped) kill(); },
+                    OnProgress = secs => { if (duration != null) sess.Progress = Math.Min(99, (int)Math.Round(secs / duration.Value * 100)); },
+                });
                 var playlist = Path.Combine(dir2, "index.m3u8");
-                if (proc.ExitCode != 0 || !File.Exists(playlist) || !File.ReadAllText(playlist).Contains("#EXT-X-ENDLIST")) throw new Exception($"Não consegui melhorar a imagem. {Tail(errTail)}");
-                var total = Regex.Matches(File.ReadAllText(playlist), @"#EXTINF:([\d.]+)").Sum(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
+                var text = File.Exists(playlist) ? File.ReadAllText(playlist) : "";
+                if (!text.Contains("#EXT-X-ENDLIST")) throw new Exception("Não consegui melhorar a imagem.");
+                var total = Regex.Matches(text, @"#EXTINF:([\d.]+)").Sum(m => double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));
                 if (duration != null && total < duration * 0.9) throw new Exception($"Não consegui melhorar a imagem. vídeo incompleto ({total:F0}s de {duration:F0}s)");
-                DropSource();
                 sess.Phase = "ready"; sess.Progress = 100;
-                if (cacheKey != null) { try { File.WriteAllText(Path.Combine(dir2, "meta.json"), JsonSerializer.Serialize(new { duration, height = height2 })); } catch { } EvictCache(); }
-                tcs.TrySetResult(new DoneResult(id, Url(id), duration, mode2));
+                if (cacheKey != null) { try { File.WriteAllText(Path.Combine(dir2, "meta.json"), JsonSerializer.Serialize(new { duration, height = info.Height })); } catch { } EvictCache(); }
+                return result;
             }
-            catch (Exception e)
-            {
-                DropSource();
-                Stop(id);
-                tcs.TrySetException(e);
-            }
-        };
-        return new PrepareResult(id, sess, tcs.Task);
+            catch { Stop(id); throw; }
+            finally { DropSource(); }
+        }
+        var done = Work();
+        // Pronto para assistir antes do fim, com a folga do CanStart; no pior caso, junto com o done.
+        async Task<DoneResult> Started()
+        {
+            while (!done.IsCompleted && !CanStart(duration, Ready(sess) ?? 0, (Environment.TickCount64 - sess.StartedAt) / 1000.0)) await Task.WhenAny(done, Task.Delay(500));
+            return done.IsCompleted ? await done : result;
+        }
+        return new PrepareResult(id, sess, Started(), done);
     }
 
-    static string Tail(StringBuilder sb) { var s = sb.ToString(); return s.Length > 300 ? s[^300..] : s; }
+    public const int SegmentSeconds = 4; // de cada pedaço do HLS
+
+    // Começa com pelo menos 30 s prontos e só se o resto terminar com 20% de sobra antes do fim do episódio.
+    public static bool CanStart(double? duration, double made, double elapsed) =>
+        duration != null && made >= 30 && (duration - made) / (made / elapsed) <= duration * 0.8;
+
+    // Segundos que faltam, pelo ritmo até aqui; null enquanto não dá para saber.
+    public static double? EtaOf(int progress, long startedAt) => progress > 0 ? Math.Round((Environment.TickCount64 - startedAt) / 1000.0 * (100 - progress) / progress) : null;
+
+    // O último pedaço da lista leva junto o que sobrar, porque a duração informada pela fonte não é exata.
+    static int SegmentCount(double duration) => Math.Max(1, (int)(duration / SegmentSeconds));
+    public static string LivePlaylist(double duration)
+    {
+        var n = SegmentCount(duration);
+        var segs = Enumerable.Range(0, n).Select(i => FormattableString.Invariant($"#EXTINF:{(i < n - 1 ? SegmentSeconds : duration - i * SegmentSeconds):F3},\nseg{i:D5}.ts\n"));
+        return $"#EXTM3U\n#EXT-X-VERSION:6\n#EXT-X-TARGETDURATION:{SegmentSeconds * 2}\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n{string.Concat(segs)}#EXT-X-ENDLIST\n";
+    }
+
+    // Segundos já melhorados. O ffmpeg só dá o nome final ao pedaço quando ele está completo.
+    public double? Ready(Session s)
+    {
+        if (s.Phase == "ready") return s.Duration;
+        lock (s) while (File.Exists(Path.Combine(s.Dir, $"seg{s.Made:D5}.ts"))) s.Made++;
+        return s.Made * SegmentSeconds;
+    }
+
+    // O que a TV e o player pedem. Pedaço que ainda não existe segura a resposta até ficar pronto.
+    public async Task<byte[]?> Serve(string id, string name, CancellationToken gone = default)
+    {
+        if (!Sessions.TryGetValue(id, out var s)) return null;
+        if (name == "ready") return JsonSerializer.SerializeToUtf8Bytes(new { seconds = Ready(s), done = s.Phase == "ready" });
+        if (name == "index.m3u8" && s is { Phase: "transcoding", Duration: not null }) s.Live = true;
+        if (name == "index.m3u8" && s.Live) return Encoding.UTF8.GetBytes(LivePlaylist(s.Duration!.Value));
+        if (HlsFile(id, name) == null && !s.Live) return null;
+        var i = name == "index.m3u8" ? 0 : int.Parse(name[3..8]);
+        var last = s.Live && i == SegmentCount(s.Duration!.Value) - 1;
+        while (s.Live && s.Phase == "transcoding" && (last || Ready(s) <= i * SegmentSeconds))
+        {
+            if (s.Stopped) return null;
+            await Task.Delay(200, gone);
+        }
+        using var all = new MemoryStream();
+        for (var f = HlsFile(id, name); f != null; f = last ? HlsFile(id, $"seg{++i:D5}.ts") : null) all.Write(await File.ReadAllBytesAsync(f, gone));
+        return all.Length > 0 ? all.ToArray() : null;
+    }
+
+    static string Tail(string s) => s.Length > 300 ? s[^300..] : s;
 
     // O ffmpeg recém-encerrado ainda segura os arquivos por um instante.
     static async Task DeleteDir(string dir)
@@ -358,10 +427,12 @@ sealed class Enhancer
         if (id == null || !Sessions.TryGetValue(id, out var session)) return;
         Sessions.TryRemove(id, out _);
         if (Current == id) Current = null;
-        try { session.Proc?.Kill(true); } catch { }
+        session.Stopped = true;
+        try { session.Kill?.Invoke(); } catch { }
         if (!session.Cached) { try { Directory.Delete(session.Dir, true); } catch { } }
     }
 
+    // Guarda 5 de cada método: os do Anime4K não podem apagar os do Real-ESRGAN, que levam horas.
     public void EvictCache()
     {
         const int max = 5;
@@ -369,7 +440,17 @@ sealed class Enhancer
         var inUse = Sessions.Values.Select(s => s.Dir).ToHashSet();
         var list = Directory.GetDirectories(CacheDir).Where(d => !inUse.Contains(d))
             .Select(d => (path: d, mt: Directory.GetLastWriteTimeUtc(d))).OrderByDescending(x => x.mt).ToList();
-        foreach (var x in list.Skip(max)) { try { Directory.Delete(x.path, true); } catch { } }
+        foreach (var x in list.GroupBy(x => x.path.EndsWith("-r")).SelectMany(g => g.Skip(max))) { try { Directory.Delete(x.path, true); } catch { } }
+    }
+
+    // Fechar no meio deixa o episódio baixado e a melhoria pela metade; só o que tem meta.json terminou.
+    public void CleanLeftovers(string temp)
+    {
+        try { foreach (var f in Directory.GetFiles(temp, "senpaicast-src-*")) try { File.Delete(f); } catch { } } catch { }
+        if (!Directory.Exists(CacheDir)) return;
+        var inUse = Sessions.Values.Select(s => s.Dir).ToHashSet();
+        foreach (var d in Directory.GetDirectories(CacheDir))
+            if (!inUse.Contains(d) && !File.Exists(Path.Combine(d, "meta.json"))) try { Directory.Delete(d, true); } catch { }
     }
 
     public int ClearCache()
@@ -396,7 +477,7 @@ sealed class Enhancer
 
     public string? HlsFile(string id, string name)
     {
-        if (!Sessions.TryGetValue(id, out var session) || !Regex.IsMatch(name, @"^(index\.m3u8|seg\d{5}\.ts)$")) return null;
+        if (!Sessions.TryGetValue(id, out var session) || !Regex.IsMatch(name, @"^(index\.m3u8|seg\d{5}\.ts)\z")) return null;
         var file = Path.Combine(session.Dir, name);
         return System.IO.File.Exists(file) ? file : null;
     }

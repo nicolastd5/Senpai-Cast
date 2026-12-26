@@ -52,6 +52,7 @@ sealed class MidiServer
         _app = builder.Build();
         MapRoutes(_app);
         await _app.StartAsync().ConfigureAwait(false);
+        _enh.CleanLeftovers(Path.GetTempPath()); // com a porta aberta, não há outro Senpai Cast usando esses arquivos
         var stop = _app.Lifetime.ApplicationStopping;
         _ = Every(15_000, _castor.FindTv, stop);
         // O fim do episódio é percebido aqui, para a fila andar mesmo sem nenhuma tela aberta.
@@ -68,7 +69,14 @@ sealed class MidiServer
     }
 
     // Fora da thread da janela: ela fica esperando o fim, e o servidor não pode esperar por ela.
-    public Task StopAsync() => _app == null ? Task.CompletedTask : Task.Run(() => _app.StopAsync());
+    public Task StopAsync()
+    {
+        // O ffmpeg é outro programa: sem isto, continuaria trabalhando com o app fechado.
+        _queue.CancelAll();
+        foreach (var id in _enh.Sessions.Keys) _enh.Stop(id);
+        foreach (var job in _local.Jobs.ToList()) _local.Cancel(job.Id);
+        return _app == null ? Task.CompletedTask : Task.Run(() => _app.StopAsync());
+    }
 
     static string LanAddress()
     {
@@ -97,6 +105,24 @@ sealed class MidiServer
 
     static IResult Send(object? body, int status = 200) => Results.Json(body, Json, statusCode: status);
 
+    // O que a tela pediu, já conferido. O Castor reduz tudo para 1080p na TV; melhorar além disso só gastaria tempo.
+    internal static QueueItem Item(string link, JsonElement body, Resolved resolved, bool tv)
+    {
+        var engine = Str(body, "engine") == "esrgan" ? "esrgan" : "anime4k";
+        var fast = Bool(body, "fast") && engine == "anime4k";
+        var quality = Num(body, "quality") is 720 or 1080 or 1440 or 2160 ? (int)Num(body, "quality")! : 1080;
+        if (tv) quality = Math.Min(quality, 1080);
+        var (episode, audio) = (Str(body, "episode"), Str(body, "audio"));
+        return new()
+        {
+            Link = link, Episode = episode, StreamUrl = resolved.StreamUrl!, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"),
+            Fast = fast, Quality = quality, Engine = engine, Live = Bool(body, "live") && engine == "anime4k", // o Real-ESRGAN é lento demais para passar enquanto melhora
+            Audio = audio, CacheKey = Resolvers.CacheKeyFor(link, episode, fast, audio, quality, engine),
+        };
+    }
+
+    Session? Making() => _castor.Cast?.EnhanceId is { } id && _enh.Sessions.TryGetValue(id, out var s) && s.Phase == "transcoding" ? s : null;
+
     static string? Str(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     static bool Bool(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
     static double? Num(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
@@ -107,13 +133,13 @@ sealed class MidiServer
         app.MapGet("/index.html", (HttpContext ctx) => Page(ctx));
         app.MapGet("/qrcode.js", () => Results.File(Path.Combine(_root, "qrcode.js"), "application/javascript; charset=utf-8"));
         app.MapGet("/favicon.ico", () => Results.StatusCode(204));
-        app.MapGet("/hls/{id}/{name}", (string id, string name) =>
+        app.MapGet("/hls/{id}/{name}", async (string id, string name, HttpContext ctx) =>
         {
-            if (!Regex.IsMatch(id, @"^[a-f0-9]{16}$")) return Results.NotFound();
-            var file = _enh.HlsFile(id, name);
-            if (file == null) return Results.NotFound();
-            var type = name.EndsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t";
-            return Results.File(file, type);
+            if (!Regex.IsMatch(id, @"^[a-f0-9]{16}\z") || !Regex.IsMatch(name, @"^(index\.m3u8|seg\d{5}\.ts|ready)\z")) return Results.NotFound();
+            byte[]? data;
+            try { data = await _enh.Serve(id, name, ctx.RequestAborted); } catch (OperationCanceledException) { return Results.Empty; }
+            if (data == null) return Results.NotFound();
+            return Results.Bytes(data, name == "ready" ? "application/json" : name.EndsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t");
         });
 
         app.MapGet("/api/state", (HttpContext ctx) =>
@@ -121,13 +147,15 @@ sealed class MidiServer
             if (!_auth.Configured) return Send(new { setup = IsLocalSocket(ctx) ? "here" : "on-pc" });
             if (!_auth.Valid(ctx.Request.Headers.Cookie)) return Send(new { login = true });
             _castor.TickEnhance();
-            var main = _enh.Sessions.Values.FirstOrDefault(s => s.Phase == "transcoding" && !s.Queued);
+            var main = _enh.Sessions.Values.FirstOrDefault(s => s.Phase == "transcoding" && !s.Queued && s.Id != _castor.Cast?.EnhanceId);
+            var making = Making(); // a TV já passa, o resto ainda melhora
             var ci = _enh.CacheInfo();
             return Send(new
             {
                 tv = _castor.DeviceName,
                 cast = _castor.Cast,
-                enhancing = main != null ? new { progress = main.Progress, mode = (string?)main.Mode } : _queue.Busy ? new { progress = 0, mode = (string?)null } : null,
+                enhancing = main != null ? new { progress = main.Progress, mode = (string?)main.Mode, eta = main.Eta } : _queue.Busy ? new { progress = 0, mode = (string?)null, eta = (double?)null } : null,
+                finishing = making != null ? new { progress = making.Progress, ready = _enh.Ready(making) } : null,
                 queue = _queue.Status(),
                 queueError = _queue.Error,
                 hardware = _enh.Hardware,
@@ -180,7 +208,7 @@ sealed class MidiServer
                     var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"));
                     if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
                     if (resolved.StreamUrl == null) throw new HttpErr(400, "A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
-                    _queue.Add(new QueueItem { Link = link, Episode = episode, StreamUrl = resolved.StreamUrl, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"), Fast = Bool(body, "fast"), Audio = Str(body, "audio"), CacheKey = Resolvers.CacheKeyFor(link, episode, Bool(body, "fast"), Str(body, "audio")) });
+                    _queue.Add(Item(link, body, resolved, tv: true));
                     return Send(new { ok = true, queued = true });
                 }
                 if (url == "/api/queue/clear") { _queue.Clear(); return Send(new { ok = true }); }
@@ -190,7 +218,7 @@ sealed class MidiServer
                 if (url == "/api/autoplay") { _queue.AutoPlay = Bool(body, "value"); return Send(new { ok = true, autoPlay = _queue.AutoPlay }); }
                 if (url == "/api/cache/clear") { return Send(new { ok = true, freed = _enh.ClearCache() }); }
                 if (url == "/api/history/clear") { _history.Clear(); return Send(new { ok = true }); }
-                if (url == "/api/local/enhance") { var id = _local.Add(Str(body, "path") ?? "", Bool(body, "fast"), (int)(Num(body, "quality") ?? 1080)); return Send(new { ok = true, id }); }
+                if (url == "/api/local/enhance") { var id = _local.Add(Str(body, "path") ?? "", Bool(body, "fast"), (int)(Num(body, "quality") ?? 1080), Str(body, "engine") == "esrgan" ? "esrgan" : "anime4k"); return Send(new { ok = true, id }); }
                 if (url == "/api/local/cancel") { _local.Cancel(Str(body, "id") ?? ""); return Send(new { ok = true }); }
                 if (url == "/api/local/clear") { _local.ClearDone(); return Send(new { ok = true }); }
 
@@ -207,7 +235,7 @@ sealed class MidiServer
                     if (Bool(body, "enhance") || act == "watch")
                     {
                         if (resolved.StreamUrl == null) throw new HttpErr(400, "A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
-                        var item = new QueueItem { Link = link, Episode = episode, StreamUrl = resolved.StreamUrl, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"), Fast = Bool(body, "fast"), Audio = Str(body, "audio"), CacheKey = Resolvers.CacheKeyFor(link, episode, Bool(body, "fast"), Str(body, "audio")) };
+                        var item = Item(link, body, resolved, tv: act == "cast");
                         if (act == "watch") return Send(new { ok = true, file = await _queue.Watch(item) });
                         await _queue.PlayNow(item);
                     }
@@ -232,6 +260,7 @@ sealed class MidiServer
                     }
                     if (double.IsNaN(position) || position < 0) throw new HttpErr(400, "Posição inválida.");
                     if (c?.Duration != null) position = Math.Min(position, c.Duration.Value);
+                    if (Making() is { } making) position = Math.Min(position, Math.Max(0, (_enh.Ready(making) ?? 0) - 2 * Enhancer.SegmentSeconds)); // só até onde já foi melhorado
                     await _castor.Control("seek", position);
                 }
                 else

@@ -90,7 +90,8 @@ sealed class MidiForm : Form
                 {
                     var path = f.GetProperty("path").GetString();
                     var label = f.TryGetProperty("label", out var l) ? l.GetString() ?? "" : "";
-                    if (path != null && File.Exists(path)) list.Add((path, label));
+                    // O link é do próprio servidor: um episódio que ainda está sendo melhorado.
+                    if (path != null && (path.StartsWith("http://127.0.0.1:") || File.Exists(path))) list.Add((path, label));
                 }
                 if (list.Count > 0) OpenPlayer(list.ToArray());
             }
