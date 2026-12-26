@@ -398,6 +398,18 @@ test('Anime4K: duração conhecida não é apagada por playhead sem duração', 
   assert.equal(c.position, 10);
 });
 
+test('Anime4K: grava com NVIDIA, AMD ou processador, nessa ordem, testando uma vez só', async () => {
+  const pick = async (works) => {
+    const enh = new Enhancer({ port: 8090 }), tried = [];
+    enh.canEncode = async (e) => { tried.push(e[1]); return works.includes(e[1]); };
+    await enh.encoder();
+    return [(await enh.encoder())[1], tried];
+  };
+  assert.deepEqual(await pick(['h264_nvenc', 'h264_amf']), ['h264_nvenc', ['h264_nvenc']]);
+  assert.deepEqual(await pick(['h264_amf']), ['h264_amf', ['h264_nvenc', 'h264_amf']]);
+  assert.deepEqual(await pick([]), ['libx264', ['h264_nvenc', 'h264_amf']]);
+});
+
 test('Anime4K: Enhancer.file valida nome e sessão', () => {
   const enh = new Enhancer({ port: 8090 });
   const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-a4k-file-'));

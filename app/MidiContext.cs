@@ -16,9 +16,13 @@ sealed class MidiContext : ApplicationContext
     SetupForm? _setupForm;
     MidiServer? _server;
     string _mode;
+    readonly Updater _updater;
+    readonly ToolStripMenuItem _updateItem;
+    readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
 
-    public MidiContext()
+    public MidiContext(Updater updater)
     {
+        _updater = updater;
         _root = FindRoot();
         _services = new Services(_root);
         _setup = new Setup(_root);
@@ -35,11 +39,19 @@ sealed class MidiContext : ApplicationContext
         menu.Items.Add(_modeItem);
         menu.Items.Add("Dependências…", null, (_, _) => OpenSetup());
         menu.Items.Add("Reiniciar servidor", null, (_, _) => RestartServer());
+        _updateItem = new ToolStripMenuItem("Procurar atualização") { Enabled = _updater.Enabled };
+        if (!_updater.Enabled) _updateItem.Text = "Atualização: use git pull nesta cópia";
+        _updateItem.Click += (_, _) => { if (_updater.Ready != null) Exit(reopen: true); else _ = CheckUpdate(manual: true); };
+        menu.Items.Add(_updateItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Sair", null, (_, _) => Exit());
         _tray.ContextMenuStrip = menu;
         _tray.DoubleClick += (_, _) => ShowWindow();
+        _tray.BalloonTipClicked += (_, _) => { if (_updater.Ready != null) Exit(reopen: true); };
         UpdateModeItem();
+        // Um minuto depois de abrir, para não disputar a rede com o início; depois, uma vez por dia.
+        _updateTimer.Tick += (_, _) => { _updateTimer.Interval = 24 * 60 * 60 * 1000; _ = CheckUpdate(manual: false); };
+        if (_updater.Enabled) _updateTimer.Start();
 
         if (ReadyForMode()) { StartServices(); ShowWindow(); }
         else OpenSetup();
@@ -87,6 +99,23 @@ sealed class MidiContext : ApplicationContext
 
     void RestartServer() { StopHttpServer(); StartHttpServer(); }
 
+    async Task CheckUpdate(bool manual)
+    {
+        if (!_updateItem.Enabled) return; // já procurando
+        _updateItem.Enabled = false;
+        _updateItem.Text = "Procurando atualização…";
+        string? message = null;
+        try
+        {
+            message = await _updater.CheckAsync() is { } v ? $"A versão {v} está pronta. Clique para reiniciar agora ou continue usando: ela entra quando você sair."
+                : manual ? $"Você já tem a versão mais nova ({_updater.Current.ToString(3)})." : null;
+        }
+        catch (Exception e) { if (manual) message = "Não consegui atualizar: " + e.Message; }
+        _updateItem.Text = _updater.Ready is { } ready ? $"Reiniciar e atualizar para {ready}" : "Procurar atualização";
+        _updateItem.Enabled = true;
+        if (message != null) _tray.ShowBalloonTip(10_000, "Senpai Cast", message, ToolTipIcon.Info);
+    }
+
     void OpenPlayerDialog()
     {
         using var dlg = new OpenFileDialog
@@ -105,7 +134,7 @@ sealed class MidiContext : ApplicationContext
         _setupForm.Show();
     }
 
-    static string FindRoot()
+    public static string FindRoot()
     {
         var dir = new DirectoryInfo(System.AppContext.BaseDirectory);
         for (int i = 0; i < 6 && dir != null; i++, dir = dir.Parent)
@@ -127,13 +156,14 @@ sealed class MidiContext : ApplicationContext
         _form.Activate();
     }
 
-    void Exit()
+    void Exit(bool reopen = false)
     {
         StopHttpServer();
         _services.StopCastor();
         _tray.Visible = false;
         _tray.Dispose();
         _form?.Dispose();
+        try { if (_updater.Ready != null) _updater.StartInstall(reopen); } catch { }
         Application.ExitThread();
     }
 }

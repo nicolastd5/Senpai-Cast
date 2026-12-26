@@ -460,13 +460,20 @@ async function ifEpisodes(projectUrl) {
 
 // ---------- Anime4K (melhoria de imagem) ----------
 // A TV não roda shaders, então o PC transcodifica o vídeo com os shaders do
-// Anime4K na GPU (Vulkan/libplacebo) e re-encode com NVENC num MP4 completo,
+// Anime4K na GPU (Vulkan/libplacebo) e re-encode em H.264 num HLS completo,
 // que o Castor entrega pra TV. O Castor lê a fonte à frente do playback, então
 // gerar sob demanda trava: pré-transcodificamos o episódio inteiro (com progresso).
 // Os shaders (licença MIT) ficam em ./anime4k.
 // A TV (DLNA) aceita h264 até nível 4.2 (~1080p); acima disso o Castor re-encode.
 // Limitamos a saída a 1080p pra entregar direto, sem transcode duplo.
 const A4K_FILTER = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
+
+// Gravação em H.264 da mais rápida para a que roda em qualquer PC: NVIDIA, AMD, processador.
+const ENCODERS = [
+  ['-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high'],
+  ['-c:v', 'h264_amf', '-usage', 'transcoding', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '23', '-qp_b', '25', '-profile:v', 'high'],
+  ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-profile:v', 'high'],
+];
 
 export class Enhancer {
   constructor({ port = PORT, ffmpeg = toolBin('ffmpeg'), ffprobe = toolBin('ffprobe'), shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k'), cacheDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache') } = {}) {
@@ -485,6 +492,21 @@ export class Enhancer {
     };
     this.sessions = new Map();
     this.current = null;
+  }
+  // Grava meio segundo de teste: o ffmpeg lista os encoders mesmo sem a placa.
+  canEncode(encoder) {
+    return new Promise((resolve) => {
+      const p = spawn(this.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-f', 'lavfi', '-i', 'color=s=1280x720:r=24:d=0.5', '-pix_fmt', 'yuv420p', ...encoder, '-f', 'null', '-'], { windowsHide: true, stdio: 'ignore', timeout: 15_000 });
+      p.on('error', () => resolve(false));
+      p.on('close', (code) => resolve(code === 0));
+    });
+  }
+  // Testa uma vez por execução; o processador é o último e dispensa teste.
+  encoder() {
+    return this.encoderPick ??= (async () => {
+      for (const e of ENCODERS.slice(0, -1)) if (await this.canEncode(e)) return e;
+      return ENCODERS.at(-1);
+    })();
   }
   // A cadeia do Anime4K é calibrada pela resolução da fonte: ≥900p restaura
   // linhas, ≥600p suaviza, abaixo disso faz denoise+upscale (fonte bem comprimida).
@@ -642,6 +664,7 @@ export class Enhancer {
     }
     const { duration, height, subtitle } = await this.probe(input, referer, hls);
     const { mode, shader } = this.chainFor(height, fast);
+    const encoder = await this.encoder();
     const dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
     if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true }); }
     fs.writeFileSync(path.join(dir, 'anime4k.glsl'), shader);
@@ -655,7 +678,7 @@ export class Enhancer {
       '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
       '-vf', A4K_FILTER + burn,
       '-map', '0:v:0', '-map', '0:a:0?',
-      '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
+      ...encoder,
       '-g', '96', '-keyint_min', '96',
       '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
       '-f', 'hls', '-hls_time', '4', '-hls_list_size', '0', '-hls_playlist_type', 'vod',
@@ -855,7 +878,7 @@ export class LocalEnhancer {
         '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
         '-vf', vf + burn,
         '-map', '0:v:0', '-map', '0:a:0?',
-        '-c:v', 'h264_nvenc', '-preset', 'p4', '-cq', '23', '-profile:v', 'high',
+        ...await enh.encoder(),
         '-c:a', 'aac', '-b:a', '192k', '-ac', '2',
         '-movflags', '+faststart', '-f', 'mp4', '-y', job.outPath,
         '-progress', 'pipe:1'];

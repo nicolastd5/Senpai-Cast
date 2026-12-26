@@ -22,23 +22,19 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 | Item | Para quê |
 |---|---|
 | Windows 10 ou 11, 64 bits | Rodar o aplicativo |
-| [SDK do .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0) | Compilar (ainda não há versão pronta para baixar) |
 | [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) | Mostrar a janela (o Windows 11 já traz) |
-| Placa de vídeo NVIDIA | Só para melhorar a imagem (NVENC e Vulkan) |
+| Placa de vídeo com Vulkan | Só para melhorar a imagem |
 | TV DLNA ou Chromecast | Na mesma rede do PC |
 
 O aplicativo baixa sozinho o ffmpeg, o Castor e o Node.js na primeira execução, se faltarem.
 
+A melhoria de imagem grava o vídeo com a placa NVIDIA, a AMD ou o processador, o primeiro que funcionar nessa ordem. Placas Intel usam o processador, que pode ser mais lento. **O caminho da AMD ainda não foi testado em uma placa de verdade:** se você tem uma, conte como foi nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues).
+
 ## Instalar
 
-```powershell
-git clone https://github.com/nicolastd5/Senpai-Cast.git
-cd Senpai-Cast
-dotnet publish app\SenpaiCast.csproj -c Release -r win-x64 --self-contained false -o dist
-.\dist\SenpaiCast.exe
-```
-
-Mantenha a pasta `dist` dentro do projeto: o executável procura ali perto a interface e os filtros do Anime4K.
+1. Baixe o `SenpaiCast-win-x64.zip` da [versão mais nova](https://github.com/nicolastd5/Senpai-Cast/releases/latest).
+2. Extraia em uma pasta sua, como `C:\SenpaiCast`. Evite `Arquivos de Programas`, onde o aplicativo não consegue se atualizar.
+3. Abra `dist\SenpaiCast.exe`.
 
 Na primeira vez:
 
@@ -48,7 +44,24 @@ Na primeira vez:
 
 Se o Windows perguntar sobre o firewall, libere só para **redes privadas**.
 
-### Sem compilar, com Node.js
+### Atualizações
+
+O aplicativo procura versões novas uma vez por dia e baixa em segundo plano. A troca acontece quando você sai, ou na hora se você clicar no aviso (isso para o que estiver passando). Senha, histórico, cache e `config.yaml` são mantidos. Se algo falhar, a versão anterior volta.
+
+### Compilar
+
+Com o [SDK do .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0):
+
+```powershell
+git clone https://github.com/nicolastd5/Senpai-Cast.git
+cd Senpai-Cast
+dotnet publish app\SenpaiCast.csproj -c Release -r win-x64 --self-contained false -o dist
+.\dist\SenpaiCast.exe
+```
+
+Mantenha a pasta `dist` dentro do projeto: o executável procura ali perto a interface e os filtros do Anime4K. Uma cópia do git não se atualiza sozinha, para não sobrescrever o seu código: use `git pull` e compile de novo.
+
+### Com Node.js
 
 O mesmo servidor existe em Node.js (22 ou mais novo), aberto no navegador em vez da janela. O player de comparação não está incluído, e para melhorar a imagem você precisa de um ffmpeg com Vulkan e libplacebo no `PATH`.
 
@@ -104,11 +117,16 @@ celular ou PC ──> servidor (8090) ──> Castor (API 8091, vídeo 8410) ─
 
 Problemas e ideias são bem-vindos nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues). Se um site parou de funcionar, inclua o link que falhou e a mensagem que apareceu.
 
-Os dois servidores seguem a mesma API, então uma mudança em `app/Server/` normalmente precisa ir também para `server.mjs`. Os testes cobrem a versão em Node.js:
+Os dois servidores seguem a mesma API, então uma mudança em `app/Server/` normalmente precisa ir também para `server.mjs`. Os testes cobrem o servidor em Node.js e o atualizador:
 
 ```powershell
 node --test server.test.mjs
 ```
+```powershell
+dotnet run tests/updater.cs
+```
+
+Para publicar uma versão, envie uma tag como `v1.2.0`. O GitHub testa, compila e publica o pacote que os aplicativos baixam.
 
 ## Sobre o conteúdo
 

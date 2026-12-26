@@ -24,11 +24,19 @@ sealed class Session
 sealed record PrepareResult(string Id, Session Session, Task<DoneResult> Done);
 sealed record DoneResult(string Id, string Url, double? Duration, string Mode);
 
-// Porte do Enhancer: transcodifica com Anime4K (Vulkan/libplacebo + NVENC) em HLS
+// Porte do Enhancer: transcodifica com Anime4K (Vulkan/libplacebo) em HLS
 // VOD completo antes de castar. Probe/legendas/cache/eviction iguais ao server.mjs.
 sealed class Enhancer
 {
     public const string A4kFilter = "hwupload,libplacebo=w='min(iw*2,1920)':h='min(ih*2,1080)':force_original_aspect_ratio=decrease:custom_shader_path=anime4k.glsl:format=yuv420p,hwdownload,format=yuv420p";
+    // Gravação em H.264 da mais rápida para a que roda em qualquer PC: NVIDIA, AMD, processador.
+    static readonly string[][] Encoders =
+    {
+        new[] { "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-profile:v", "high" },
+        new[] { "-c:v", "h264_amf", "-usage", "transcoding", "-quality", "balanced", "-rc", "cqp", "-qp_i", "21", "-qp_p", "23", "-qp_b", "25", "-profile:v", "high" },
+        new[] { "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-profile:v", "high" },
+    };
+    Task<string[]>? _encoder;
     readonly string _root;
     public int Port { get; }
     public string Ffmpeg { get; }
@@ -58,6 +66,21 @@ sealed class Enhancer
     {
         var local = Path.Combine(root, "tools", "ffmpeg", exe + ".exe");
         return File.Exists(local) ? local : exe;
+    }
+
+    // Testa uma vez por execução; o processador é o último e dispensa teste.
+    public Task<string[]> Encoder() => _encoder ??= PickEncoder();
+    async Task<string[]> PickEncoder()
+    {
+        // Grava meio segundo de teste: o ffmpeg lista os encoders mesmo sem a placa.
+        foreach (var e in Encoders[..^1])
+        {
+            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "color=s=1280x720:r=24:d=0.5", "-pix_fmt", "yuv420p" };
+            args.AddRange(e);
+            args.AddRange(new[] { "-f", "null", "-" });
+            try { if ((await RunCapture(Ffmpeg, args, timeoutMs: 15_000)).code == 0) return e; } catch { }
+        }
+        return Encoders[^1];
     }
 
     public string Url(string id) => $"http://127.0.0.1:{Port}/hls/{id}/index.m3u8";
@@ -241,6 +264,7 @@ sealed class Enhancer
         }
         var (duration, height2, subtitle) = await Probe(input, referer, hls);
         var (mode2, shader) = ChainFor(height2, fast);
+        var encoder = await Encoder();
         var dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
         if (cacheKey != null) { if (Directory.Exists(dir2)) Directory.Delete(dir2, true); Directory.CreateDirectory(dir2); }
         else Directory.CreateDirectory(dir2);
@@ -251,7 +275,9 @@ sealed class Enhancer
         if (subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats" };
         args.AddRange(SourceOptions(referer, hls));
-        args.AddRange(new[] { "-i", input, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", A4kFilter + burn, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-profile:v", "high", "-g", "96", "-keyint_min", "96", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "vod", "-hls_flags", "independent_segments", "-hls_segment_filename", "seg%05d.ts", "index.m3u8", "-progress", "pipe:1" });
+        args.AddRange(new[] { "-i", input, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", A4kFilter + burn, "-map", "0:v:0", "-map", "0:a:0?" });
+        args.AddRange(encoder);
+        args.AddRange(new[] { "-g", "96", "-keyint_min", "96", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-f", "hls", "-hls_time", "4", "-hls_list_size", "0", "-hls_playlist_type", "vod", "-hls_flags", "independent_segments", "-hls_segment_filename", "seg%05d.ts", "index.m3u8", "-progress", "pipe:1" });
         var psi = new ProcessStartInfo { FileName = Ffmpeg, WorkingDirectory = dir2, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var a in args) psi.ArgumentList.Add(a);
         var proc = Process.Start(psi)!;

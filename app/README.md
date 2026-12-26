@@ -17,7 +17,7 @@ sem janela de console.
 - Abre uma **janela WebView2** com a mesma página do remote do celular
   (`http://localhost:8090`). O remote do celular continua igual.
 - **Bandeja**: clique duplo abre a janela; menu = Mostrar janela, Abrir no navegador,
-  **trocar servidor embutido↔Node**, Dependências…, Reiniciar servidor, Sair. Fechar a
+  **trocar servidor embutido↔Node**, Dependências…, Reiniciar servidor, Procurar atualização, Sair. Fechar a
   janela só esconde na bandeja (servidor continua). **Sair** derruba servidor + Castor.
 - Instância única (mutex): abrir de novo avisa que já está aberto.
 - Log em `%LOCALAPPDATA%\SenpaiCast\app.log`.
@@ -67,6 +67,7 @@ bandeja, pelos botões "Assistir"/"Comparar com o original" nos jobs prontos (vi
 - `MidiContext.cs` — bandeja + janela + acha a raiz do projeto (sobe a partir do exe até `server.mjs`).
 - `Services.cs` — sobe/supervisiona Castor e o modo Node (portas, auto-restart, git restore, kill da árvore; prefere node/ffmpeg de `tools/`).
 - `MidiForm.cs` — janela WebView2 (fecha → esconde na bandeja; ponte pra abrir o player).
+- `Updater.cs` — baixa versões novas do GitHub para `.update/` e troca os arquivos com o app fechado (desfaz se falhar). Teste: `dotnet run tests/updater.cs`.
 - `PlayerForm.cs` — player nativo LibVLC (assistir + comparar original × melhorado).
 - `Setup.cs` — checa dependências e baixa/instala portátil (ffmpeg, Castor, Node) em `tools/`.
 - `SetupForm.cs` — tela de dependências (status + "Instalar automaticamente" + log).

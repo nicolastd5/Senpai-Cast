@@ -1,0 +1,31 @@
+# Publica uma versão ao enviar uma tag: git tag v1.2.0 && git push origin v1.2.0
+# O aplicativo se atualiza a partir daqui (app/Updater.cs).
+name: Publicar versão
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: write
+jobs:
+  publicar:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test server.test.mjs
+      - run: dotnet run tests/updater.cs
+      - run: dotnet publish app/SenpaiCast.csproj -c Release -r win-x64 --self-contained true -p:Version=${GITHUB_REF_NAME#v} -o pacote/dist
+      - run: cp -r index.html qrcode.js server.mjs config.yaml package.json package-lock.json "Iniciar Senpai Cast.cmd" anime4k LICENSE README.md pacote/
+      - run: Compress-Archive -Path pacote/* -DestinationPath SenpaiCast-win-x64.zip
+        shell: pwsh
+      - run: gh release create "$GITHUB_REF_NAME" SenpaiCast-win-x64.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

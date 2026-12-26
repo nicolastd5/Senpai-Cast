@@ -122,7 +122,9 @@ sealed class LocalEnhancer
             var burn = "";
             if (subtitle != null && await _enh.ExtractSubtitles(job.Path, null, false, work, subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
             Directory.CreateDirectory(Path.GetDirectoryName(job.OutPath)!);
-            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-i", job.Path, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", vf + burn, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-profile:v", "high", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", "-y", job.OutPath, "-progress", "pipe:1" };
+            var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostdin", "-nostats", "-i", job.Path, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk", "-vf", vf + burn, "-map", "0:v:0", "-map", "0:a:0?" };
+            args.AddRange(await _enh.Encoder());
+            args.AddRange(new[] { "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", "-y", job.OutPath, "-progress", "pipe:1" });
             var psi = new ProcessStartInfo { FileName = _enh.Ffmpeg, WorkingDirectory = work, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
             foreach (var a in args) psi.ArgumentList.Add(a);
             using var proc = Process.Start(psi)!;
