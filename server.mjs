@@ -80,10 +80,10 @@ export class History {
     try { fs.writeFileSync(this.file, JSON.stringify({ lastLink: this.lastLink, items: this.items }, null, 2)); } catch {}
   }
   link(url) { this.lastLink = url; this.save(); }
-  record({ link, episode, title, number, enhance, fast }) {
+  record({ link, episode, title, number, enhance, fast, audio }) {
     const key = `${link}|${episode ?? ''}`;
     this.items = this.items.filter((it) => `${it.link}|${it.episode ?? ''}` !== key);
-    this.items.unshift({ link, episode: episode ?? null, title: title ?? null, number: number ?? null, enhance: !!enhance, fast: !!fast, at: Date.now() });
+    this.items.unshift({ link, episode: episode ?? null, title: title ?? null, number: number ?? null, enhance: !!enhance, fast: !!fast, audio: audio ?? null, at: Date.now() });
     this.items = this.items.slice(0, 30);
     this.lastLink = link;
     this.save();
@@ -285,10 +285,14 @@ async function animefireEpisodes(animeId) {
   return { title, episodes };
 }
 
-async function animefireStream(episodeId) {
+async function animefireStream(episodeId, audio) {
   const data = await animefireApi(`/episode/${episodeId}`);
-  const stream = (data.streams ?? []).find((s) => !s.is_offline && s.url);
-  if (!stream) throw new Error('Este episódio está fora do ar no AnimeFire.');
+  const available = (data.streams ?? []).filter((s) => !s.is_offline && s.url);
+  if (!available.length) throw new Error('Este episódio está fora do ar no AnimeFire.');
+  // Cada stream é uma faixa (dublado/legendado). Usa a pedida; se o episódio só
+  // tem a outra, cai nela em vez de falhar.
+  const wanted = audio === 'legendado' || audio === 'dublado' ? audio : null;
+  const stream = (wanted && available.find((s) => (s.audio ?? '').toLowerCase() === wanted)) || available[0];
   if (!stream.url.startsWith('https://')) throw new Error('O AnimeFire devolveu um link de vídeo inválido.');
   return stream.url;
 }
@@ -732,14 +736,14 @@ export class Enhancer {
 // ---------- Fila de episódios ----------
 // Resolve um link (com episódio opcional) na URL de stream + metadados. Sem
 // episódio numa página de anime, devolve a lista pra escolher.
-export async function resolveLink(link, episode) {
+export async function resolveLink(link, episode, audio) {
   const animeId = animefireAnimeId(link);
   const wp = wpSite(link);
   const ifp = ifProject(link);
   if (animeId) {
     if (episode === undefined) return { choose: await animefireEpisodes(animeId) };
     if (typeof episode !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(episode)) throw new HttpError(400, 'Episódio inválido.');
-    return { streamUrl: await animefireStream(episode), referer: 'https://animefire.one/', format: 'hls' };
+    return { streamUrl: await animefireStream(episode, audio), referer: 'https://animefire.one/', format: 'hls' };
   } else if (wp?.type === 'anime') {
     if (episode === undefined) return { choose: await wpEpisodes(wp.site, link) };
     const epUrl = wpEpisodeUrl(episode);
@@ -762,8 +766,11 @@ export async function resolveLink(link, episode) {
 
 // Chave estável do cache: o stream resolvido pode ter token que expira, então
 // indexamos pelo link + episódio + modo rápido (não pela URL do stream).
-export function cacheKeyFor(link, episode, fast) {
-  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}`).digest('hex').slice(0, 32);
+export function cacheKeyFor(link, episode, fast, audio) {
+  // Dublado é o padrão (mantém a chave legada); legendado ganha sufixo próprio pra
+  // não reaproveitar o transcode de uma faixa na outra (áudio/hardsub diferentes).
+  const leg = audio === 'legendado' ? '|legendado' : '';
+  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}${leg}`).digest('hex').slice(0, 32);
 }
 
 // Enquanto um episódio toca, o próximo já transcodifica em background; quando o
@@ -926,7 +933,7 @@ function isLocalSocket(req) {
 
 export function createApp({ castor, auth, page, enhancer, history = new History() }) {
   const queue = enhancer ? new Queue({ castor, enhancer }) : null;
-  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast });
+  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast, audio: info.audio });
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
     const send = (code, body, type = 'application/json; charset=utf-8') => {
@@ -986,10 +993,10 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
         history.link(link);
-        const resolved = await resolveLink(link, body.episode);
+        const resolved = await resolveLink(link, body.episode, body.audio);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, cacheKey: cacheKeyFor(link, body.episode, body.fast) });
+        queue.add({ link, episode: body.episode, streamUrl: resolved.streamUrl, referer: resolved.referer, format: resolved.format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) });
         return send(200, JSON.stringify({ ok: true, queued: true }));
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
@@ -1009,13 +1016,13 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
         history.link(link);
-        const resolved = await resolveLink(link, body.episode);
+        const resolved = await resolveLink(link, body.episode, body.audio);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
         const { streamUrl, delivery, referer, format } = resolved;
         if (body.enhance) {
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, cacheKey: cacheKeyFor(link, body.episode, body.fast) });
+          await queue.playNow({ link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast: !!body.fast, audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, body.fast, body.audio) });
         } else {
           queue?.clear();
           enhancer?.stop();
@@ -1025,7 +1032,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
           } else {
             await castor.start(link);
           }
-          history.record({ link, episode: body.episode, title: body.title, number: body.number, enhance: false, fast: false });
+          history.record({ link, episode: body.episode, title: body.title, number: body.number, enhance: false, fast: false, audio: body.audio ?? null });
         }
       } else if (action === 'seek') {
         const c = castor.cast;

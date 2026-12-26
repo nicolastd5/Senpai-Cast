@@ -21,6 +21,7 @@
   button.go { width:100%; margin-top:.75rem; background:var(--go); border-color:var(--go); color:#1c1300; }
   label.opt { display:flex; align-items:center; gap:.55rem; font-weight:500; margin:.8rem 0 0; cursor:pointer; }
   label.opt input { width:1.2rem; height:1.2rem; min-height:0; accent-color:var(--go); flex-shrink:0; }
+  label.opt select { width:auto; min-height:2.5rem; padding:.3rem .7rem; font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:.6rem; margin-left:auto; }
   #enhprog { margin-top:1.1rem; }
   #enhlabel { font-weight:600; margin:0 0 .5rem; }
   .track { height:.6rem; background:var(--card); border:1px solid var(--line); border-radius:.4rem; overflow:hidden; }
@@ -88,6 +89,9 @@
       <input id="link" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required>
       <label class="opt"><input type="checkbox" id="enhance"> Melhorar imagem (Anime4K)</label>
       <label class="opt"><input type="checkbox" id="fast"> Modo rápido (mais velocidade, menos qualidade)</label>
+      <label class="opt" for="audio">Áudio
+        <select id="audio"><option value="dublado">Dublado</option><option value="legendado">Legendado</option></select>
+      </label>
       <label class="opt"><input type="checkbox" id="autoplay"> Reproduzir automaticamente ao ficar pronto</label>
       <label class="opt"><input type="checkbox" id="queuemode"> Enfileirar (prepara o próximo enquanto toca)</label>
       <button class="go" id="sendgo">Enviar para a TV</button>
@@ -164,6 +168,8 @@ $('enhance').checked = localStorage.getItem('enhance') === '1';
 $('enhance').onchange = () => localStorage.setItem('enhance', $('enhance').checked ? '1' : '0');
 $('fast').checked = localStorage.getItem('fast') === '1';
 $('fast').onchange = () => localStorage.setItem('fast', $('fast').checked ? '1' : '0');
+$('audio').value = localStorage.getItem('audio') === 'legendado' ? 'legendado' : 'dublado';
+$('audio').onchange = () => localStorage.setItem('audio', $('audio').value);
 $('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked });
 $('startbtn').onclick = () => post('start');
 const queueMode = () => $('queuemode').checked;
@@ -253,10 +259,11 @@ function render() {
       t.textContent = `${it.number != null ? it.number + '. ' : ''}${it.title ?? host}`;
       const a = document.createElement('span');
       a.className = 'audio';
-      a.textContent = `${it.title ? host + ' · ' : ''}${new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}${it.enhance ? ' · Anime4K' : ''}`;
+      const audioLabel = it.audio === 'legendado' ? ' · Legendado' : it.audio === 'dublado' ? ' · Dublado' : '';
+      a.textContent = `${it.title ? host + ' · ' : ''}${new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}${it.enhance ? ' · Anime4K' : ''}${audioLabel}`;
       b.append(t, a);
       b.onclick = async () => {
-        const payload = { url: it.link, enhance: it.enhance, fast: it.fast, title: it.title, number: it.number };
+        const payload = { url: it.link, enhance: it.enhance, fast: it.fast, audio: it.audio ?? $('audio').value, title: it.title, number: it.number };
         if (it.episode != null) payload.episode = it.episode;
         const data = await post(queueMode() ? 'queue' : 'cast', payload);
         if (data?.choose) showEpisodes(data.choose, it.link);
@@ -325,7 +332,7 @@ function showEpisodes({ title, episodes }, url) {
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
-      const payload = { url: epsUrl, episode: ep.id, enhance: $('enhance').checked, fast: $('fast').checked, title: ep.title ?? null, number: ep.number ?? null };
+      const payload = { url: epsUrl, episode: ep.id, enhance: $('enhance').checked, fast: $('fast').checked, audio: $('audio').value, title: ep.title ?? null, number: ep.number ?? null };
       if (await post(queueMode() ? 'queue' : 'cast', payload)) { hideEpisodes(); $('link').value = ''; }
       else all.forEach((x) => { x.disabled = false; });
     };
@@ -337,7 +344,7 @@ $('send').onsubmit = async (e) => {
   e.preventDefault();
   $('sendgo').disabled = true; $('sendgo').textContent = queueMode() ? 'Enfileirando…' : 'Enviando…';
   const url = $('link').value;
-  const data = await post(queueMode() ? 'queue' : 'cast', { url, enhance: $('enhance').checked, fast: $('fast').checked });
+  const data = await post(queueMode() ? 'queue' : 'cast', { url, enhance: $('enhance').checked, fast: $('fast').checked, audio: $('audio').value });
   if (data?.choose) showEpisodes(data.choose, url);
   else if (data) { hideEpisodes(); $('link').value = ''; }
   $('sendgo').disabled = false; syncSendLabel();

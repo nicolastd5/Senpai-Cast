@@ -161,6 +161,47 @@ test('AnimeFire: lista de episódios e envio do escolhido', async (t) => {
   assert.deepEqual(calls, [['cast', link, 'https://cdn.example/i/tok/h.jpg']]);
 });
 
+test('AnimeFire: escolha de áudio dublado/legendado com fallback', async (t) => {
+  calls.length = 0;
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const api = {
+    '/anime/dubleg': { data: { hero: { titles: { BR: 'Anime Dub/Leg' } }, episodes: [
+      { id: 'epBoth', season: 1, number: 1, title: 'Dois áudios', audio: 'Dublado & Legendado' },
+      { id: 'epLeg', season: 1, number: 2, title: 'Só legenda', audio: 'Legendado' },
+    ] } },
+    '/episode/epBoth': { data: { streams: [
+      { audio: 'dublado', is_offline: false, url: 'https://cdn.example/dub/h.jpg' },
+      { audio: 'legendado', is_offline: false, url: 'https://cdn.example/leg/h.jpg' },
+    ] } },
+    '/episode/epLeg': { data: { streams: [
+      { audio: 'legendado', is_offline: false, url: 'https://cdn.example/legonly/h.jpg' },
+    ] } },
+  };
+  global.fetch = async (url) => {
+    const body = api[new URL(url).pathname];
+    return { ok: !!body, status: body ? 200 : 404, json: async () => body ?? {} };
+  };
+  const cookie = `midiatv=${auth.cookie()}`;
+  const link = 'https://animefire.one/anime/dubleg';
+  const cast = (episode, audio) => send('/api/cast', { body: { url: link, episode, ...(audio ? { audio } : {}) }, cookie });
+
+  assert.equal((await cast('epBoth', 'legendado')).status, 200);
+  assert.deepEqual(calls.pop(), ['cast', link, 'https://cdn.example/leg/h.jpg']);
+  assert.equal(JSON.parse((await send('/api/state', { cookie })).body).history[0].audio, 'legendado');
+
+  assert.equal((await cast('epBoth', 'dublado')).status, 200);
+  assert.deepEqual(calls.pop(), ['cast', link, 'https://cdn.example/dub/h.jpg']);
+
+  // Sem preferência: mantém o comportamento antigo (primeiro stream disponível).
+  assert.equal((await cast('epBoth')).status, 200);
+  assert.deepEqual(calls.pop(), ['cast', link, 'https://cdn.example/dub/h.jpg']);
+
+  // Episódio só legendado: pedir dublado cai no legendado em vez de falhar.
+  assert.equal((await cast('epLeg', 'dublado')).status, 200);
+  assert.deepEqual(calls.pop(), ['cast', link, 'https://cdn.example/legonly/h.jpg']);
+});
+
 test('Castor: stream resolvido vai direto, sem scraping', async () => {
   const k = new Castor('');
   let sent;
@@ -544,6 +585,9 @@ test('cache: chave estável, hit reaproveita sem transcode, stop preserva e limp
   assert.equal(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', false));
   assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', true));
   assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep2', false));
+  // Dublado (padrão) mantém a chave legada; legendado não reaproveita o cache do dublado.
+  assert.equal(cacheKeyFor('https://x/anime/a', 'ep1', false), cacheKeyFor('https://x/anime/a', 'ep1', false, 'dublado'));
+  assert.notEqual(cacheKeyFor('https://x/anime/a', 'ep1', false, 'dublado'), cacheKeyFor('https://x/anime/a', 'ep1', false, 'legendado'));
 
   const cacheDir = mkdtempSync(path.join(tmpdir(), 'midiatv-cache-'));
   const enh = new Enhancer({ port: 8090, cacheDir });
