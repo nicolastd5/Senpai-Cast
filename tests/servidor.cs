@@ -56,6 +56,14 @@ async Task Answer(HttpListenerContext c)
     }
     if (url == "/gen/bad.mp4") c.Response.StatusCode = 403;
     if (url == "/gen/sd.m3u8") { c.Response.ContentType = "application/vnd.apple.mpegurl"; reply = "#EXTM3U\n#EXT-X-VERSION:3\n"; }
+    // Site falso do Gogoanime (tema WordPress): episódio no slug e player em data-src.
+    if (url == "/gg/category/show/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><head><meta property="og:site_name" content="Gogoanime"><meta property="og:title" content="Show Archives - Gogoanime"></head><body><a href="http://localhost:18091/gg/show-episode-1-english-subbed/">Show Episode 1 English Subbed</a><a href="http://localhost:18091/gg/show-episode-2-english-subbed/">Show Episode 2 English Subbed</a><a href="http://localhost:18091/gg/category/show/page/2/">2</a><div id="sidebar"><a href="http://localhost:18091/gg/other-episode-9-english-subbed/">Other Episode 9</a></div></body></html>"""; }
+    if (url == "/gg/category/show/page/2/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><body><a href="http://localhost:18091/gg/show-episode-3-english-subbed/">Show Episode 3 English Subbed</a></body></html>"""; }
+    if (url == "/gg/show-episode-1-english-subbed/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><body><li class="player-type-link" data-src="http://localhost:18091/gg/player?source=blogger"><span>SD</span></li></body></html>"""; }
+    if (url.StartsWith("/gg/player")) { c.Response.ContentType = "text/html"; reply = """<script>var fileUrl = "http://localhost:18091/gg/sd.mp4";</script>"""; }
+    if (url == "/gg/sd.mp4") { c.Response.StatusCode = 206; reply = "video"; }
+    // Site falso do AnimesDigital: lista de episódios em item_ep.
+    if (url == "/ad/anime/a/1") { c.Response.ContentType = "text/html"; reply = """<html lang="pt-BR"><head><meta property="og:title" content="Teste Todos Episódios Online"></head><body><div class="item_ep b_flex"><a href="http://localhost:18091/ad/video/a/11/" class="b_flex"><div class="title_anime">Teste Episódio 13</div></a></div><div class="item_ep b_flex"><a href="http://localhost:18091/ad/video/a/12/" class="b_flex"><div class="title_anime">Teste Episódio 12</div></a></div></body></html>"""; }
     if (url.EndsWith("Watch")) { await watch.Task; reply = ""; }
     if (url.EndsWith("Seek")) lock (seeks) seeks.Add(body);
     if (url.EndsWith("/Cast")) { lock (casts) casts.Add(body); reply = """{"castId":"c1"}"""; }
@@ -254,6 +262,33 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(genOne.StreamUrl == Api + "/gen/sd.m3u8" && genOne.Format == "hls", "site players resolve o episódio pulando o player bloqueado (403)");
     try { await Resolvers.ResolveLink(Api + "/gen/animes/show/", "https://outro.example/episodio/x/", null); Check(false, "episódio de outro site é recusado no players"); }
     catch (HttpErr e) { Check(e.Message.Contains("Episódio inválido"), "episódio de outro site é recusado no players"); }
+
+    // Tema WordPress com episódio no slug (Gogoanime): player em data-src e idiomas.
+    Check(Resolvers.IsEpisodeLikeUrl("https://x.to/show-episode-12-english-subbed/") && !Resolvers.IsEpisodeLikeUrl("https://x.to/category/show/"), "reconhece episódio no slug");
+    var ggStore = new SiteStore();
+    var ggProbe = await SiteAgents.Probe(Api + "/gg/category/show/", ggStore);
+    Check(ggProbe.Ok && ggProbe.Site!.Kind == "players" && ggProbe.Site.Episodes == 2 && ggProbe.Site.Langs.Contains("en"), "agente players aprova site com episódio no slug e player data-src");
+    Resolvers.Sites = ggStore;
+    var ggChoose = await Resolvers.ResolveLink(Api + "/gg/category/show/", null, null);
+    var ggJson = JsonSerializer.Serialize(ggChoose.Choose);
+    Check(ggJson.Contains("show-episode-2") && ggJson.Contains("show-episode-3") && !ggJson.Contains("Archives") && !ggJson.Contains("other-episode"), "site com slug lista episódios de todas as páginas, sem sidebar nem Archives");
+    var ggOne = await Resolvers.ResolveLink(Api + "/gg/category/show/", Api + "/gg/show-episode-1-english-subbed/", null);
+    Check(ggOne.StreamUrl == Api + "/gg/sd.mp4", "site com slug resolve o episódio pelo player data-src");
+
+    // AnimesDigital: lista item_ep e o base64 escondido no iframe.
+    Check(Resolvers.AnimesdigitalKind("https://animesdigital.org/anime/a/1") == "anime" && Resolvers.AnimesdigitalKind("https://animesdigital.org/video/a/11/") == "episode" && Resolvers.AnimesdigitalKind("https://evil.com/anime/a/1") == null, "AnimesDigital reconhece anime e episódio");
+    var adB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("http://localhost:18091/ad/blog.html"));
+    var adFrames = Resolvers.IframeSrcs($"<iframe src='/ad/{adB64}/12/bg.mp4?p=2'></iframe>", Api + "/ad/video/a/11/");
+    Check(adFrames.Count == 1 && adFrames[0] == Api + "/ad/blog.html", "iframe desembrulha o base64 do AnimesDigital");
+    var adJson = JsonSerializer.Serialize(await Resolvers.AnimesdigitalEpisodes(Api + "/ad/anime/a/1"));
+    Check(adJson.Contains("video/a/11") && adJson.Contains("Teste") && !adJson.Contains("Todos Episódios"), "AnimesDigital lista episódios do item_ep");
+    Check(SiteAgents.DetectLangs("<html lang='pt-BR'>x</html>").Contains("pt-BR") && SiteAgents.DetectLangs("<html lang='en-US'>Episode 1 English Subbed</html>").Contains("en"), "detecta idiomas do site");
+
+    // Catálogo pré-aprovado: entra na loja e removido não ressuscita.
+    var seedStore = new SiteStore(Path.Combine(root, "sites-seed.json"));
+    Check(seedStore.ForHost("gogoanime.by") != null && seedStore.ForHost("gogoanime.by")!.Langs.Contains("en"), "catálogo pré-aprovado entra na loja");
+    seedStore.Remove("gogoanime.by");
+    Check(new SiteStore(Path.Combine(root, "sites-seed.json")).ForHost("gogoanime.by") == null, "removido do catálogo não ressuscita");
 }
 
 // Usa a internet: instala o Castor como a tela Dependências, com o npm que já está no PC.

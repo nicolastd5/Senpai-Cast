@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStreamFromPage } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStreamFromPage, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1104,7 +1104,7 @@ test('agentes: SiteStore persiste, normaliza www e remove', () => {
   const s2 = new SiteStore(file);
   assert.equal(s2.forHost('exemplo.to').name, 'Exemplo');
   assert.ok(s2.forHost('www.exemplo.to'));
-  assert.equal(s2.publicList().filter((s) => s.builtin).length, 5);
+  assert.equal(s2.publicList().filter((s) => s.builtin).length, 6);
   s2.remove('exemplo.to');
   assert.equal(new SiteStore(file).forHost('exemplo.to'), null);
 });
@@ -1331,4 +1331,144 @@ test('rota /api/sites: avaliar, conferir, remover e listar no estado', async (t)
   assert.equal((await send('/api/sites/remove', { body: { host: 'rota.to' }, cookie })).status, 200);
   const st2 = JSON.parse((await send('/api/state', { cookie })).body);
   assert.ok(!st2.sites.some((s) => s.host === 'rota.to'));
+});
+
+test('idiomas: detectLangs lê lang/og:locale e palavras típicas', () => {
+  assert.deepEqual(detectLangs('<html lang="pt-BR"><body>Assistir online</body></html>'), ['pt-BR']);
+  assert.deepEqual(detectLangs('<html lang="en-US"><head><meta property="og:locale" content="en_US"></head><body>Episode 1 English Subbed</body></html>'), ['en']);
+  assert.deepEqual(detectLangs('<html><body>Animes legendados e dublados</body></html>'), ['pt-BR']);
+  assert.deepEqual(detectLangs('<html lang="pt-BR"><body>legendado e subbed</body></html>'), ['pt-BR', 'en']);
+  assert.deepEqual(detectLangs('<html><body>nada aqui</body></html>'), []);
+});
+
+test('catálogo: sites pré-aprovados entram na loja e removidos não ressuscitam', () => {
+  const file = path.join(dir, 'sites-seed.json');
+  const s1 = new SiteStore(file);
+  const gogo = s1.forHost('gogoanime.by');
+  assert.ok(gogo && gogo.kind === 'players' && gogo.langs.includes('en'));
+  assert.ok(s1.publicList().some((s) => s.host === 'gogoanime.by' && !s.builtin));
+  s1.remove('gogoanime.by');
+  const s2 = new SiteStore(file);
+  assert.equal(s2.forHost('gogoanime.by'), null);
+  assert.ok(s2.publicList().some((s) => s.host === 'animesdigital.org' && s.builtin && s.langs.includes('pt-BR')));
+});
+
+test('agentes: episódio no slug (-episode-N), player data-src e base64 no iframe', () => {
+  assert.ok(isEpisodeLikeUrl('https://gogo.example/show-episode-12-english-subbed/'));
+  assert.ok(!isEpisodeLikeUrl('https://gogo.example/category/show/'));
+  const list = `<html><body>
+    <a href="/show-episode-2-english-subbed/">Show Episode 2</a>
+    <a href="/show-episode-1-english-subbed/">Show Episode 1</a>
+    <a href="/show-episode-1-english-subbed/feed/">feed</a>
+    <a href="/category/show/">categoria</a>
+    <div id="sidebar"><a href="/outra-serie-episode-9-english-subbed/">Outra Série Episode 9</a></div></body></html>`;
+  assert.deepEqual(parseDooPlayEpisodes(list, 'https://gogo.example').map((e) => e.number), [1, 2]); // sidebar fica de fora
+  const b64 = Buffer.from('https://blog.example/2026/10/post.html').toString('base64');
+  const frames = iframeSrcs(`<iframe src="https://site.example/${b64}/12/bg.mp4?p=2"></iframe><li class="player-type-link" data-src="https://site.example/player/?source=blogger&amp;url=abc"><span>SD</span></li>`, 'https://site.example/video/a/1/');
+  assert.deepEqual(frames, ['https://blog.example/2026/10/post.html', 'https://site.example/player/?source=blogger&url=abc']);
+  const gv = 'https://rr4.googlevideo.com/videoplayback?expire=1&itag=22&id=x';
+  assert.deepEqual(mediaUrlsFromHtml(`<script>var fileUrl = "${gv}";</script>`), [gv]);
+});
+
+test('agentes: site com episódio no slug e player data-src (Gogoanime) cadastra sozinho', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const store = new SiteStore();
+  const site = 'https://gogo.example';
+  const ep1 = site + '/show-episode-1-english-subbed/';
+  const player = site + '/player/?source=blogger&url=abc';
+  const gv18 = 'https://rr1.googlevideo.com/videoplayback?itag=18&id=x';
+  const gv22 = 'https://rr2.googlevideo.com/videoplayback?itag=22&id=x';
+  const pages = {
+    [site + '/category/show/']: `<html lang="en-US"><head><meta property="og:site_name" content="Gogoanime"><meta property="og:title" content="Show Archives - Gogoanime"><title>Show Archives - Gogoanime</title></head><body>
+      <a href="${ep1}">Show Episode 1 English Subbed</a><a href="${site}/show-episode-2-english-subbed/">Show Episode 2 English Subbed</a></body></html>`,
+    [ep1]: `<html lang="en-US"><body><ul class="player-options"><li class="player-type-link" data-src="${player.replace(/&/g, '&amp;')}"><span>SD</span></li></ul></body></html>`,
+    [player]: `<html><script>var fileUrl = "${gv18}"; var other = "${gv22}";</script></html>`,
+  };
+  global.fetch = async (url) => String(url).includes('googlevideo.com') ? videoRes() : htmlRes(pages[String(url)]);
+
+  const r = await probeSite(site + '/category/show/', store);
+  assert.ok(r.ok, JSON.stringify(r.report));
+  assert.equal(r.site.kind, 'players');
+  assert.equal(r.site.episodes, 2);
+  assert.deepEqual(r.site.langs, ['en']);
+  const choose = await resolveLink(site + '/category/show/', undefined, undefined, store);
+  assert.equal(choose.choose.title, 'Show'); // sem "Archives" nem o nome do site
+  assert.equal(choose.choose.episodes.length, 2);
+  const one = await resolveLink(site + '/category/show/', ep1, undefined, store);
+  assert.equal(one.streamUrl, gv22); // melhor itag (720p) primeiro
+  assert.equal(one.delivery, 'DELIVERY_SERVE'); // googlevideo é preso ao IP
+});
+
+test('agentes: lista de episódios paginada junta as páginas da mesma categoria', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const site = 'https://pag.example';
+  const pages = {
+    [site + '/category/show/']: `<html lang="en"><head><meta property="og:site_name" content="Pag"></head><body><a href="${site}/show-episode-2-english-subbed/">Ep 2</a><a href="${site}/category/show/page/2/">2</a><div id="sidebar"><a href="${site}/other-episode-1-english-subbed/">Other</a></div></body></html>`,
+    [site + '/category/show/page/2/']: `<html><body><a href="${site}/show-episode-1-english-subbed/">Ep 1</a></body></html>`,
+  };
+  global.fetch = async (url) => htmlRes(pages[String(url)]);
+  const store = new SiteStore();
+  store.upsert('pag.example', 'Pag', 'players', site, site + '/category/show/', 2, ['en']);
+  const choose = await resolveLink(site + '/category/show/', undefined, undefined, store);
+  assert.deepEqual(choose.choose.episodes.map((e) => e.number), [1, 2]);
+});
+
+test('agentes: players testa outros episódios quando o 1º está fora do ar', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const site = 'https://velho.example';
+  const ep1 = site + '/show-episode-1-english-subbed/';
+  const ep2 = site + '/show-episode-2-english-subbed/';
+  const gv = 'https://rr1.googlevideo.com/videoplayback?itag=18&id=x';
+  const pages = {
+    [site + '/category/show/']: `<html lang="en"><head><meta property="og:site_name" content="Velho"></head><body><a href="${ep1}">Episode 1</a><a href="${ep2}">Episode 2</a></body></html>`,
+    [ep1]: `<li class="player-type-link" data-src="${site}/player?e=1">SD</li>`,
+    [ep2]: `<li class="player-type-link" data-src="${site}/player?e=2">SD</li>`,
+    [site + '/player?e=1']: '<html><title>JW Player</title>sem vídeo</html>', // episódio antigo fora do ar
+    [site + '/player?e=2']: `<script>var fileUrl = "${gv}";</script>`,
+  };
+  global.fetch = async (url) => String(url).includes('googlevideo.com') ? videoRes() : htmlRes(pages[String(url)]);
+  const r = await probeSite(site + '/category/show/', new SiteStore());
+  assert.ok(r.ok, JSON.stringify(r.report));
+  assert.equal(r.site.episodes, 2);
+});
+
+test('AnimesDigital: lista item_ep e vídeo do Blogger escondido em base64', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const anime = 'https://animesdigital.org/anime/a/22555222255001';
+  const ep = 'https://animesdigital.org/video/a/140241/';
+  const blog = 'https://bulborn.blogspot.com/2026/10/black-c-2.html';
+  const b64 = Buffer.from(blog).toString('base64');
+  const token = 'https://www.blogger.com/video.g?token=abc';
+  const pages = {
+    [anime]: `<html lang="pt-BR"><head><meta property="og:title" content="Black Clover 2 Todos Episódios Online"></head><body>
+      <div class="item_ep b_flex"><a href="${ep}" class="b_flex"><div class="title_anime">Black Clover 2 Episódio 13</div></a></div>
+      <div class="item_ep b_flex"><a href="https://animesdigital.org/video/a/140135/" class="b_flex"><div class="title_anime">Black Clover 2 Episódio 12</div></a></div></body></html>`,
+    [ep]: `<html><body><iframe src="https://api.anivideo.net/cdn/v1.abc"></iframe><iframe src="https://animesdigital.org/${b64}/12/bg.mp4?p=2"></iframe></body></html>`,
+    [blog]: `<html><iframe src="${token}"></iframe></html>`,
+    [token]: 'var urls = ["https://redirector.googlevideo.com/videoplayback?id=x\\u0026itag=22\\u0026source=blogger"];',
+  };
+  global.fetch = async (url) => String(url).startsWith('https://redirector.googlevideo.com/') ? videoRes() : htmlRes(pages[String(url)]);
+
+  assert.equal(animesdigitalKind(anime), 'anime');
+  assert.equal(animesdigitalKind(ep), 'episode');
+  assert.equal(animesdigitalKind('https://animesdigital.org/'), null);
+  assert.equal(animesdigitalKind('https://evil.com/anime/a/1'), null);
+  assert.deepEqual(animesdigitalParseEpisodes(pages[anime], 'https://animesdigital.org').map((e) => e.number), [12, 13]);
+
+  const choose = await resolveLink(anime, undefined, undefined, null);
+  assert.equal(choose.choose.title, 'Black Clover 2');
+  assert.equal(choose.choose.episodes.length, 2);
+  const one = await resolveLink(anime, ep, undefined, null);
+  assert.ok(one.streamUrl.startsWith('https://redirector.googlevideo.com/'));
+  assert.equal(one.delivery, 'DELIVERY_SERVE');
+  assert.equal((await resolveLink(ep, undefined, undefined, null)).delivery, 'DELIVERY_SERVE');
+  await assert.rejects(resolveLink(anime, 'https://evil.com/x', undefined, null), /Episódio inválido/);
+  await assert.rejects(resolveLink('https://animesdigital.org/', undefined, undefined, null), /No AnimesDigital/);
+  // Nativo: os agentes não cadastram de novo.
+  const nat = await probeSite(anime, new SiteStore());
+  assert.ok(nat.ok && nat.site === null && nat.report[0].agent === 'native');
 });

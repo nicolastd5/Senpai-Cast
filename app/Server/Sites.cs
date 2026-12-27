@@ -10,10 +10,11 @@ sealed class SiteEntry
 {
     public string Host { get; set; } = "";
     public string Name { get; set; } = "";
-    public string Kind { get; set; } = "wp"; // wp | direct
+    public string Kind { get; set; } = "wp"; // wp | direct | players
     public string Origin { get; set; } = "";
     public string Sample { get; set; } = "";
     public int Episodes { get; set; }
+    public List<string> Langs { get; set; } = new();
     public bool Ok { get; set; }
     public long AddedAt { get; set; }
     public long LastCheck { get; set; }
@@ -23,19 +24,28 @@ sealed class SiteEntry
 // nativos (AnimeFire &c.) não passam por aqui: já têm resolvedor próprio.
 sealed class SiteStore
 {
-    public static readonly (string host, string name, string kind)[] Builtin =
+    public static readonly (string host, string name, string kind, string[] langs)[] Builtin =
     {
-        ("animefire.one", "AnimeFire", "api"),
-        ("animesonlinecc.to", "AnimesOnline", "wp"),
-        ("animesonline.cloud", "AnimesOnline.cloud", "wp"),
-        ("infinitefansub.com", "Infinite Fansub", "direct"),
-        ("topanimes.org", "TopAnimes", "tap"),
+        ("animefire.one", "AnimeFire", "api", new[] { "pt-BR" }),
+        ("animesonlinecc.to", "AnimesOnline", "wp", new[] { "pt-BR" }),
+        ("animesonline.cloud", "AnimesOnline.cloud", "wp", new[] { "pt-BR" }),
+        ("infinitefansub.com", "Infinite Fansub", "direct", new[] { "pt-BR" }),
+        ("topanimes.org", "TopAnimes", "tap", new[] { "pt-BR" }),
+        ("animesdigital.org", "AnimesDigital", "ad", new[] { "pt-BR" }),
+    };
+
+    // Sites que já avaliamos ao vivo e aprovamos: entram na loja na primeira
+    // abertura e podem ser testados/removidos como os que os agentes cadastram.
+    static readonly SiteEntry[] Seed =
+    {
+        new() { Host = "gogoanime.by", Name = "Gogoanime", Kind = "players", Origin = "https://gogoanime.by", Sample = "https://gogoanime.by/category/remonster/", Episodes = 10, Langs = new() { "en" } },
     };
 
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never, WriteIndented = true };
     readonly string? _file;
     readonly object _gate = new();
     public List<SiteEntry> Items { get; private set; } = new();
+    public List<string> Removed { get; private set; } = new();
 
     public SiteStore(string? file = null)
     {
@@ -47,9 +57,18 @@ sealed class SiteStore
                 var doc = JsonDocument.Parse(File.ReadAllText(file));
                 if (doc.RootElement.TryGetProperty("sites", out var arr) && arr.ValueKind == JsonValueKind.Array)
                     Items = arr.Deserialize<List<SiteEntry>>(Json) ?? new();
+                if (doc.RootElement.TryGetProperty("removed", out var rem) && rem.ValueKind == JsonValueKind.Array)
+                    Removed = rem.Deserialize<List<string>>(Json) ?? new();
             }
         }
         catch { }
+        foreach (var seed in Seed)
+        {
+            if (ForHost(seed.Host) != null || Removed.Contains(seed.Host)) continue;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Items.Add(new SiteEntry { Host = seed.Host, Name = seed.Name, Kind = seed.Kind, Origin = seed.Origin, Sample = seed.Sample, Episodes = seed.Episodes, Langs = new List<string>(seed.Langs), Ok = true, AddedAt = now, LastCheck = now });
+        }
+        Save();
     }
 
     public static string NormalHost(string host) => Regex.Replace(host.ToLowerInvariant(), @"^www\.", "");
@@ -57,19 +76,19 @@ sealed class SiteStore
     void Save()
     {
         if (_file == null) return;
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(new { sites = Items }, Json)); } catch { }
+        try { File.WriteAllText(_file, JsonSerializer.Serialize(new { sites = Items, removed = Removed }, Json)); } catch { }
     }
 
     public SiteEntry? ForHost(string host) { lock (_gate) return Items.FirstOrDefault(s => s.Host == NormalHost(host)); }
 
-    public SiteEntry Upsert(string host, string name, string kind, string origin, string sample, int episodes)
+    public SiteEntry Upsert(string host, string name, string kind, string origin, string sample, int episodes, List<string>? langs = null)
     {
         lock (_gate)
         {
             host = NormalHost(host);
             var s = Items.FirstOrDefault(x => x.Host == host);
             if (s == null) { s = new SiteEntry { Host = host, AddedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }; Items.Add(s); }
-            s.Name = name; s.Kind = kind; s.Origin = origin; s.Sample = sample; s.Episodes = episodes;
+            s.Name = name; s.Kind = kind; s.Origin = origin; s.Sample = sample; s.Episodes = episodes; s.Langs = langs ?? new();
             s.Ok = true; s.LastCheck = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Save();
             return s;
@@ -87,14 +106,23 @@ sealed class SiteStore
         }
     }
 
-    public void Remove(string host) { lock (_gate) { Items = Items.Where(x => x.Host != NormalHost(host)).ToList(); Save(); } }
+    public void Remove(string host)
+    {
+        lock (_gate)
+        {
+            host = NormalHost(host);
+            Items = Items.Where(x => x.Host != host).ToList();
+            if (!Removed.Contains(host)) Removed.Add(host); // não ressuscita do catálogo
+            Save();
+        }
+    }
 
     public object PublicList()
     {
         lock (_gate)
         {
-            var list = Builtin.Select(b => (object)new { host = b.host, name = b.name, kind = b.kind, builtin = true, ok = true, episodes = (int?)null, lastCheck = (long?)null }).ToList();
-            list.AddRange(Items.OrderByDescending(s => s.AddedAt).Select(s => (object)new { host = s.Host, name = s.Name, kind = s.Kind, builtin = false, ok = s.Ok, episodes = (int?)s.Episodes, lastCheck = (long?)s.LastCheck }));
+            var list = Builtin.Select(b => (object)new { host = b.host, name = b.name, kind = b.kind, langs = b.langs, builtin = true, ok = true, episodes = (int?)null, lastCheck = (long?)null }).ToList();
+            list.AddRange(Items.OrderByDescending(s => s.AddedAt).Select(s => (object)new { host = s.Host, name = s.Name, kind = s.Kind, langs = s.Langs, builtin = false, ok = s.Ok, episodes = (int?)s.Episodes, lastCheck = (long?)s.LastCheck }));
             return list;
         }
     }
@@ -168,7 +196,7 @@ static class SiteAgents
                 if (!frame.Success) throw new Exception("Não achei o vídeo do Blogger no episódio.");
                 var stream = await Resolvers.BloggerStream(frame.Groups[1].Value, epUrl);
                 if (!await StreamOk(stream, epUrl)) throw new Exception("Achei os episódios, mas o vídeo não abriu (bloqueado ou fora do ar).");
-                var site = sites.Upsert(host, SiteName(html, host), "wp", origin, url, episodes.Count);
+                var site = sites.Upsert(host, SiteName(html, host), "wp", origin, url, episodes.Count, DetectLangs(html));
                 report.Add(new() { Agent = "wp", Name = "WordPress + Blogger", Ok = true, Detail = $"{episodes.Count} {(episodes.Count == 1 ? "episódio" : "episódios")}; o vídeo do 1º abre direto." });
                 return new() { Ok = true, Site = site, Report = report };
             }
@@ -183,7 +211,7 @@ static class SiteAgents
             try
             {
                 if (!await StreamOk(links[0].Id, url)) throw new Exception("Achei links de vídeo, mas o primeiro não abriu (bloqueado ou fora do ar).");
-                var site = sites.Upsert(host, SiteName(html, host), "direct", origin, url, links.Count);
+                var site = sites.Upsert(host, SiteName(html, host), "direct", origin, url, links.Count, DetectLangs(html));
                 report.Add(new() { Agent = "direct", Name = "Links diretos", Ok = true, Detail = $"{links.Count} {(links.Count == 1 ? "link de vídeo" : "links de vídeo")}; o primeiro abre direto." });
                 return new() { Ok = true, Site = site, Report = report };
             }
@@ -200,13 +228,15 @@ static class SiteAgents
         {
             try
             {
-                var sampleEp = epLike ? url : listed[0].Id;
-                var stream = await Resolvers.EmbedStreamFromPage(sampleEp, verify: true);
+                // Episódios antigos às vezes saem do ar: testa o 1º, o último e o do meio.
+                var samples = epLike ? new[] { url } : new[] { listed[0].Id, listed[^1].Id, listed[listed.Count / 2].Id }.Distinct().ToArray();
+                string? stream = null;
+                foreach (var sampleEp in samples) { stream = await Resolvers.EmbedStreamFromPage(sampleEp, verify: true); if (stream != null) break; }
                 if (stream == null) throw new Exception(epLike
                     ? "Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar)."
-                    : "Achei a lista de episódios, mas o vídeo do 1º não abriu (bloqueado ou fora do ar).");
+                    : "Achei a lista de episódios, mas nenhum vídeo de amostra abriu (bloqueado ou fora do ar).");
                 var count = !epLike && listed.Count > 0 ? listed.Count : 1;
-                var site = sites.Upsert(host, SiteName(html, host), "players", origin, url, count);
+                var site = sites.Upsert(host, SiteName(html, host), "players", origin, url, count, DetectLangs(html));
                 report.Add(new() { Agent = "players", Name = "Players do site", Ok = true, Detail = $"{count} {(count == 1 ? "episódio" : "episódios")}; o vídeo abre direto (HLS/MP4)." });
                 return new() { Ok = true, Site = site, Report = report };
             }
@@ -223,6 +253,18 @@ static class SiteAgents
         var m = Regex.Match(html, @"<meta property=""og:site_name"" content=""([^""]*)""");
         var name = m.Groups[1].Value.Trim();
         return name.Length > 0 ? name : host;
+    }
+
+    // Idiomas do site: atributo lang/og:locale e palavras típicas de cada língua.
+    public static List<string> DetectLangs(string html)
+    {
+        var h = html.ToLowerInvariant();
+        var attr = Regex.Match(h, @"<html[^>]*\slang=[""']?([a-z][a-z-]*)").Groups[1].Value;
+        var locale = Regex.Match(h, @"og:locale[""']\s+content=[""']([a-z_]+)").Groups[1].Value;
+        var langs = new List<string>();
+        if (attr.StartsWith("pt") || locale.StartsWith("pt") || Regex.IsMatch(h, @"legendado|dublado|portugu[eê]s|\bpt-br\b")) langs.Add("pt-BR");
+        if (attr.StartsWith("en") || locale.StartsWith("en") || Regex.IsMatch(h, @"\bsubbed\b|\bdubbed\b|english (?:sub|dub)")) langs.Add("en");
+        return langs;
     }
 
     // Confere que o vídeo abre de verdade: pede só o primeiro pedaço (Range) e

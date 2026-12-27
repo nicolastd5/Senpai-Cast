@@ -638,13 +638,15 @@ function renderHistory(hist) {
 }
 
 // ---- Sites suportados: nativos + os que os agentes aprovaram ----
-const SITE_KINDS = { api: 'API própria', wp: 'WordPress + Blogger', direct: 'Links diretos', tap: 'Players do site', players: 'Players do site' };
+const SITE_KINDS = { api: 'API própria', wp: 'WordPress + Blogger', direct: 'Links diretos', tap: 'Players do site', players: 'Players do site', ad: 'Players do site' };
+const langLabel = (l) => l === 'en' ? 'EN' : l.toUpperCase();
 function renderSites(sites) {
   if (!changed($('sitelist'), sites)) return;
   $('sitelist').replaceChildren(...sites.map((s) => {
     const row = el('div', 'row'), name = el('div', 'name', s.name);
     const status = s.builtin ? 'nativo' : s.ok ? `${s.episodes ?? 0} ${(s.episodes ?? 0) === 1 ? 'episódio' : 'episódios'}, funcionando` : 'falhou na última avaliação';
-    name.append(el('small', '', [s.host, SITE_KINDS[s.kind] ?? s.kind, status].join(' · ')));
+    const langs = (s.langs ?? []).map(langLabel).join(' + ');
+    name.append(el('small', '', [s.host, SITE_KINDS[s.kind] ?? s.kind, langs, status].filter(Boolean).join(' · ')));
     row.append(name);
     if (!s.builtin) {
       const test = el('button', 'plain', 'Testar');

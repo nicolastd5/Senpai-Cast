@@ -366,7 +366,7 @@ async function bloggerStream(bloggerUrl, referer) {
   const decoded = html.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;/g, "'");
   const urls = [...new Set((decoded.match(/https:\/\/[^"]*googlevideo\.com\/videoplayback[^"]*/g) || [])
     .map((u) => u.replace(/\\+$/, '').replace(/\\u003d/g, '=').replace(/\\u0026/g, '&').replace(/\\\//g, '/')))];
-  const height = { 18: 360, 22: 720, 37: 1080, 38: 2160, 59: 480, 78: 480 };
+  const height = GOOGLEVIDEO_HEIGHT;
   const progressive = urls
     .map((u) => ({ u, itag: +new URL(u).searchParams.get('itag') }))
     .filter((x) => height[x.itag])
@@ -541,6 +541,57 @@ async function topanimesStream(epUrl) {
   throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
 }
 
+// ---------- AnimesDigital ----------
+// Tema próprio: anime em /anime/a/<id>, episódio em /video/a/<id> (lista em
+// "item_ep" com o número no título). O vídeo vem num iframe do próprio site
+// cujo caminho é a URL do Blogger em base64; o artigo do Blogger tem o token
+// video.g, que entrega o MP4 do googlevideo — preso ao IP de quem buscou, então
+// forçamos o relay (o Castor roda no mesmo PC).
+export function animesdigitalKind(url) {
+  const u = new URL(url);
+  if (!/^(www\.)?animesdigital\.org$/.test(u.hostname)) return null;
+  if (/^\/anime\/a\/[a-z0-9]+\/?$/i.test(u.pathname)) return 'anime';
+  if (/^\/video\/a\/[a-z0-9]+\/?$/i.test(u.pathname)) return 'episode';
+  return null;
+}
+
+export function animesdigitalParseEpisodes(html, origin) {
+  const found = [];
+  const seen = new Set();
+  for (const m of html.matchAll(/<a href=["']([^"']*\/video\/a\/[a-z0-9]+\/?)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    let href;
+    try { href = new URL(m[1], origin).href; } catch { continue; }
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const t = /class=["']title_anime["']>\s*([^<]+)/.exec(m[2])?.[1] ?? '';
+    const n = /epis[oó]dio\s+(\d+(?:[.,]\d+)?)/i.exec(t);
+    found.push({ id: href, season: 1, number: n ? +n[1].replace(',', '.') : found.length + 1, title: null });
+  }
+  return found.sort((a, b) => a.number - b.number);
+}
+
+async function animesdigitalEpisodes(animeUrl) {
+  const html = await fetchHtml(animeUrl, { name: 'O AnimesDigital' });
+  const episodes = animesdigitalParseEpisodes(html, new URL(animeUrl).origin);
+  if (!episodes.length) throw new Error('Não achei episódios nesse anime no AnimesDigital.');
+  const raw = (html.match(/<meta property="og:title" content="([^"]*)"/) || [])[1] ?? '';
+  const title = raw.replace(/\s*Todos Episódios.*$/i, '').trim() || pageTitle(html, 'Anime');
+  return { title, episodes };
+}
+
+async function animesdigitalStream(epUrl) {
+  const html = await fetchHtml(epUrl, { name: 'O AnimesDigital' });
+  for (const frame of iframeSrcs(html, epUrl)) { // o base64 do caminho já sai desembrulhado
+    if (/blogger\.com\/video\.g/i.test(frame)) return bloggerStream(frame, epUrl);
+    if (/blogspot\.com|blogger\.com/i.test(frame)) {
+      const page = await fetchHtml(frame, { referer: epUrl, name: 'O Blogger' });
+      const vg = /https:\/\/www\.blogger\.com\/video\.g\?token=[^"'\s]+/i.exec(page)?.[0];
+      if (vg) return bloggerStream(vg, epUrl);
+    }
+  }
+  throw new Error('Não achei um vídeo tocável neste episódio no AnimesDigital.');
+}
+
 // ---------- Players do site (genérico, aprovado pelos agentes) ----------
 // Mesma análise feita à mão no TopAnimes: lista DooPlay e, no episódio, os
 // players em iframe. Cada iframe é consultado com Accept: application/json e o
@@ -549,16 +600,21 @@ async function topanimesStream(epUrl) {
 // que abrir de verdade (streamOk) — players com CDN bloqueada são pulados.
 export function isEpisodeLikeUrl(url) {
   const { pathname } = new URL(url);
-  return /\/(?:episodio|episode)(?:\/|-)|(?:^|\/)ep[-_]?\d+/i.test(pathname);
+  return /\/(?:episodio|episode)(?:\/|-)|(?:^|\/)ep[-_]?\d+|-(?:episodio|episode)-\d+/i.test(pathname);
 }
 
 export function parseDooPlayEpisodes(html, origin) {
+  // A sidebar ("Ongoing Anime" &c.) lista episódios de OUTRAS séries: fica de fora.
+  const side = /<div[^>]*id=["']sidebar["']/i.exec(html);
+  if (side) html = html.slice(0, side.index);
   const found = [];
   const seen = new Set();
   const add = (hrefRaw, text) => {
     let href;
     try { href = new URL(hrefRaw.replace(/&amp;/g, '&'), origin).href; } catch { return; }
-    if (!/\/(episodio|episode|episodios|episodes)(\/|$)/i.test(href) || seen.has(href)) return;
+    const path = new URL(href).pathname;
+    // DooPlay (/episodio/) e temas WordPress com o episódio no slug (-episode-N).
+    if ((!/\/(episodio|episode|episodios|episodes)(\/|$)/i.test(path) && !/-(?:episodio|episode)-\d+/i.test(path)) || /\/feed\/?$/i.test(path) || seen.has(href)) return;
     seen.add(href);
     const nm = /(?:episodio|episode|ep)[-_. ]?(\d+)/i.exec(href) ?? /\d+/.exec(text ?? '');
     const title = (text ?? '').trim().replace(/^epis[oó]dio\s+\d+\s*[-–:]?\s*/i, '').trim() || null;
@@ -576,23 +632,40 @@ export function parseDooPlayEpisodes(html, origin) {
 export function iframeSrcs(html, pageUrl) {
   const list = [];
   const seen = new Set();
-  for (const m of html.matchAll(/<iframe[^>]*src=["']([^"']+)["']/gi)) {
+  const push = (raw) => {
     let u;
     try {
-      u = new URL(m[1].replace(/&amp;/g, '&'), pageUrl);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      u = new URL(raw.replace(/&amp;/g, '&'), pageUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return;
+      // Alguns sites (AnimesDigital) escondem a URL do player em base64 no caminho.
+      const b64 = u.pathname.split('/').find((p) => /^[A-Za-z0-9_+-]{16,}={0,2}$/.test(p));
+      if (b64) {
+        try {
+          const dec = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+          if (/^https?:\/\//i.test(dec)) u = new URL(dec);
+        } catch {}
+      }
       // Desembrulha o intermediário aviso/?url=... (leva ao player de verdade).
       const wrapped = u.searchParams.get('url');
       if (wrapped && /^https?:\/\//i.test(wrapped)) u = new URL(wrapped);
-    } catch { continue; }
-    if (seen.has(u.href)) continue;
+    } catch { return; }
+    if (seen.has(u.href)) return;
     seen.add(u.href);
     list.push(u.href);
+  };
+  for (const m of html.matchAll(/<iframe[^>]*src=["']([^"']+)["']/gi)) push(m[1]);
+  // Temas WordPress (Gogoanime &c.): os players ficam em data-src, não em iframe.
+  for (const m of html.matchAll(/<[^>]*\bplayer-type-link\b[^>]*>/gi)) {
+    const src = /data-src=["']([^"']+)["']/i.exec(m[0])?.[1];
+    if (src) push(src);
   }
   return list;
 }
 
-const isMediaUrl = (s) => /^https?:\/\//i.test(s) && /\.(m3u8|mp4)(\?|$)/i.test(s);
+const isMediaUrl = (s) => /^https?:\/\//i.test(s) && (/\.(m3u8|mp4)(\?|$)/i.test(s) || /googlevideo\.com\/videoplayback/i.test(s));
+// O googlevideo não tem extensão; a qualidade vem do itag (22=720p, 18=360p…).
+const GOOGLEVIDEO_HEIGHT = { 18: 360, 22: 720, 37: 1080, 38: 2160, 59: 480, 78: 480 };
+const googleVideoRank = (u) => /googlevideo\.com\/videoplayback/i.test(u) ? (GOOGLEVIDEO_HEIGHT[+new URL(u).searchParams.get('itag')] ?? 0) : 0;
 
 export function mediaUrlsFromJson(json) {
   const found = [];
@@ -616,8 +689,10 @@ export function mediaUrlsFromHtml(html) {
     if (isMediaUrl(u) && !seen.has(u)) { seen.add(u); found.push(u); }
   };
   for (const m of decoded.matchAll(/["']file["']\s*:\s*["']([^"']+)["']/gi)) add(m[1]);
+  for (const m of decoded.matchAll(/["']?fileUrl["']?\s*[:=]\s*["']([^"']+)["']/gi)) add(m[1]);
   for (const m of decoded.matchAll(/<(?:source|video)[^>]+src=["']([^"']+)["']/gi)) add(m[1]);
   for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/g)) add(m[0]);
+  for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]*googlevideo\.com\/videoplayback[^\s"'<>\\]*/g)) add(m[0]);
   return found;
 }
 
@@ -629,9 +704,14 @@ export async function embedStreamFromPage(epUrl, verify) {
     try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch { continue; }
     const trimmed = reply.trimStart();
     const fromPlayer = trimmed.startsWith('{') || trimmed.startsWith('[') ? mediaUrlsFromJson(reply) : mediaUrlsFromHtml(reply);
+    // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
+    const vg = /https:\/\/www\.blogger\.com\/video\.g\?token=[^"'\s]+/i.exec(reply)?.[0];
+    if (vg) { try { fromPlayer.unshift(await bloggerStream(vg, epUrl)); } catch {} }
+    fromPlayer.sort((a, b) => googleVideoRank(b) - googleVideoRank(a)); // melhor itag primeiro
     for (const c of fromPlayer.slice(0, 4)) candidates.push([c, frame]);
   }
-  for (const c of mediaUrlsFromHtml(html).slice(0, 4)) candidates.push([c, epUrl]);
+  const fromPage = mediaUrlsFromHtml(html).sort((a, b) => googleVideoRank(b) - googleVideoRank(a));
+  for (const c of fromPage.slice(0, 4)) candidates.push([c, epUrl]);
   for (const [url, referer] of candidates) {
     if (!verify || await streamOk(url, referer)) return url;
   }
@@ -639,11 +719,28 @@ export async function embedStreamFromPage(epUrl, verify) {
 }
 
 async function embedEpisodes(pageUrl) {
+  const u = new URL(pageUrl);
   const html = await fetchHtml(pageUrl, { name: 'O site' });
-  const episodes = parseDooPlayEpisodes(html, new URL(pageUrl).origin);
+  const byId = new Map();
+  const add = (h) => { for (const e of parseDooPlayEpisodes(h, u.origin)) if (!byId.has(e.id)) byId.set(e.id, e); };
+  add(html);
+  // Listas paginadas (Gogoanime &c.): /page/N da mesma categoria, até 25 páginas.
+  const base = u.pathname.replace(/\/page\/\d+\/?$/, '/');
+  const pages = [...new Set([...html.matchAll(/href=["']([^"']+)["']/gi)].map((m) => {
+    try {
+      const p = new URL(m[1].replace(/&amp;/g, '&'), u.origin);
+      return p.origin === u.origin && p.pathname.startsWith(base + 'page/') ? +/\/page\/(\d+)/.exec(p.pathname)[1] : null;
+    } catch { return null; }
+  }).filter((n) => n > 1))].sort((a, b) => a - b).slice(0, 25);
+  for (const p of pages) { try { add(await fetchHtml(`${u.origin}${base}page/${p}/`, { name: 'O site' })); } catch {} }
+  const episodes = [...byId.values()].sort((a, b) => a.number - b.number);
   if (!episodes.length) throw new Error('Não achei episódios nessa página.');
   const t = /<title>\s*Assistir\s+(.+?)\s+Online\s+em/i.exec(html);
-  return { title: t ? t[1].trim() : pageTitle(html, 'Anime'), episodes };
+  let title = t ? t[1].trim() : pageTitle(html, 'Anime');
+  const sn = siteName(html, '');
+  if (sn) title = title.replace(new RegExp(`\\s*[-–|]\\s*${sn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i'), '').trim();
+  title = title.replace(/\s+Archives$/i, '').trim(); // "Re:Monster Archives" (Gogoanime)
+  return { title: title || 'Anime', episodes };
 }
 
 // ---------- Sites suportados: agentes de avaliação ----------
@@ -652,14 +749,32 @@ async function embedEpisodes(pageUrl) {
 // O site entra sozinho em sites.json e passa a resolver como os nativos. Os
 // nativos (AnimeFire &c.) têm resolvedor próprio e não se cadastram.
 const BUILTIN_SITES = [
-  { host: 'animefire.one', name: 'AnimeFire', kind: 'api' },
-  { host: 'animesonlinecc.to', name: 'AnimesOnline', kind: 'wp' },
-  { host: 'animesonline.cloud', name: 'AnimesOnline.cloud', kind: 'wp' },
-  { host: 'infinitefansub.com', name: 'Infinite Fansub', kind: 'direct' },
-  { host: 'topanimes.org', name: 'TopAnimes', kind: 'tap' },
+  { host: 'animefire.one', name: 'AnimeFire', kind: 'api', langs: ['pt-BR'] },
+  { host: 'animesonlinecc.to', name: 'AnimesOnline', kind: 'wp', langs: ['pt-BR'] },
+  { host: 'animesonline.cloud', name: 'AnimesOnline.cloud', kind: 'wp', langs: ['pt-BR'] },
+  { host: 'infinitefansub.com', name: 'Infinite Fansub', kind: 'direct', langs: ['pt-BR'] },
+  { host: 'topanimes.org', name: 'TopAnimes', kind: 'tap', langs: ['pt-BR'] },
+  { host: 'animesdigital.org', name: 'AnimesDigital', kind: 'ad', langs: ['pt-BR'] },
+];
+
+// Sites que já avaliamos ao vivo e aprovamos: entram na loja na primeira abertura
+// e podem ser testados/removidos como os que os agentes cadastram sozinhos.
+const SEED_SITES = [
+  { host: 'gogoanime.by', name: 'Gogoanime', kind: 'players', origin: 'https://gogoanime.by', sample: 'https://gogoanime.by/category/remonster/', episodes: 10, langs: ['en'] },
 ];
 
 export const normalHost = (host) => host.toLowerCase().replace(/^www\./, '');
+
+// Idiomas do site: atributo lang/og:locale e palavras típicas de cada língua.
+export function detectLangs(html) {
+  const h = html.toLowerCase();
+  const attr = /<html[^>]*\slang=["']?([a-z][a-z-]*)/.exec(h)?.[1] ?? '';
+  const locale = /og:locale["']\s+content=["']([a-z_]+)/.exec(h)?.[1] ?? '';
+  const langs = [];
+  if (attr.startsWith('pt') || locale.startsWith('pt') || /legendado|dublado|portugu[eê]s|\bpt-br\b/.test(h)) langs.push('pt-BR');
+  if (attr.startsWith('en') || locale.startsWith('en') || /\bsubbed\b|\bdubbed\b|english (?:sub|dub)/.test(h)) langs.push('en');
+  return langs;
+}
 
 export class SiteStore {
   constructor(file = null) {
@@ -667,23 +782,34 @@ export class SiteStore {
     let saved = {};
     if (file) { try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {} }
     this.items = Array.isArray(saved.sites) ? saved.sites : [];
+    this.removed = Array.isArray(saved.removed) ? saved.removed : [];
+    for (const seed of SEED_SITES) {
+      if (this.forHost(seed.host) || this.removed.includes(seed.host)) continue;
+      this.items.push({ ...seed, ok: true, addedAt: Date.now(), lastCheck: Date.now() });
+    }
+    this.save();
   }
-  save() { if (this.file) try { fs.writeFileSync(this.file, JSON.stringify({ sites: this.items }, null, 2)); } catch {} }
+  save() { if (this.file) try { fs.writeFileSync(this.file, JSON.stringify({ sites: this.items, removed: this.removed }, null, 2)); } catch {} }
   forHost(host) { return this.items.find((s) => s.host === normalHost(host)) ?? null; }
-  upsert(host, name, kind, origin, sample, episodes) {
+  upsert(host, name, kind, origin, sample, episodes, langs = []) {
     host = normalHost(host);
     let s = this.forHost(host);
     if (!s) { s = { host, addedAt: Date.now() }; this.items.push(s); }
-    Object.assign(s, { name, kind, origin, sample, episodes, ok: true, lastCheck: Date.now() });
+    Object.assign(s, { name, kind, origin, sample, episodes, langs, ok: true, lastCheck: Date.now() });
     this.save();
     return s;
   }
   mark(host, ok) { const s = this.forHost(host); if (s) { s.ok = ok; s.lastCheck = Date.now(); this.save(); } }
-  remove(host) { this.items = this.items.filter((s) => s.host !== normalHost(host)); this.save(); }
+  remove(host) {
+    host = normalHost(host);
+    this.items = this.items.filter((s) => s.host !== host);
+    if (!this.removed.includes(host)) this.removed.push(host); // não ressuscita do catálogo
+    this.save();
+  }
   publicList() {
     return [
       ...BUILTIN_SITES.map((b) => ({ ...b, builtin: true, ok: true, episodes: null, lastCheck: null })),
-      ...[...this.items].sort((a, b) => b.addedAt - a.addedAt).map((s) => ({ host: s.host, name: s.name, kind: s.kind, builtin: false, ok: s.ok, episodes: s.episodes, lastCheck: s.lastCheck })),
+      ...[...this.items].sort((a, b) => b.addedAt - a.addedAt).map((s) => ({ host: s.host, name: s.name, kind: s.kind, langs: s.langs ?? [], builtin: false, ok: s.ok, episodes: s.episodes, lastCheck: s.lastCheck })),
     ];
   }
 }
@@ -777,7 +903,7 @@ export async function probeSite(url, sites) {
       if (!frame) throw new Error('Não achei o vídeo do Blogger no episódio.');
       const stream = await bloggerStream(frame, epUrl);
       if (!(await streamOk(stream, epUrl))) throw new Error('Achei os episódios, mas o vídeo não abriu (bloqueado ou fora do ar).');
-      const site = sites.upsert(host, siteName(html, host), 'wp', origin, url, episodes.length);
+      const site = sites.upsert(host, siteName(html, host), 'wp', origin, url, episodes.length, detectLangs(html));
       report.push({ agent: 'wp', name: 'WordPress + Blogger', ok: true, detail: `${episodes.length} ${episodes.length === 1 ? 'episódio' : 'episódios'}; o vídeo do 1º abre direto.` });
       return { ok: true, site, report };
     } catch (e) { report.push({ agent: 'wp', name: 'WordPress + Blogger', ok: false, detail: e.message }); }
@@ -788,7 +914,7 @@ export async function probeSite(url, sites) {
   if (links.length) {
     try {
       if (!(await streamOk(links[0].id, url))) throw new Error('Achei links de vídeo, mas o primeiro não abriu (bloqueado ou fora do ar).');
-      const site = sites.upsert(host, siteName(html, host), 'direct', origin, url, links.length);
+      const site = sites.upsert(host, siteName(html, host), 'direct', origin, url, links.length, detectLangs(html));
       report.push({ agent: 'direct', name: 'Links diretos', ok: true, detail: `${links.length} ${links.length === 1 ? 'link de vídeo' : 'links de vídeo'}; o primeiro abre direto.` });
       return { ok: true, site, report };
     } catch (e) { report.push({ agent: 'direct', name: 'Links diretos', ok: false, detail: e.message }); }
@@ -801,13 +927,15 @@ export async function probeSite(url, sites) {
   const epLike = isEpisodeLikeUrl(url) || /id=["']source-player-\d+["']/i.test(html);
   if (epLike || listed.length) {
     try {
-      const sampleEp = epLike ? url : listed[0].id;
-      const stream = await embedStreamFromPage(sampleEp, true);
+      // Episódios antigos às vezes saem do ar: testa o 1º, o último e o do meio.
+      const samples = epLike ? [url] : [...new Set([listed[0].id, listed.at(-1).id, listed[Math.floor(listed.length / 2)].id])];
+      let stream = null;
+      for (const sampleEp of samples) { stream = await embedStreamFromPage(sampleEp, true); if (stream) break; }
       if (!stream) throw new Error(epLike
         ? 'Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar).'
-        : 'Achei a lista de episódios, mas o vídeo do 1º não abriu (bloqueado ou fora do ar).');
+        : 'Achei a lista de episódios, mas nenhum vídeo de amostra abriu (bloqueado ou fora do ar).');
       const count = !epLike && listed.length ? listed.length : 1;
-      const site = sites.upsert(host, siteName(html, host), 'players', origin, url, count);
+      const site = sites.upsert(host, siteName(html, host), 'players', origin, url, count, detectLangs(html));
       report.push({ agent: 'players', name: 'Players do site', ok: true, detail: `${count} ${count === 1 ? 'episódio' : 'episódios'}; o vídeo abre direto (HLS/MP4).` });
       return { ok: true, site, report };
     } catch (e) { report.push({ agent: 'players', name: 'Players do site', ok: false, detail: e.message }); }
@@ -1480,6 +1608,14 @@ export async function resolveLink(link, episode, audio, sites = null) {
     return { streamUrl: await topanimesStream(tapEp), referer: tapEp, format: 'hls' };
   }
   if (tap === 'episode') return { streamUrl: await topanimesStream(link), referer: link, format: 'hls' };
+  const ad = animesdigitalKind(link);
+  if (ad === 'anime') {
+    if (episode === undefined) return { choose: await animesdigitalEpisodes(link) };
+    const adEp = parseLink(episode);
+    if (!adEp || animesdigitalKind(adEp) !== 'episode') throw new HttpError(400, 'Episódio inválido.');
+    return { streamUrl: await animesdigitalStream(adEp), delivery: 'DELIVERY_SERVE', referer: adEp };
+  }
+  if (ad === 'episode') return { streamUrl: await animesdigitalStream(link), delivery: 'DELIVERY_SERVE', referer: link };
   const learned = sites?.forHost(new URL(link).hostname);
   if (learned?.kind === 'players') {
     const epLink = episode !== undefined ? parseLink(episode) : null;
@@ -1488,7 +1624,8 @@ export async function resolveLink(link, episode, audio, sites = null) {
     const page = epLink ?? link;
     const stream = await embedStreamFromPage(page, true);
     if (!stream) throw new Error('Não achei um vídeo tocável neste episódio.');
-    return { streamUrl: stream, referer: page, format: /\.m3u8(\?|$)/i.test(stream) ? 'hls' : undefined };
+    // googlevideo prende o link ao IP de quem buscou: o Castor precisa do relay.
+    return { streamUrl: stream, referer: page, format: /\.m3u8(\?|$)/i.test(stream) ? 'hls' : undefined, delivery: /googlevideo\.com\//i.test(stream) ? 'DELIVERY_SERVE' : undefined };
   }
   if (learned?.kind === 'direct') {
     if (episode === undefined) return { choose: await directEpisodes(learned.name, link) };
@@ -1501,6 +1638,7 @@ export async function resolveLink(link, episode, audio, sites = null) {
   if (WP_SITES.some((s) => s.host.test(host))) throw new HttpError(400, 'Cole o link de um anime ou de um episódio desse site.');
   if (/^(www\.)?infinitefansub\.com$/.test(host)) throw new HttpError(400, 'No Infinite Fansub, cole o link de um projeto (a página com os episódios).');
   if (/^(www\.)?topanimes\.org$/.test(host)) throw new HttpError(400, 'No TopAnimes, cole o link de um anime (a página com a lista de episódios) ou de um episódio.');
+  if (/^(www\.)?animesdigital\.org$/.test(host)) throw new HttpError(400, 'No AnimesDigital, cole o link de um anime (a página com a lista de episódios) ou de um episódio.');
   const streamUrl = sourceFor(link).stream?.url ?? null;
   if (!streamUrl && sites) {
     // Site desconhecido: os agentes avaliam na hora. Aprovando o acesso aos

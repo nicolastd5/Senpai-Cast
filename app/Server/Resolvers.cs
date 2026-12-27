@@ -175,7 +175,7 @@ static class Resolvers
         var urls = Regex.Matches(decoded, @"https://[^""]*googlevideo\.com/videoplayback[^""]*")
             .Select(m => Regex.Replace(m.Value, @"\\+$", "").Replace("\\u003d", "=").Replace("\\u0026", "&").Replace("\\/", "/"))
             .Distinct().ToList();
-        var height = new Dictionary<int, int> { [18] = 360, [22] = 720, [37] = 1080, [38] = 2160, [59] = 480, [78] = 480 };
+        var height = GoogleVideoHeight;
         var progressive = urls.Select(u => (u, itag: int.TryParse(Regex.Match(new Uri(u).Query, @"[?&]itag=(\d+)").Groups[1].Value, out var i) ? i : 0))
             .Where(x => height.ContainsKey(x.itag))
             .OrderByDescending(x => height[x.itag]).ThenByDescending(x => x.itag).ToList();
@@ -356,6 +356,63 @@ static class Resolvers
         throw new Exception("Não achei um vídeo tocável neste episódio no TopAnimes.");
     }
 
+    // ---------- AnimesDigital ----------
+    // Tema próprio: anime em /anime/a/<id>, episódio em /video/a/<id> (lista em
+    // "item_ep" com o número no título). O vídeo vem num iframe do próprio site
+    // cujo caminho é a URL do Blogger em base64; o artigo do Blogger tem o token
+    // video.g, que entrega o MP4 do googlevideo — preso ao IP de quem buscou,
+    // então forçamos o relay (o Castor roda no mesmo PC).
+    public static string? AnimesdigitalKind(string url)
+    {
+        var u = new Uri(url);
+        if (!Regex.IsMatch(u.Host, @"^(www\.)?animesdigital\.org$")) return null;
+        if (Regex.IsMatch(u.AbsolutePath, @"^/anime/a/[a-z0-9]+/?$", RegexOptions.IgnoreCase)) return "anime";
+        if (Regex.IsMatch(u.AbsolutePath, @"^/video/a/[a-z0-9]+/?$", RegexOptions.IgnoreCase)) return "episode";
+        return null;
+    }
+
+    public static List<Episode> AnimesdigitalParseEpisodes(string html, string origin)
+    {
+        var found = new List<Episode>();
+        var seen = new HashSet<string>();
+        foreach (Match m in Regex.Matches(html, @"<a href=[""']([^""']*/video/a/[a-z0-9]+/?)[""'][^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase))
+        {
+            string href;
+            try { href = new Uri(new Uri(origin), m.Groups[1].Value).AbsoluteUri; } catch { continue; }
+            if (!seen.Add(href)) continue;
+            var t = Regex.Match(m.Groups[2].Value, @"class=[""']title_anime[""']>\s*([^<]+)").Groups[1].Value;
+            var n = Regex.Match(t, @"epis[oó]dio\s+(\d+(?:[.,]\d+)?)", RegexOptions.IgnoreCase);
+            found.Add(new Episode { Id = href, Season = 1, Number = n.Success ? double.Parse(n.Groups[1].Value.Replace(',', '.')) : found.Count + 1, Title = null });
+        }
+        return found.OrderBy(e => e.Number).ToList();
+    }
+
+    internal static async Task<object> AnimesdigitalEpisodes(string animeUrl)
+    {
+        var html = await FetchHtml(animeUrl, null, "O AnimesDigital");
+        var episodes = AnimesdigitalParseEpisodes(html, new Uri(animeUrl).GetLeftPart(UriPartial.Authority));
+        if (episodes.Count == 0) throw new Exception("Não achei episódios nesse anime no AnimesDigital.");
+        var raw = Regex.Match(html, @"<meta property=""og:title"" content=""([^""]*)""").Groups[1].Value;
+        var title = Regex.Replace(raw, @"\s*Todos Episódios.*$", "", RegexOptions.IgnoreCase).Trim();
+        return new { title = title.Length > 0 ? title : PageTitle(html, "Anime"), episodes };
+    }
+
+    static async Task<string> AnimesdigitalStream(string epUrl)
+    {
+        var html = await FetchHtml(epUrl, null, "O AnimesDigital");
+        foreach (var frame in IframeSrcs(html, epUrl)) // o base64 do caminho já sai desembrulhado
+        {
+            if (Regex.IsMatch(frame, @"blogger\.com/video\.g", RegexOptions.IgnoreCase)) return await BloggerStream(frame, epUrl);
+            if (Regex.IsMatch(frame, @"blogspot\.com|blogger\.com", RegexOptions.IgnoreCase))
+            {
+                var page = await FetchHtml(frame, epUrl, "O Blogger");
+                var vg = Regex.Match(page, @"https://www\.blogger\.com/video\.g\?token=[^""'\s]+", RegexOptions.IgnoreCase);
+                if (vg.Success) return await BloggerStream(vg.Value, epUrl);
+            }
+        }
+        throw new Exception("Não achei um vídeo tocável neste episódio no AnimesDigital.");
+    }
+
     // ---------- Players do site (genérico, aprovado pelos agentes) ----------
     // Mesma análise feita à mão no TopAnimes: lista DooPlay e, no episódio, os
     // players em iframe. Cada iframe é consultado com Accept: application/json e o
@@ -365,18 +422,24 @@ static class Resolvers
     public static bool IsEpisodeLikeUrl(string url)
     {
         var u = new Uri(url);
-        return Regex.IsMatch(u.AbsolutePath, @"/(episodio|episode)(/|-)|/ep[-_]?\d+", RegexOptions.IgnoreCase);
+        return Regex.IsMatch(u.AbsolutePath, @"/(episodio|episode)(/|-)|/ep[-_]?\d+|-(episodio|episode)-\d+", RegexOptions.IgnoreCase);
     }
 
     public static List<Episode> ParseDooPlayEpisodes(string html, string origin)
     {
+        // A sidebar ("Ongoing Anime" &c.) lista episódios de OUTRAS séries: fica de fora.
+        var side = Regex.Match(html, @"<div[^>]*id=[""']sidebar[""']", RegexOptions.IgnoreCase);
+        if (side.Success) html = html[..side.Index];
         var found = new List<(double? num, string url, string? title)>();
         var seen = new HashSet<string>();
         void Add(string hrefRaw, string? text)
         {
             string href;
             try { href = new Uri(new Uri(origin), WebUtility.HtmlDecode(hrefRaw)).AbsoluteUri; } catch { return; }
-            if (!Regex.IsMatch(href, @"/(episodio|episode|episodios|episodes)(/|$)", RegexOptions.IgnoreCase)) return;
+            var path = new Uri(href).AbsolutePath;
+            // DooPlay (/episodio/) e temas WordPress com o episódio no slug (-episode-N).
+            if (!Regex.IsMatch(path, @"/(episodio|episode|episodios|episodes)(/|$)", RegexOptions.IgnoreCase) && !Regex.IsMatch(path, @"-(episodio|episode)-\d+", RegexOptions.IgnoreCase)) return;
+            if (Regex.IsMatch(path, @"/feed/?$", RegexOptions.IgnoreCase)) return;
             if (!seen.Add(href)) return;
             double? num = null;
             var nm = Regex.Match(href, @"(?:episodio|episode|ep)[-_. ]?(\d+)", RegexOptions.IgnoreCase);
@@ -399,24 +462,54 @@ static class Resolvers
     {
         var list = new List<string>();
         var seen = new HashSet<string>();
-        foreach (Match m in Regex.Matches(html, @"<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase))
+        void Push(string raw)
         {
             Uri u;
             try
             {
-                u = new Uri(new Uri(pageUrl), WebUtility.HtmlDecode(m.Groups[1].Value));
-                if (u.Scheme != "http" && u.Scheme != "https") continue;
+                u = new Uri(new Uri(pageUrl), WebUtility.HtmlDecode(raw));
+                if (u.Scheme != "http" && u.Scheme != "https") return;
+                // Alguns sites (AnimesDigital) escondem a URL do player em base64 no caminho.
+                var b64 = u.AbsolutePath.Split('/').FirstOrDefault(p => Regex.IsMatch(p, @"^[A-Za-z0-9_+-]{16,}={0,2}$"));
+                if (b64 != null)
+                {
+                    try
+                    {
+                        var pad = b64.Replace('-', '+').Replace('_', '/');
+                        pad = pad.PadRight(pad.Length + (4 - pad.Length % 4) % 4, '=');
+                        var dec = Encoding.UTF8.GetString(Convert.FromBase64String(pad));
+                        if (Regex.IsMatch(dec, @"^https?://", RegexOptions.IgnoreCase) && Uri.TryCreate(dec, UriKind.Absolute, out var inner)) u = inner;
+                    }
+                    catch { }
+                }
                 // Desembrulha o intermediário aviso/?url=... (leva ao player de verdade).
                 var wrapped = Regex.Match(u.Query, @"[?&]url=([^&]+)", RegexOptions.IgnoreCase);
-                if (wrapped.Success && Uri.TryCreate(Uri.UnescapeDataString(wrapped.Groups[1].Value), UriKind.Absolute, out var inner) && (inner.Scheme == "http" || inner.Scheme == "https")) u = inner;
+                if (wrapped.Success && Uri.TryCreate(Uri.UnescapeDataString(wrapped.Groups[1].Value), UriKind.Absolute, out var wrappedUri) && (wrappedUri.Scheme == "http" || wrappedUri.Scheme == "https")) u = wrappedUri;
             }
-            catch { continue; }
+            catch { return; }
             if (seen.Add(u.AbsoluteUri)) list.Add(u.AbsoluteUri);
+        }
+        foreach (Match m in Regex.Matches(html, @"<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Push(m.Groups[1].Value);
+        // Temas WordPress (Gogoanime &c.): os players ficam em data-src, não em iframe.
+        foreach (Match m in Regex.Matches(html, @"<[^>]*\bplayer-type-link\b[^>]*>", RegexOptions.IgnoreCase))
+        {
+            var src = Regex.Match(m.Value, @"data-src=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
+            if (src.Success) Push(src.Groups[1].Value);
         }
         return list;
     }
 
-    static bool IsMediaUrl(string s) => Regex.IsMatch(s, @"^https?://", RegexOptions.IgnoreCase) && Regex.IsMatch(s, @"\.(m3u8|mp4)(\?|$)", RegexOptions.IgnoreCase);
+    static bool IsMediaUrl(string s) => Regex.IsMatch(s, @"^https?://", RegexOptions.IgnoreCase)
+        && (Regex.IsMatch(s, @"\.(m3u8|mp4)(\?|$)", RegexOptions.IgnoreCase) || Regex.IsMatch(s, @"googlevideo\.com/videoplayback", RegexOptions.IgnoreCase));
+
+    // O googlevideo não tem extensão; a qualidade vem do itag (22=720p, 18=360p…).
+    static readonly Dictionary<int, int> GoogleVideoHeight = new() { [18] = 360, [22] = 720, [37] = 1080, [38] = 2160, [59] = 480, [78] = 480 };
+    static int GoogleVideoRank(string u)
+    {
+        if (!Regex.IsMatch(u, @"googlevideo\.com/videoplayback", RegexOptions.IgnoreCase)) return 0;
+        var itag = Regex.Match(u, @"[?&]itag=(\d+)");
+        return itag.Success && GoogleVideoHeight.TryGetValue(int.Parse(itag.Groups[1].Value), out var h) ? h : 0;
+    }
 
     public static List<string> MediaUrlsFromJson(string json)
     {
@@ -443,8 +536,10 @@ static class Resolvers
             if (IsMediaUrl(u) && seen.Add(u)) found.Add(u);
         }
         foreach (Match m in Regex.Matches(decoded, @"[""']file[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
+        foreach (Match m in Regex.Matches(decoded, @"[""']?fileUrl[""']?\s*[:=]\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
         foreach (Match m in Regex.Matches(decoded, @"<(?:source|video)[^>]+src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
         foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s""'<>\\]*)?")) Add(m.Value);
+        foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]*googlevideo\.com/videoplayback[^\s""'<>\\]*")) Add(m.Value);
         return found;
     }
 
@@ -458,9 +553,12 @@ static class Resolvers
             try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { continue; }
             var trimmed = reply.TrimStart();
             var fromPlayer = trimmed.StartsWith("{") || trimmed.StartsWith("[") ? MediaUrlsFromJson(reply) : MediaUrlsFromHtml(reply);
-            foreach (var c in fromPlayer.Take(4)) candidates.Add((c, frame));
+            // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
+            var vg = Regex.Match(reply, @"https://www\.blogger\.com/video\.g\?token=[^""'\s]+", RegexOptions.IgnoreCase);
+            if (vg.Success) { try { fromPlayer.Insert(0, await BloggerStream(vg.Value, epUrl)); } catch { } }
+            foreach (var c in fromPlayer.OrderByDescending(GoogleVideoRank).Take(4)) candidates.Add((c, frame)); // melhor itag primeiro
         }
-        foreach (var c in MediaUrlsFromHtml(html).Take(4)) candidates.Add((c, epUrl));
+        foreach (var c in MediaUrlsFromHtml(html).OrderByDescending(GoogleVideoRank).Take(4)) candidates.Add((c, epUrl));
         foreach (var (url, referer) in candidates.DistinctBy(c => c.url))
             if (!verify || await SiteAgents.StreamOk(url, referer)) return url;
         return null;
@@ -468,11 +566,33 @@ static class Resolvers
 
     internal static async Task<object> EmbedEpisodes(string pageUrl)
     {
+        var u = new Uri(pageUrl);
         var html = await FetchHtml(pageUrl, null, "O site");
-        var episodes = ParseDooPlayEpisodes(html, new Uri(pageUrl).GetLeftPart(UriPartial.Authority));
+        var origin = u.GetLeftPart(UriPartial.Authority);
+        var byId = new Dictionary<string, Episode>();
+        void Add(string h) { foreach (var e in ParseDooPlayEpisodes(h, origin)) if (!byId.ContainsKey(e.Id)) byId[e.Id] = e; }
+        Add(html);
+        // Listas paginadas (Gogoanime &c.): /page/N da mesma categoria, até 25 páginas.
+        var basePath = Regex.Replace(u.AbsolutePath, @"/page/\d+/?$", "/");
+        var pages = Regex.Matches(html, @"href=[""']([^""']+)[""']").Select(m =>
+        {
+            try
+            {
+                var p = new Uri(new Uri(origin), WebUtility.HtmlDecode(m.Groups[1].Value));
+                return p.GetLeftPart(UriPartial.Authority) == origin && p.AbsolutePath.StartsWith(basePath + "page/")
+                    ? (int?)int.Parse(Regex.Match(p.AbsolutePath, @"/page/(\d+)").Groups[1].Value) : null;
+            }
+            catch { return null; }
+        }).Where(n => n > 1).Distinct().OrderBy(n => n).Take(25).ToList();
+        foreach (var p in pages) { try { Add(await FetchHtml($"{origin}{basePath}page/{p}/", null, "O site")); } catch { } }
+        var episodes = byId.Values.OrderBy(e => e.Number).ToList();
         if (episodes.Count == 0) throw new Exception("Não achei episódios nessa página.");
         var t = Regex.Match(html, @"<title>\s*Assistir\s+(.+?)\s+Online\s+em", RegexOptions.IgnoreCase);
-        return new { title = t.Success ? t.Groups[1].Value.Trim() : PageTitle(html, "Anime"), episodes };
+        var title = t.Success ? t.Groups[1].Value.Trim() : PageTitle(html, "Anime");
+        var sn = Regex.Match(html, @"<meta property=""og:site_name"" content=""([^""]*)""").Groups[1].Value.Trim();
+        if (sn.Length > 0) title = Regex.Replace(title, @"\s*[-–|]\s*" + Regex.Escape(sn) + @"\s*$", "", RegexOptions.IgnoreCase).Trim();
+        title = Regex.Replace(title, @"\s+Archives$", "", RegexOptions.IgnoreCase).Trim(); // "Re:Monster Archives" (Gogoanime)
+        return new { title = title.Length > 0 ? title : "Anime", episodes };
     }
 
     // ---------- Links diretos (sites aprovados pelo agente) ----------
@@ -548,6 +668,16 @@ static class Resolvers
         }
         if (tap == "episode")
             return new Resolved { StreamUrl = await TopanimesStream(link), Referer = link, Format = "hls" };
+        var ad = AnimesdigitalKind(link);
+        if (ad == "anime")
+        {
+            if (episode == null) return new Resolved { Choose = await AnimesdigitalEpisodes(link) };
+            var adEp = ParseLink(episode);
+            if (adEp == null || AnimesdigitalKind(adEp) != "episode") throw new HttpErr(400, "Episódio inválido.");
+            return new Resolved { StreamUrl = await AnimesdigitalStream(adEp), Delivery = "DELIVERY_SERVE", Referer = adEp };
+        }
+        if (ad == "episode")
+            return new Resolved { StreamUrl = await AnimesdigitalStream(link), Delivery = "DELIVERY_SERVE", Referer = link };
         var learned = Sites?.ForHost(new Uri(link).Host);
         if (learned is { Kind: "players" })
         {
@@ -556,7 +686,8 @@ static class Resolvers
             if (epLink == null && !IsEpisodeLikeUrl(link)) return new Resolved { Choose = await EmbedEpisodes(link) };
             var page = epLink ?? link;
             var stream = await EmbedStreamFromPage(page, verify: true) ?? throw new Exception("Não achei um vídeo tocável neste episódio.");
-            return new Resolved { StreamUrl = stream, Referer = page, Format = Regex.IsMatch(stream, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase) ? "hls" : null };
+            // googlevideo prende o link ao IP de quem buscou: o Castor precisa do relay.
+            return new Resolved { StreamUrl = stream, Referer = page, Format = Regex.IsMatch(stream, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase) ? "hls" : null, Delivery = Regex.IsMatch(stream, @"googlevideo\.com/", RegexOptions.IgnoreCase) ? "DELIVERY_SERVE" : null };
         }
         if (learned is { Kind: "direct" })
         {
@@ -570,6 +701,7 @@ static class Resolvers
         if (WpSites.Any(s => s.host.IsMatch(host))) throw new HttpErr(400, "Cole o link de um anime ou de um episódio desse site.");
         if (Regex.IsMatch(host, @"^(www\.)?infinitefansub\.com$")) throw new HttpErr(400, "No Infinite Fansub, cole o link de um projeto (a página com os episódios).");
         if (Regex.IsMatch(host, @"^(www\.)?topanimes\.org$")) throw new HttpErr(400, "No TopAnimes, cole o link de um anime (a página com a lista de episódios) ou de um episódio.");
+        if (Regex.IsMatch(host, @"^(www\.)?animesdigital\.org$")) throw new HttpErr(400, "No AnimesDigital, cole o link de um anime (a página com a lista de episódios) ou de um episódio.");
         var sf = SourceFor(link);
         var streamUrl = sf.GetType().GetProperty("stream") != null ? link : null;
         if (streamUrl == null && Sites != null)
