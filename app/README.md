@@ -1,8 +1,7 @@
 # Senpai Cast — app nativo (Windows)
 
-Janela nativa com a interface do Senpai Cast + ícone na bandeja. Substitui a experiência
-do `Iniciar Senpai Cast.cmd` (que continua intacto na raiz) por um aplicativo de verdade,
-sem janela de console.
+Janela nativa com a interface do Senpai Cast + ícone na bandeja. Substitui o antigo
+`Iniciar Senpai Cast.cmd` (aposentado) por um aplicativo de verdade, sem janela de console.
 
 ## O que ele faz
 - **Setup automático de dependências**: na primeira execução (ou pelo menu
@@ -38,7 +37,7 @@ Setup reaproveita e não baixa de novo.
 
 Todas as funções (cast, Anime4K, fila, dublado/legendado, melhoria de arquivos locais,
 histórico, etc.) estão no servidor C# (`Server/`), portadas fielmente do `server.mjs`
-— que continua na raiz como referência/fallback e pro `.cmd`.
+— que continua na raiz como referência/fallback do modo Node.
 
 ## Rodar
 Execute `dist\SenpaiCast.exe` (ou o atalho **Senpai Cast** na área de trabalho).

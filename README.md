@@ -65,14 +65,9 @@ dotnet publish app\SenpaiCast.csproj -c Release -r win-x64 --self-contained fals
 
 Mantenha a pasta `dist` dentro do projeto: o executável procura ali perto a interface e os filtros do Anime4K. Uma cópia do git não se atualiza sozinha, para não sobrescrever o seu código: use `git pull` e compile de novo.
 
-### Com Node.js
+### Modo Node (alternativo)
 
-O mesmo servidor existe em Node.js (22 ou mais novo), aberto no navegador em vez da janela. O player de comparação não está incluído, e para melhorar a imagem você precisa de um ffmpeg com Vulkan e libplacebo no `PATH`.
-
-```powershell
-npm install
-& ".\Iniciar Senpai Cast.cmd"
-```
+O mesmo servidor existe em Node.js (22 ou mais novo) como alternativa, escolhida pelo menu da bandeja do aplicativo (**trocar servidor embutido↔Node**). O `server.mjs` continua na raiz como referência/fallback desse modo; o player nativo fica só no aplicativo.
 
 ## Como usar
 
@@ -104,7 +99,7 @@ celular ou PC ──> servidor (8090) ──> Castor (API 8091, vídeo 8410) ─
 | `index.html` | A interface inteira, para PC e celular |
 | `app/` | Aplicativo Windows em C# ([detalhes](app/README.md)) |
 | `app/Server/` | Servidor padrão, dentro do aplicativo |
-| `server.mjs` | O mesmo servidor em Node.js, como alternativa |
+| `server.mjs` | O mesmo servidor em Node.js, para o modo Node alternativo do app |
 | `anime4k/` | Filtros do Anime4K |
 | `config.yaml` | Portas do Castor |
 
