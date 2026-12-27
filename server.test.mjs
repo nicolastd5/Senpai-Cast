@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStreamFromPage } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1237,6 +1237,70 @@ test('TopAnimes: lista de episódios, players e stream pelo JSON do Vidstreaming
   await assert.rejects(resolveLink('https://topanimes.org/animes/kyoufu-collector/', 'https://evil.com/x', undefined, null), /Episódio inválido/);
   await assert.rejects(resolveLink('https://topanimes.org/', undefined, undefined, null), /No TopAnimes/);
   assert.equal(wpSite('https://topanimes.org/animes/x/', null), null);
+});
+
+test('agentes: players do site (lista DooPlay + iframe JSON/jwplayer) cadastram sozinhos', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const store = new SiteStore();
+  const site = 'https://novoplayer.to';
+  const ep1 = site + '/episodio/show-episodio-1/';
+  const pages = {
+    [site + '/animes/show/']: `<html><head><title>Assistir Show Online em PT-BR - NOVOPLAYER.TO</title></head><body><ul class='episodios'>
+      <li class='mark-1' data-id='1'><div class='numerando'>1 - 1</div><div class='episodiotitle'><a href='${ep1}'>Episódio 1</a></div></li>
+      <li class='mark-2' data-id='2'><div class='numerando'>1 - 2</div><div class='episodiotitle'><a href='${site}/episodio/show-episodio-2/'>Episódio 2</a></div></li></ul></body></html>`,
+    [ep1]: `<html><body><div id='dooplay_player_content'>
+      <div id='source-player-1' class='source-box'><div class='pframe'><iframe src='https://zuplayer.example/?id=video/x.mp4'></iframe></div></div>
+      <div id='source-player-2' class='source-box'><div class='pframe'><iframe src='${site}/aviso/?url=${encodeURIComponent('https://jsonplayer.example/?id=abc')}'></iframe></div></div>
+      <div id='source-player-3' class='source-box'><div class='pframe'><iframe src='https://externo.example/embed/1'></iframe></div></div>
+    </div></body></html>`,
+    'https://zuplayer.example/?id=video/x.mp4': '<html><script>jwplayer("p").setup({ sources: [{"file":"https://blocked.example/zu.mp4","type":"video/mp4"}] });</script></html>',
+    'https://jsonplayer.example/?id=abc': JSON.stringify({ status: 'success', midias: [
+      { qualidade: 'SD', url: 'https://cdn.example/sd.m3u8?t=1' },
+      { qualidade: 'FD', url: 'https://cdn.example/fd.m3u8?t=1' },
+    ] }),
+    'https://externo.example/embed/1': '<html>sem vídeo aqui</html>',
+  };
+  const seen = [];
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url), h = opts.headers ?? {};
+    seen.push([u, h.Referer ?? null, h.Accept ?? null]);
+    if (u === 'https://blocked.example/zu.mp4') return { status: 403, headers: new Headers(), body: null };
+    if (u.startsWith('https://cdn.example/')) return { status: 200, headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+      body: { getReader: () => ({ read: async () => ({ value: Buffer.from('#EXTM3U\n#EXT-X-VERSION:3\n'), done: false }), cancel: async () => {} }) } };
+    return htmlRes(pages[u]);
+  };
+
+  assert.ok(isEpisodeLikeUrl(ep1));
+  assert.ok(!isEpisodeLikeUrl(site + '/animes/show/'));
+  assert.deepEqual(iframeSrcs(pages[ep1], ep1), ['https://zuplayer.example/?id=video/x.mp4', 'https://jsonplayer.example/?id=abc', 'https://externo.example/embed/1']); // aviso desembrulhado
+  assert.equal(parseDooPlayEpisodes(pages[site + '/animes/show/'], site).length, 2);
+  assert.deepEqual(mediaUrlsFromJson(pages['https://jsonplayer.example/?id=abc']), ['https://cdn.example/sd.m3u8?t=1', 'https://cdn.example/fd.m3u8?t=1']);
+  assert.deepEqual(mediaUrlsFromHtml(pages['https://zuplayer.example/?id=video/x.mp4']), ['https://blocked.example/zu.mp4']);
+
+  const r = await probeSite(site + '/animes/show/', store);
+  assert.ok(r.ok, JSON.stringify(r.report));
+  assert.equal(r.site.kind, 'players');
+  assert.equal(r.site.episodes, 2);
+  assert.ok(r.report.some((v) => v.agent === 'players' && v.ok));
+  // O player JSON recebeu o Referer do episódio e Accept JSON.
+  assert.ok(seen.some(([u, ref, acc]) => u === 'https://jsonplayer.example/?id=abc' && ref === ep1 && acc === 'application/json'));
+  // O mp4 do jwplayer (403) foi testado e pulado até achar o HLS que abre.
+  assert.ok(seen.some(([u]) => u === 'https://blocked.example/zu.mp4'));
+
+  const choose = await resolveLink(site + '/animes/show/', undefined, undefined, store);
+  assert.equal(choose.choose.title, 'Show');
+  assert.equal(choose.choose.episodes.length, 2);
+  const one = await resolveLink(site + '/animes/show/', ep1, undefined, store);
+  assert.equal(one.streamUrl, 'https://cdn.example/sd.m3u8?t=1'); // primeira mídia do JSON (melhor qualidade)
+  assert.equal(one.format, 'hls');
+  const direct = await resolveLink(ep1, undefined, undefined, store);
+  assert.equal(direct.streamUrl, 'https://cdn.example/sd.m3u8?t=1');
+  await assert.rejects(resolveLink(site + '/animes/show/', 'https://outro.example/episodio/x/', undefined, store), /Episódio inválido/);
+
+  // Página de episódio colada direto também é avaliada e cadastra.
+  const epProbe = await probeSite(ep1, new SiteStore());
+  assert.ok(epProbe.ok && epProbe.site.kind === 'players' && epProbe.site.episodes === 1);
 });
 
 test('rota /api/sites: avaliar, conferir, remover e listar no estado', async (t) => {

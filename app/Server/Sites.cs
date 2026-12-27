@@ -191,6 +191,29 @@ static class SiteAgents
         }
         else report.Add(new() { Agent = "direct", Name = "Links diretos", Ok = false, Detail = "Não achei links de vídeo nesta página." });
 
+        // Agente de players do site: lista DooPlay e iframes que entregam o vídeo
+        // (JSON com mídias ou HTML de jwplayer/Playerjs). Testa cada candidato até
+        // um abrir de verdade — players com CDN bloqueada são pulados.
+        var listed = Resolvers.ParseDooPlayEpisodes(html, origin);
+        var epLike = Resolvers.IsEpisodeLikeUrl(url) || Regex.IsMatch(html, @"id=[""']source-player-\d+[""']", RegexOptions.IgnoreCase);
+        if (epLike || listed.Count > 0)
+        {
+            try
+            {
+                var sampleEp = epLike ? url : listed[0].Id;
+                var stream = await Resolvers.EmbedStreamFromPage(sampleEp, verify: true);
+                if (stream == null) throw new Exception(epLike
+                    ? "Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar)."
+                    : "Achei a lista de episódios, mas o vídeo do 1º não abriu (bloqueado ou fora do ar).");
+                var count = !epLike && listed.Count > 0 ? listed.Count : 1;
+                var site = sites.Upsert(host, SiteName(html, host), "players", origin, url, count);
+                report.Add(new() { Agent = "players", Name = "Players do site", Ok = true, Detail = $"{count} {(count == 1 ? "episódio" : "episódios")}; o vídeo abre direto (HLS/MP4)." });
+                return new() { Ok = true, Site = site, Report = report };
+            }
+            catch (Exception e) { report.Add(new() { Agent = "players", Name = "Players do site", Ok = false, Detail = e.Message }); }
+        }
+        else report.Add(new() { Agent = "players", Name = "Players do site", Ok = false, Detail = "Não achei lista de episódios nem players nesta página." });
+
         sites.Mark(host, false);
         return new() { Ok = false, Report = report };
     }

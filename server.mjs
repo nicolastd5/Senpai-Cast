@@ -344,12 +344,12 @@ function wpEpisodeUrl(value, sites) {
   return u && wpSite(u, sites)?.type === 'episode' ? u : null;
 }
 
-async function fetchHtml(url, { referer, name = 'O site', accept = 'text/html' } = {}) {
+async function fetchHtml(url, { referer, name = 'O site', accept = 'text/html', timeoutMs = 20_000 } = {}) {
   let res;
   try {
     res = await fetch(url, {
       headers: { 'User-Agent': BROWSER_UA, Accept: accept, ...(referer ? { Referer: referer } : {}) },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     throw new Error(`${name} não respondeu. Tente de novo.`);
@@ -541,6 +541,111 @@ async function topanimesStream(epUrl) {
   throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
 }
 
+// ---------- Players do site (genérico, aprovado pelos agentes) ----------
+// Mesma análise feita à mão no TopAnimes: lista DooPlay e, no episódio, os
+// players em iframe. Cada iframe é consultado com Accept: application/json e o
+// Referer da página; o que responder JSON com mídias (midias[].url & cia.) ou
+// HTML de jwplayer/Playerjs com o arquivo vira candidato. Só vale o primeiro
+// que abrir de verdade (streamOk) — players com CDN bloqueada são pulados.
+export function isEpisodeLikeUrl(url) {
+  const { pathname } = new URL(url);
+  return /\/(?:episodio|episode)(?:\/|-)|(?:^|\/)ep[-_]?\d+/i.test(pathname);
+}
+
+export function parseDooPlayEpisodes(html, origin) {
+  const found = [];
+  const seen = new Set();
+  const add = (hrefRaw, text) => {
+    let href;
+    try { href = new URL(hrefRaw.replace(/&amp;/g, '&'), origin).href; } catch { return; }
+    if (!/\/(episodio|episode|episodios|episodes)(\/|$)/i.test(href) || seen.has(href)) return;
+    seen.add(href);
+    const nm = /(?:episodio|episode|ep)[-_. ]?(\d+)/i.exec(href) ?? /\d+/.exec(text ?? '');
+    const title = (text ?? '').trim().replace(/^epis[oó]dio\s+\d+\s*[-–:]?\s*/i, '').trim() || null;
+    found.push({ num: nm ? +(nm[1] ?? nm[0]) : null, url: href, title });
+  };
+  // Layout DooPlay com episodiotitle (inclui <li class=...> com atributos).
+  for (const m of html.matchAll(/<div[^>]*class=["'][^"']*episodiotitle[^"']*["'][^>]*>\s*<a[^>]*href=["']([^"']+)["'][^>]*>([^<]*)</gi))
+    add(m[1], m[2]);
+  if (!found.length)
+    for (const m of html.matchAll(/<a[^>]*href=["']([^"']+)["'][^>]*>([^<]*)</gi)) add(m[1], m[2]);
+  found.sort((a, b) => (a.num ?? Infinity) - (b.num ?? Infinity));
+  return found.map((e, i) => ({ id: e.url, season: 1, number: e.num ?? i + 1, title: e.title }));
+}
+
+export function iframeSrcs(html, pageUrl) {
+  const list = [];
+  const seen = new Set();
+  for (const m of html.matchAll(/<iframe[^>]*src=["']([^"']+)["']/gi)) {
+    let u;
+    try {
+      u = new URL(m[1].replace(/&amp;/g, '&'), pageUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      // Desembrulha o intermediário aviso/?url=... (leva ao player de verdade).
+      const wrapped = u.searchParams.get('url');
+      if (wrapped && /^https?:\/\//i.test(wrapped)) u = new URL(wrapped);
+    } catch { continue; }
+    if (seen.has(u.href)) continue;
+    seen.add(u.href);
+    list.push(u.href);
+  }
+  return list;
+}
+
+const isMediaUrl = (s) => /^https?:\/\//i.test(s) && /\.(m3u8|mp4)(\?|$)/i.test(s);
+
+export function mediaUrlsFromJson(json) {
+  const found = [];
+  const seen = new Set();
+  const walk = (v) => {
+    if (typeof v === 'string') {
+      if (isMediaUrl(v) && !seen.has(v)) { seen.add(v); found.push(v); }
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') for (const k of Object.keys(v)) walk(v[k]);
+  };
+  try { walk(JSON.parse(json)); } catch {}
+  return found;
+}
+
+export function mediaUrlsFromHtml(html) {
+  const decoded = html.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/\\u003d/g, '=');
+  const found = [];
+  const seen = new Set();
+  const add = (u) => {
+    u = u.replace(/\\+$/, '').trim();
+    if (isMediaUrl(u) && !seen.has(u)) { seen.add(u); found.push(u); }
+  };
+  for (const m of decoded.matchAll(/["']file["']\s*:\s*["']([^"']+)["']/gi)) add(m[1]);
+  for (const m of decoded.matchAll(/<(?:source|video)[^>]+src=["']([^"']+)["']/gi)) add(m[1]);
+  for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/g)) add(m[0]);
+  return found;
+}
+
+export async function embedStreamFromPage(epUrl, verify) {
+  const html = await fetchHtml(epUrl, { name: 'O site' });
+  const candidates = [];
+  for (const frame of iframeSrcs(html, epUrl).slice(0, 8)) {
+    let reply;
+    try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch { continue; }
+    const trimmed = reply.trimStart();
+    const fromPlayer = trimmed.startsWith('{') || trimmed.startsWith('[') ? mediaUrlsFromJson(reply) : mediaUrlsFromHtml(reply);
+    for (const c of fromPlayer.slice(0, 4)) candidates.push([c, frame]);
+  }
+  for (const c of mediaUrlsFromHtml(html).slice(0, 4)) candidates.push([c, epUrl]);
+  for (const [url, referer] of candidates) {
+    if (!verify || await streamOk(url, referer)) return url;
+  }
+  return null;
+}
+
+async function embedEpisodes(pageUrl) {
+  const html = await fetchHtml(pageUrl, { name: 'O site' });
+  const episodes = parseDooPlayEpisodes(html, new URL(pageUrl).origin);
+  if (!episodes.length) throw new Error('Não achei episódios nessa página.');
+  const t = /<title>\s*Assistir\s+(.+?)\s+Online\s+em/i.exec(html);
+  return { title: t ? t[1].trim() : pageTitle(html, 'Anime'), episodes };
+}
+
 // ---------- Sites suportados: agentes de avaliação ----------
 // Cada agente tenta um caminho conhecido até o vídeo (lista WordPress + Blogger,
 // links diretos de arquivo, ou o próprio link). Confirmou o acesso aos episódios?
@@ -688,6 +793,25 @@ export async function probeSite(url, sites) {
       return { ok: true, site, report };
     } catch (e) { report.push({ agent: 'direct', name: 'Links diretos', ok: false, detail: e.message }); }
   } else report.push({ agent: 'direct', name: 'Links diretos', ok: false, detail: 'Não achei links de vídeo nesta página.' });
+
+  // Agente de players do site: lista DooPlay e iframes que entregam o vídeo
+  // (JSON com mídias ou HTML de jwplayer/Playerjs). Testa cada candidato até
+  // um abrir de verdade — players com CDN bloqueada são pulados.
+  const listed = parseDooPlayEpisodes(html, origin);
+  const epLike = isEpisodeLikeUrl(url) || /id=["']source-player-\d+["']/i.test(html);
+  if (epLike || listed.length) {
+    try {
+      const sampleEp = epLike ? url : listed[0].id;
+      const stream = await embedStreamFromPage(sampleEp, true);
+      if (!stream) throw new Error(epLike
+        ? 'Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar).'
+        : 'Achei a lista de episódios, mas o vídeo do 1º não abriu (bloqueado ou fora do ar).');
+      const count = !epLike && listed.length ? listed.length : 1;
+      const site = sites.upsert(host, siteName(html, host), 'players', origin, url, count);
+      report.push({ agent: 'players', name: 'Players do site', ok: true, detail: `${count} ${count === 1 ? 'episódio' : 'episódios'}; o vídeo abre direto (HLS/MP4).` });
+      return { ok: true, site, report };
+    } catch (e) { report.push({ agent: 'players', name: 'Players do site', ok: false, detail: e.message }); }
+  } else report.push({ agent: 'players', name: 'Players do site', ok: false, detail: 'Não achei lista de episódios nem players nesta página.' });
 
   sites.mark(host, false);
   return { ok: false, site: null, report };
@@ -1357,6 +1481,15 @@ export async function resolveLink(link, episode, audio, sites = null) {
   }
   if (tap === 'episode') return { streamUrl: await topanimesStream(link), referer: link, format: 'hls' };
   const learned = sites?.forHost(new URL(link).hostname);
+  if (learned?.kind === 'players') {
+    const epLink = episode !== undefined ? parseLink(episode) : null;
+    if (episode !== undefined && (!epLink || normalHost(new URL(epLink).hostname) !== learned.host)) throw new HttpError(400, 'Episódio inválido.');
+    if (!epLink && !isEpisodeLikeUrl(link)) return { choose: await embedEpisodes(link) };
+    const page = epLink ?? link;
+    const stream = await embedStreamFromPage(page, true);
+    if (!stream) throw new Error('Não achei um vídeo tocável neste episódio.');
+    return { streamUrl: stream, referer: page, format: /\.m3u8(\?|$)/i.test(stream) ? 'hls' : undefined };
+  }
   if (learned?.kind === 'direct') {
     if (episode === undefined) return { choose: await directEpisodes(learned.name, link) };
     const dUrl = parseLink(episode);

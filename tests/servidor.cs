@@ -46,6 +46,16 @@ async Task Answer(HttpListenerContext c)
         if (url.Contains("id=json")) { c.Response.ContentType = "application/json"; reply = """{"status":"success","midias":[{"qualidade":"FD","url":"http://localhost:18091/ta/fd.m3u8"},{"qualidade":"SD","url":"http://localhost:18091/ta/sd.m3u8"},{"qualidade":"LD","url":"http://localhost:18091/ta/ld.m3u8"}]}"""; }
         else { c.Response.ContentType = "text/html"; reply = "<html>zuplay</html>"; }
     }
+    // Site falso para o agente "players do site": lista DooPlay + 2 players (jwplayer bloqueado e JSON).
+    if (url == "/gen/animes/show/") { c.Response.ContentType = "text/html"; reply = """<title>Assistir Gen Show Online em PT-BR - GEN.TO</title><ul class='episodios'><li class='mark-1'><div class='episodiotitle'><a href='http://localhost:18091/gen/episodio/show-episodio-1/'>Episódio 1</a></div></li><li class='mark-2'><div class='episodiotitle'><a href='http://localhost:18091/gen/episodio/show-episodio-2/'>Episódio 2</a></div></li></ul>"""; }
+    if (url == "/gen/episodio/show-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/gen/player?id=zu'></iframe></div></div><div id='source-player-2' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/gen/player?id=json'></iframe></div></div>"""; }
+    if (url.StartsWith("/gen/player"))
+    {
+        if (url.Contains("id=json")) { c.Response.ContentType = "application/json"; reply = """{"status":"success","midias":[{"qualidade":"SD","url":"http://localhost:18091/gen/sd.m3u8"},{"qualidade":"FD","url":"http://localhost:18091/gen/fd.m3u8"}]}"""; }
+        else { c.Response.ContentType = "text/html"; reply = """<script>jwplayer("p").setup({ sources: [{"file":"http://localhost:18091/gen/bad.mp4","type":"video/mp4"}] });</script>"""; }
+    }
+    if (url == "/gen/bad.mp4") c.Response.StatusCode = 403;
+    if (url == "/gen/sd.m3u8") { c.Response.ContentType = "application/vnd.apple.mpegurl"; reply = "#EXTM3U\n#EXT-X-VERSION:3\n"; }
     if (url.EndsWith("Watch")) { await watch.Task; reply = ""; }
     if (url.EndsWith("Seek")) lock (seeks) seeks.Add(body);
     if (url.EndsWith("/Cast")) { lock (casts) casts.Add(body); reply = """{"castId":"c1"}"""; }
@@ -229,6 +239,21 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
     var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
     Check(tapStream == Api + "/ta/sd.m3u8", "TopAnimes pega o HLS (SD=720p) no JSON do 2º player");
+
+    // Agente players: a mesma análise do TopAnimes aplicada a um site novo.
+    var genFrames = Resolvers.IframeSrcs($"<iframe src='/aviso/?url={Uri.EscapeDataString("https://p.example/x")}'></iframe>", "https://site.to/ep/");
+    Check(genFrames.Count == 1 && genFrames[0] == "https://p.example/x", "iframes desembrulham o aviso/?url=");
+    Check(Resolvers.IsEpisodeLikeUrl("https://x.to/episodio/a/") && !Resolvers.IsEpisodeLikeUrl("https://x.to/animes/a/"), "reconhece página de episódio");
+    var genStore = new SiteStore();
+    var genProbe = await SiteAgents.Probe(Api + "/gen/animes/show/", genStore);
+    Check(genProbe.Ok && genProbe.Site!.Kind == "players" && genProbe.Site.Episodes == 2, "agente players aprova site com lista DooPlay e player JSON");
+    Resolvers.Sites = genStore;
+    var genChoose = await Resolvers.ResolveLink(Api + "/gen/animes/show/", null, null);
+    Check(JsonSerializer.Serialize(genChoose.Choose).Contains("show-episodio-2"), "site players cadastrado lista episódios");
+    var genOne = await Resolvers.ResolveLink(Api + "/gen/animes/show/", Api + "/gen/episodio/show-episodio-1/", null);
+    Check(genOne.StreamUrl == Api + "/gen/sd.m3u8" && genOne.Format == "hls", "site players resolve o episódio pulando o player bloqueado (403)");
+    try { await Resolvers.ResolveLink(Api + "/gen/animes/show/", "https://outro.example/episodio/x/", null); Check(false, "episódio de outro site é recusado no players"); }
+    catch (HttpErr e) { Check(e.Message.Contains("Episódio inválido"), "episódio de outro site é recusado no players"); }
 }
 
 // Usa a internet: instala o Castor como a tela Dependências, com o npm que já está no PC.

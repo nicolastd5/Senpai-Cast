@@ -155,13 +155,13 @@ static class Resolvers
         return null;
     }
 
-    internal static async Task<string> FetchHtml(string url, string? referer, string name, string accept = "text/html")
+    internal static async Task<string> FetchHtml(string url, string? referer, string name, string accept = "text/html", int timeoutMs = 20_000)
     {
         try
         {
             var headers = new Dictionary<string, string> { ["Accept"] = accept };
             if (referer != null) headers["Referer"] = referer;
-            return await FetchString(url, headers, 20_000);
+            return await FetchString(url, headers, timeoutMs);
         }
         catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.NotFound) { throw new Exception($"{name}: não achei essa página. Confira o link."); }
         catch (HttpRequestException e) { throw new Exception($"{name} recusou o pedido ({(int?)e.StatusCode}). Tente de novo."); }
@@ -356,6 +356,125 @@ static class Resolvers
         throw new Exception("Não achei um vídeo tocável neste episódio no TopAnimes.");
     }
 
+    // ---------- Players do site (genérico, aprovado pelos agentes) ----------
+    // Mesma análise feita à mão no TopAnimes: lista DooPlay e, no episódio, os
+    // players em iframe. Cada iframe é consultado com Accept: application/json e o
+    // Referer da página; o que responder JSON com mídias (midias[].url & cia.) ou
+    // HTML de jwplayer/Playerjs com o arquivo vira candidato. Só vale o primeiro
+    // que abrir de verdade (StreamOk) — players com CDN bloqueada são pulados.
+    public static bool IsEpisodeLikeUrl(string url)
+    {
+        var u = new Uri(url);
+        return Regex.IsMatch(u.AbsolutePath, @"/(episodio|episode)(/|-)|/ep[-_]?\d+", RegexOptions.IgnoreCase);
+    }
+
+    public static List<Episode> ParseDooPlayEpisodes(string html, string origin)
+    {
+        var found = new List<(double? num, string url, string? title)>();
+        var seen = new HashSet<string>();
+        void Add(string hrefRaw, string? text)
+        {
+            string href;
+            try { href = new Uri(new Uri(origin), WebUtility.HtmlDecode(hrefRaw)).AbsoluteUri; } catch { return; }
+            if (!Regex.IsMatch(href, @"/(episodio|episode|episodios|episodes)(/|$)", RegexOptions.IgnoreCase)) return;
+            if (!seen.Add(href)) return;
+            double? num = null;
+            var nm = Regex.Match(href, @"(?:episodio|episode|ep)[-_. ]?(\d+)", RegexOptions.IgnoreCase);
+            if (nm.Success) num = double.Parse(nm.Groups[1].Value);
+            else if (text != null) { var nt = Regex.Match(text, @"\d+"); if (nt.Success) num = double.Parse(nt.Value); }
+            var title = text == null ? null : Regex.Replace(text.Trim(), @"^epis[oó]dio\s+\d+\s*[-–:]?\s*", "", RegexOptions.IgnoreCase).Trim();
+            found.Add((num, href, title is { Length: > 0 } ? title : null));
+        }
+        // Layout DooPlay com episodiotitle (inclui <li class=...> com atributos).
+        foreach (Match m in Regex.Matches(html, @"<div[^>]*class=[""'][^""']*episodiotitle[^""']*[""'][^>]*>\s*<a[^>]*href=[""']([^""']+)[""'][^>]*>([^<]*)<", RegexOptions.IgnoreCase))
+            Add(m.Groups[1].Value, m.Groups[2].Value);
+        if (found.Count == 0)
+            foreach (Match m in Regex.Matches(html, @"<a[^>]*href=[""']([^""']+)[""'][^>]*>([^<]*)<", RegexOptions.IgnoreCase))
+                Add(m.Groups[1].Value, m.Groups[2].Value);
+        found = found.OrderBy(e => e.num ?? double.MaxValue).ToList();
+        return found.Select((e, i) => new Episode { Id = e.url, Season = 1, Number = e.num ?? i + 1, Title = e.title }).ToList();
+    }
+
+    public static List<string> IframeSrcs(string html, string pageUrl)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>();
+        foreach (Match m in Regex.Matches(html, @"<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase))
+        {
+            Uri u;
+            try
+            {
+                u = new Uri(new Uri(pageUrl), WebUtility.HtmlDecode(m.Groups[1].Value));
+                if (u.Scheme != "http" && u.Scheme != "https") continue;
+                // Desembrulha o intermediário aviso/?url=... (leva ao player de verdade).
+                var wrapped = Regex.Match(u.Query, @"[?&]url=([^&]+)", RegexOptions.IgnoreCase);
+                if (wrapped.Success && Uri.TryCreate(Uri.UnescapeDataString(wrapped.Groups[1].Value), UriKind.Absolute, out var inner) && (inner.Scheme == "http" || inner.Scheme == "https")) u = inner;
+            }
+            catch { continue; }
+            if (seen.Add(u.AbsoluteUri)) list.Add(u.AbsoluteUri);
+        }
+        return list;
+    }
+
+    static bool IsMediaUrl(string s) => Regex.IsMatch(s, @"^https?://", RegexOptions.IgnoreCase) && Regex.IsMatch(s, @"\.(m3u8|mp4)(\?|$)", RegexOptions.IgnoreCase);
+
+    public static List<string> MediaUrlsFromJson(string json)
+    {
+        var found = new List<string>();
+        var seen = new HashSet<string>();
+        void Walk(JsonElement e)
+        {
+            if (e.ValueKind == JsonValueKind.Object) { foreach (var p in e.EnumerateObject()) Walk(p.Value); }
+            else if (e.ValueKind == JsonValueKind.Array) { foreach (var x in e.EnumerateArray()) Walk(x); }
+            else if (e.ValueKind == JsonValueKind.String && e.GetString() is { } s && IsMediaUrl(s) && seen.Add(s)) found.Add(s);
+        }
+        try { using var doc = JsonDocument.Parse(json); Walk(doc.RootElement); } catch { }
+        return found;
+    }
+
+    public static List<string> MediaUrlsFromHtml(string html)
+    {
+        var decoded = WebUtility.HtmlDecode(html).Replace("\\/", "/").Replace("\\u0026", "&").Replace("\\u003d", "=");
+        var found = new List<string>();
+        var seen = new HashSet<string>();
+        void Add(string u)
+        {
+            u = Regex.Replace(u, @"\\+$", "").Trim();
+            if (IsMediaUrl(u) && seen.Add(u)) found.Add(u);
+        }
+        foreach (Match m in Regex.Matches(decoded, @"[""']file[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
+        foreach (Match m in Regex.Matches(decoded, @"<(?:source|video)[^>]+src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
+        foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s""'<>\\]*)?")) Add(m.Value);
+        return found;
+    }
+
+    public static async Task<string?> EmbedStreamFromPage(string epUrl, bool verify)
+    {
+        var html = await FetchHtml(epUrl, null, "O site");
+        var candidates = new List<(string url, string referer)>();
+        foreach (var frame in IframeSrcs(html, epUrl).Take(8))
+        {
+            string reply;
+            try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { continue; }
+            var trimmed = reply.TrimStart();
+            var fromPlayer = trimmed.StartsWith("{") || trimmed.StartsWith("[") ? MediaUrlsFromJson(reply) : MediaUrlsFromHtml(reply);
+            foreach (var c in fromPlayer.Take(4)) candidates.Add((c, frame));
+        }
+        foreach (var c in MediaUrlsFromHtml(html).Take(4)) candidates.Add((c, epUrl));
+        foreach (var (url, referer) in candidates.DistinctBy(c => c.url))
+            if (!verify || await SiteAgents.StreamOk(url, referer)) return url;
+        return null;
+    }
+
+    internal static async Task<object> EmbedEpisodes(string pageUrl)
+    {
+        var html = await FetchHtml(pageUrl, null, "O site");
+        var episodes = ParseDooPlayEpisodes(html, new Uri(pageUrl).GetLeftPart(UriPartial.Authority));
+        if (episodes.Count == 0) throw new Exception("Não achei episódios nessa página.");
+        var t = Regex.Match(html, @"<title>\s*Assistir\s+(.+?)\s+Online\s+em", RegexOptions.IgnoreCase);
+        return new { title = t.Success ? t.Groups[1].Value.Trim() : PageTitle(html, "Anime"), episodes };
+    }
+
     // ---------- Links diretos (sites aprovados pelo agente) ----------
     public static bool IsDirectVideo(string url)
     {
@@ -430,6 +549,15 @@ static class Resolvers
         if (tap == "episode")
             return new Resolved { StreamUrl = await TopanimesStream(link), Referer = link, Format = "hls" };
         var learned = Sites?.ForHost(new Uri(link).Host);
+        if (learned is { Kind: "players" })
+        {
+            var epLink = episode != null ? ParseLink(episode) : null;
+            if (episode != null && (epLink == null || SiteStore.NormalHost(new Uri(epLink).Host) != learned.Host)) throw new HttpErr(400, "Episódio inválido.");
+            if (epLink == null && !IsEpisodeLikeUrl(link)) return new Resolved { Choose = await EmbedEpisodes(link) };
+            var page = epLink ?? link;
+            var stream = await EmbedStreamFromPage(page, verify: true) ?? throw new Exception("Não achei um vídeo tocável neste episódio.");
+            return new Resolved { StreamUrl = stream, Referer = page, Format = Regex.IsMatch(stream, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase) ? "hls" : null };
+        }
         if (learned is { Kind: "direct" })
         {
             if (episode == null) return new Resolved { Choose = await DirectEpisodes(learned.Name, link) };

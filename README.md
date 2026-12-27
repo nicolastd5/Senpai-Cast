@@ -8,7 +8,7 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 
 ## O que ele faz
 
-- **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Sites novos são avaliados por agentes: se der para listar e tocar os episódios, entram sozinhos na lista de suportados (seção “Sites suportados”, também avaliável na hora). Em outras páginas, o Castor tenta achar o vídeo sozinho.
+- **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Sites novos são avaliados por agentes (lista de episódios, links diretos e players em iframe — JSON ou jwplayer, testando um a um até o vídeo abrir): se der para listar e tocar os episódios, entram sozinhos na lista de suportados (seção “Sites suportados”, também avaliável na hora). Em outras páginas, o Castor tenta achar o vídeo sozinho.
 - **Melhora a imagem.** Você escolhe a qualidade (720p a 4K, ou até 1080p na TV) e o método: **Anime4K**, rápido e fiel ao desenho, ou **Real-ESRGAN**, que limpa muito mais a imagem e leva de 45 minutos a 3 horas por episódio numa RTX 2060.
 - **Começa antes de terminar.** Com o Anime4K, o episódio abre depois de uma pequena folga e o resto é melhorado enquanto você assiste.
 - **Assiste no próprio PC.** No aplicativo, **Assistir no PC** melhora o episódio do site e abre no player, sem usar a TV. O player tem tela cheia de verdade, que cobre até a barra do Windows.
