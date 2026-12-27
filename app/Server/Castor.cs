@@ -90,7 +90,7 @@ sealed class Castor
         return false;
     }
 
-    public async Task Start(string url, string? streamUrl, string? delivery = null, string? enhanceId = null, string? enhanceMode = null, double? duration = null)
+    public async Task Start(string url, string? streamUrl, string? delivery = null, string? enhanceId = null, string? enhanceMode = null, double? duration = null, Dictionary<string, string>? headers = null, List<Caption>? captions = null)
     {
         if (enhanceId == null) Enhancer?.Stop();
         if (!await FindTv()) throw new Exception("Não achei a TV na rede. Ligue a TV e tente de novo.");
@@ -99,7 +99,17 @@ sealed class Castor
         object preferences = delivery != null
             ? new { audio = lang, subtitles = new { preferences = lang }, delivery }
             : new { audio = lang, subtitles = new { preferences = lang } };
-        object source = streamUrl != null ? new { stream = new { url = streamUrl } } : Resolvers.SourceFor(url);
+        object source;
+        if (streamUrl != null)
+        {
+            // headers = replay da origem (CDN que exige Referer); captions = WebVTT
+            // que o Castor serve/queima pro DLNA, escolhendo o idioma das preferences.
+            var stream = new Dictionary<string, object> { ["url"] = streamUrl };
+            if (headers is { Count: > 0 }) stream["headers"] = headers;
+            if (captions is { Count: > 0 }) stream["captions"] = captions.Select(c => new { url = c.Url, language = c.Language, name = c.Name }).ToList();
+            source = new { stream };
+        }
+        else source = Resolvers.SourceFor(url);
         using var doc = await Call("CastService/Cast", new { target = new { deviceId }, source, preferences });
         var castId = doc.RootElement.GetProperty("castId").GetString()!;
         Cast = new CastState { Id = castId, Url = url, Device = DeviceName!, Phase = "connecting", Duration = duration, EnhanceId = enhanceId, EnhanceMode = enhanceMode, TickAt = Now() };

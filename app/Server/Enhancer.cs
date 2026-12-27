@@ -258,6 +258,28 @@ sealed partial class Enhancer
         return code == 0 && File.Exists(Path.Combine(dir, "subs.ass"));
     }
 
+    // Legenda externa (WebVTT) do site: baixa, converte pra ASS e o transcode queima
+    // igual à legenda embutida de MKV (a TV DLNA não renderiza legenda soft).
+    public async Task<bool> DownloadSubtitle(string url, string dir)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var http = new HttpClient();
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", Resolvers.BrowserUa);
+            using var res = await http.SendAsync(req, cts.Token);
+            if (!res.IsSuccessStatusCode) return false;
+            var text = await res.Content.ReadAsStringAsync(cts.Token);
+            if (!text.TrimStart().StartsWith("WEBVTT", StringComparison.OrdinalIgnoreCase)) return false;
+            await File.WriteAllTextAsync(Path.Combine(dir, "subs.vtt"), text, cts.Token);
+        }
+        catch { return false; }
+        var args = new[] { "-hide_banner", "-loglevel", "error", "-nostdin", "-i", "subs.vtt", "-c:s", "ass", "-y", "subs.ass" };
+        var (code, _, _) = await RunCapture(Ffmpeg, args, cwd: dir, timeoutMs: 30_000);
+        return code == 0 && File.Exists(Path.Combine(dir, "subs.ass"));
+    }
+
     JsonElement? ReadMeta(string dir)
     {
         try
@@ -270,7 +292,7 @@ sealed partial class Enhancer
         return null;
     }
 
-    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null, int quality = 1080, string? engine = null)
+    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null, int quality = 1080, string? engine = null, string? subtitleUrl = null)
     {
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         if (cacheKey != null)
@@ -315,6 +337,7 @@ sealed partial class Enhancer
             sess = new Session { Id = id, Dir = dir2, SourceUrl = sourceUrl, Mode = mode2, Phase = "transcoding", Progress = 0, Duration = info.Duration, Queued = queued, Cached = cacheKey != null };
             Sessions[id] = sess; Current = id;
             if (info.Subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, info.Subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
+            else if (subtitleUrl != null && await DownloadSubtitle(subtitleUrl, dir2)) burn = ",subtitles=subs.ass:fontsdir=."; // legenda externa do site (WebVTT)
             Check();
             if (hls && engine == "esrgan") // leva horas: guarda a fonte antes que o link do site vença
             {

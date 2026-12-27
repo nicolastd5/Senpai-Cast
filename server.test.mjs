@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStreamFromPage, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStreamFromPage, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -505,7 +505,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
 
   // Link de arquivo direto com melhoria: HLS local vai pro Castor com SERVE.
   assert.equal((await go('/api/cast', { url: 'https://a.com/v.mp4', enhance: true })).status, 200);
-  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false, quality: 1080, engine: 'anime4k', cacheKey: cacheKeyFor('https://a.com/v.mp4', undefined, false) }]);
+  assert.deepEqual(starts[0], ['https://a.com/v.mp4', { referer: undefined, format: undefined, fast: false, quality: 1080, engine: 'anime4k', cacheKey: cacheKeyFor('https://a.com/v.mp4', undefined, false), subtitle: null }]);
   assert.deepEqual(calls.at(-1), ['cast', 'https://a.com/v.mp4', `http://127.0.0.1:8090/hls/${id}/index.m3u8`,
     { delivery: 'DELIVERY_SERVE', enhanceId: id, enhanceMode: '480p', duration: 1440 }]);
 
@@ -1230,13 +1230,90 @@ test('TopAnimes: lista de episódios, players e stream pelo JSON do Vidstreaming
   const one = await resolveLink('https://topanimes.org/animes/kyoufu-collector/', EP, undefined, null);
   assert.equal(one.streamUrl, 'https://cdn.example/sd.m3u8'); // SD = 720p, a melhor
   assert.equal(one.format, 'hls');
-  assert.equal(one.referer, EP);
+  assert.equal(one.referer, 'https://lara151wqe5113115das.booonceivu.shop/?id=l2t&img=a.jpg');
+  assert.equal(one.headers.Referer, one.referer);
+  assert.equal(one.delivery, undefined); // HLS abre sem Referer; o Castor decide se serve
+  assert.equal(one.cacheTag, 'tap2');
   const direct = await resolveLink(EP, undefined, undefined, null);
   assert.equal(direct.streamUrl, 'https://cdn.example/sd.m3u8');
 
   await assert.rejects(resolveLink('https://topanimes.org/animes/kyoufu-collector/', 'https://evil.com/x', undefined, null), /Episódio inválido/);
   await assert.rejects(resolveLink('https://topanimes.org/', undefined, undefined, null), /No TopAnimes/);
   assert.equal(wpSite('https://topanimes.org/animes/x/', null), null);
+});
+
+test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const EP = 'https://topanimes.org/episodio/black-clover-2-episodio-1/';
+  const PLAYER = 'https://player.booonceivu.shop/?poxy=b-1/73223/2/leg/01.mp4&img=a.jpg';
+  const MP4 = 'https://rota2-v2.rota-33-sp.booonceivu.shop/abc?token=xyz&ht=video/mp4';
+  const JSON_PLAYER = 'https://lara151wqe5113115das.booonceivu.shop/?id=Black-Clover/1';
+  const VTT_PT = 'https://lara151wqe5113115das.booonceivu.shop/legenda.vtt?url=x_pt.srt';
+  const VTT_EN = 'https://lara151wqe5113115das.booonceivu.shop/legenda.vtt?url=x_en.srt';
+  const epHtml = `<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='${PLAYER.replace(/&/g, '&amp;')}'></iframe></div></div>
+    <div id='source-player-2' class='source-box'><div class='pframe'><iframe src='${JSON_PLAYER}'></iframe></div></div>`;
+  const playerHtml = `<script>var V="${MP4}",T="mp4";var p=jwplayer("player").setup({sources:[{file:V,type:T}]});</script>`;
+  let mp4Blocked = false;
+  global.fetch = async (url, opts = {}) => {
+    const h = opts.headers ?? {};
+    if (String(url) === EP) return htmlRes(epHtml);
+    if (String(url) === PLAYER) return { ok: true, status: 200, headers: new Headers({ 'content-type': 'text/html' }), text: async () => playerHtml };
+    if (String(url) === JSON_PLAYER) {
+      assert.equal(h.Referer, EP, 'o JSON do player exige o Referer do episódio');
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify({
+        status: 'success',
+        midias: [{ qualidade: 'SD', url: 'https://cdn.example/sd.m3u8' }, { qualidade: 'FD', url: 'https://cdn.example/fd.m3u8' }],
+        legendas: [{ label: 'English', url: VTT_EN }, { label: 'Português', url: VTT_PT }, { label: 'Outro', url: 'https://x.example/o.srt' }],
+      }) };
+    }
+    if (String(url) === MP4) {
+      assert.equal(h.Referer, PLAYER, 'a CDN do 1080p só abre com o Referer da página do player');
+      assert.equal(h.Range, 'bytes=0-0');
+      if (mp4Blocked) return { ok: false, status: 403, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'Access Denied' };
+      return { ok: true, status: 206, headers: new Headers({ 'content-type': 'video/mp4' }), body: new ReadableStream({ start(c) { c.close(); } }), text: async () => '' };
+    }
+    return htmlRes(null);
+  };
+
+  assert.deepEqual(topanimesPlayerVideos(playerHtml), [{ url: MP4, label: null }]);
+  assert.deepEqual(topanimesPlayerVideos('<script>jwplayer("p").setup({sources:[{"file":"https:\\/\\/cdn.example\\/1080.mp4","type":"video\\/mp4","label":"1080p"}]});</script>'), [{ url: 'https://cdn.example/1080.mp4', label: '1080p' }]);
+  assert.equal(topanimesLang('Português'), 'pt');
+  assert.equal(topanimesLang('简体中文'), 'zh');
+  assert.equal(topanimesLang('Outro'), null);
+
+  const one = await resolveLink(EP, undefined, undefined, null);
+  assert.equal(one.streamUrl, MP4); // o MP4 1080p vence o HLS 720p
+  assert.equal(one.format, undefined); // MP4 progressivo, não HLS
+  assert.equal(one.delivery, 'DELIVERY_SERVE'); // a CDN exige Referer: o Castor serve a TV
+  assert.equal(one.referer, PLAYER);
+  assert.equal(one.headers.Referer, PLAYER);
+  assert.equal(typeof one.headers['User-Agent'], 'string');
+  assert.deepEqual(one.captions, [
+    { url: VTT_EN, language: 'en', name: 'English' },
+    { url: VTT_PT, language: 'pt', name: 'Português' },
+  ]);
+  assert.equal(one.subtitle, VTT_PT); // legenda PT-BR pra queimar no transcode
+  assert.equal(one.cacheTag, 'tap2');
+
+  // O stream vai pro Castor com headers (Referer) e legendas (WebVTT).
+  const k = new Castor('');
+  let sent;
+  k.findTv = async () => ({ id: 'tv1' });
+  k.call = async (m, msg) => { sent = msg; return { castId: 'c1' }; };
+  k.watch = async () => {};
+  await k.start(EP, one.streamUrl, { delivery: one.delivery, headers: one.headers, captions: one.captions });
+  assert.equal(sent.preferences.delivery, 'DELIVERY_SERVE');
+  assert.deepEqual(sent.source, { stream: { url: MP4, headers: one.headers, captions: one.captions } });
+
+  // CDN do MP4 bloqueada (403): cai pro HLS do JSON, mantendo headers e legendas.
+  mp4Blocked = true;
+  const fb = await resolveLink(EP, undefined, undefined, null);
+  assert.equal(fb.streamUrl, 'https://cdn.example/sd.m3u8');
+  assert.equal(fb.format, 'hls');
+  assert.equal(fb.referer, JSON_PLAYER);
+  assert.equal(fb.headers.Referer, JSON_PLAYER);
+  assert.equal(fb.subtitle, VTT_PT);
 });
 
 test('agentes: players do site (lista DooPlay + iframe JSON/jwplayer) cadastram sozinhos', async (t) => {

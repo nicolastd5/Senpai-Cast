@@ -120,7 +120,7 @@ sealed class MidiServer
         {
             Link = link, Episode = episode, StreamUrl = resolved.StreamUrl!, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"),
             Fast = fast, Quality = quality, Engine = engine, Live = Bool(body, "live") && engine == "anime4k", // o Real-ESRGAN é lento demais para passar enquanto melhora
-            Audio = audio, CacheKey = Resolvers.CacheKeyFor(link, episode, fast, audio, quality, engine),
+            Audio = audio, Subtitle = resolved.Subtitle, CacheKey = Resolvers.CacheKeyFor(link, episode, fast, audio, quality, engine, resolved.CacheTag),
         };
     }
 
@@ -257,7 +257,7 @@ sealed class MidiServer
                     else
                     {
                         _queue.CancelAll(); _enh.Stop();
-                        if (resolved.StreamUrl != null) await _castor.Start(link, resolved.StreamUrl, resolved.Delivery);
+                        if (resolved.StreamUrl != null) await _castor.Start(link, resolved.StreamUrl, resolved.Delivery, headers: resolved.Headers, captions: resolved.Captions);
                         else await _castor.Start(link, null);
                         _history.Record(link, episode, Str(body, "title"), Num(body, "number"), false, false, Str(body, "audio"));
                     }

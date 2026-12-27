@@ -38,14 +38,24 @@ async Task Answer(HttpListenerContext c)
     // Site falso para os agentes de avaliação: página com links diretos de vídeo.
     if (url == "/site/anime/z") { c.Response.ContentType = "text/html"; reply = """<html><head><meta property="og:site_name" content="Fansub Teste"></head><body><a href="http://localhost:18091/site/ep1.mp4">Episódio 1</a><a href="http://localhost:18091/site/ep2.mp4">Episódio 2</a></body></html>"""; }
     if (url.StartsWith("/site/ep")) { c.Response.StatusCode = 206; reply = "video"; }
-    // Site falso do TopAnimes: página do anime, episódio com 2 players, JSON do 2º e HTML do 1º.
+    // Site falso do TopAnimes: página do anime, episódio com players (jwplayer 1080p
+    // que exige o Referer da página do player + JSON com HLS 720p e legendas).
     if (url == "/ta/anime/x/") { c.Response.ContentType = "text/html"; reply = """<title>Assistir Teste Online em PT-BR - TOPANIMES.ORG</title><ul class='episodios'><li class='mark-1' data-id='1'><div class='episodiotitle'><a href='http://localhost:18091/ta/episodio/teste-episodio-1/'>Episódio 1</a></div></li></ul>"""; }
     if (url == "/ta/episodio/teste-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/ta/player?id=zu'></iframe></div></div><div id='source-player-2' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/ta/player?id=json'></iframe></div></div>"""; }
-    if (url.StartsWith("/ta/player"))
+    if (url == "/ta/episodio/fallback-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/ta/player?id=bloqueado'></iframe></div></div><div id='source-player-2' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/ta/player?id=json'></iframe></div></div>"""; }
+    if (url == "/ta/player?id=zu") { c.Response.ContentType = "text/html"; reply = """<script>var V="http://localhost:18091/ta/1080.mp4",T="mp4";jwplayer("p").setup({sources:[{file:V,type:T}]});</script>"""; }
+    if (url == "/ta/player?id=bloqueado") { c.Response.ContentType = "text/html"; reply = """<script>jwplayer("p").setup({sources:[{"file":"http://localhost:18091/ta/bad.mp4","type":"video/mp4","label":"1080p"}]});</script>"""; }
+    if (url.StartsWith("/ta/player") && !url.Contains("id=zu") && !url.Contains("id=bloqueado"))
     {
-        if (url.Contains("id=json")) { c.Response.ContentType = "application/json"; reply = """{"status":"success","midias":[{"qualidade":"FD","url":"http://localhost:18091/ta/fd.m3u8"},{"qualidade":"SD","url":"http://localhost:18091/ta/sd.m3u8"},{"qualidade":"LD","url":"http://localhost:18091/ta/ld.m3u8"}]}"""; }
-        else { c.Response.ContentType = "text/html"; reply = "<html>zuplay</html>"; }
+        c.Response.ContentType = "application/json";
+        reply = """{"status":"success","midias":[{"qualidade":"FD","url":"http://localhost:18091/ta/fd.m3u8"},{"qualidade":"SD","url":"http://localhost:18091/ta/sd.m3u8"},{"qualidade":"LD","url":"http://localhost:18091/ta/ld.m3u8"}],"legendas":[{"label":"English","url":"http://localhost:18091/ta/en.vtt"},{"label":"Português","url":"http://localhost:18091/ta/pt.vtt"}]}""";
     }
+    if (url == "/ta/1080.mp4")
+    {
+        if (c.Request.Headers["Referer"] == Api + "/ta/player?id=zu") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; }
+        else { c.Response.StatusCode = 403; reply = "403"; }
+    }
+    if (url == "/ta/bad.mp4") { c.Response.StatusCode = 403; c.Response.ContentType = "text/plain"; reply = "403"; }
     // Site falso para o agente "players do site": lista DooPlay + 2 players (jwplayer bloqueado e JSON).
     if (url == "/gen/animes/show/") { c.Response.ContentType = "text/html"; reply = """<title>Assistir Gen Show Online em PT-BR - GEN.TO</title><ul class='episodios'><li class='mark-1'><div class='episodiotitle'><a href='http://localhost:18091/gen/episodio/show-episodio-1/'>Episódio 1</a></div></li><li class='mark-2'><div class='episodiotitle'><a href='http://localhost:18091/gen/episodio/show-episodio-2/'>Episódio 2</a></div></li></ul>"""; }
     if (url == "/gen/episodio/show-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/gen/player?id=zu'></iframe></div></div><div id='source-player-2' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/gen/player?id=json'></iframe></div></div>"""; }
@@ -185,6 +195,12 @@ watch.SetResult();
 Check(await Until(() => Played("direto", "ep4")), "a fila anda quando um vídeo sem melhoria termina");
 
 (castor, queue) = New();
+await castor.Start("https://topanimes.org/episodio/x-episodio-1/", "http://cdn/1080.mp4", "DELIVERY_SERVE",
+    headers: new() { ["Referer"] = "https://player.booonceivu.shop/?poxy=x" }, captions: new() { new Caption { Url = "https://lara.booonceivu.shop/legenda.vtt?url=x_pt.srt", Language = "pt", Name = "Português" } });
+lock (casts)
+    Check(casts[0].Contains("\"headers\":{\"Referer\":\"https://player.booonceivu.shop/?poxy=x\"}") && casts[0].Contains("\"captions\":[{\"url\":\"https://lara.booonceivu.shop/legenda.vtt?url=x_pt.srt\",\"language\":\"pt\","), "Castor manda headers (Referer) e captions (WebVTT) no stream pro DLNA");
+
+(castor, queue) = New();
 var slow = queue.PlayNow(Broken("lento"));
 await Task.Delay(200);
 await queue.PlayNow(Ready("ep5", 600));
@@ -240,13 +256,18 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     var auto = await Resolvers.ResolveLink(Api + "/site/anime/z", null, null);
     Check(auto.Choose != null && store.ForHost("localhost") != null, "link desconhecido passa pelos agentes e cadastra na hora");
 
-    // TopAnimes: lista do anime, players do episódio e JSON do 2º player (o 1º é HTML e é pulado).
+    // TopAnimes: lista do anime, players do episódio, MP4 1080p do jwplayer (com
+    // Referer exigido pela CDN) e legendas do JSON do outro player.
     var tapAnime = """<title>Assistir Teste Online em PT-BR - TOPANIMES.ORG</title><ul class='episodios'><li class='mark-1' data-id='1'><div class='episodiotitle'><a href='https://topanimes.org/episodio/teste-episodio-1/'>Episódio 1</a></div></li></ul>""";
     Check(Resolvers.TopanimesParseEpisodes(tapAnime, "https://topanimes.org").Count == 1 && Resolvers.TopanimesKind("https://topanimes.org/episodio/x/") == "episode" && Resolvers.TopanimesKind("https://evil.com/animes/x/") == null, "TopAnimes lê a lista do layout com atributos");
     var tapChoose = await Resolvers.TopanimesEpisodes(Api + "/ta/anime/x/");
     Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
     var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
-    Check(tapStream == Api + "/ta/sd.m3u8", "TopAnimes pega o HLS (SD=720p) no JSON do 2º player");
+    Check(tapStream.StreamUrl == Api + "/ta/1080.mp4" && tapStream.Format == null && tapStream.Delivery == "DELIVERY_SERVE", "TopAnimes pega o MP4 1080p do jwplayer (a CDN exige Referer: Castor serve a TV)");
+    Check(tapStream.Referer == Api + "/ta/player?id=zu" && tapStream.Headers?["Referer"] == Api + "/ta/player?id=zu" && tapStream.Subtitle == Api + "/ta/pt.vtt", "TopAnimes manda o Referer exigido pela CDN e a legenda PT-BR");
+    Check(tapStream.Captions?.Any(c => c.Language == "pt" && c.Name == "Português") == true && tapStream.Captions?.Any(c => c.Language == "en") == true, "TopAnimes traduz as legendas do JSON em códigos de idioma");
+    var tapFallback = await Resolvers.TopanimesStream(Api + "/ta/episodio/fallback-episodio-1/");
+    Check(tapFallback.StreamUrl == Api + "/ta/sd.m3u8" && tapFallback.Format == "hls" && tapFallback.Delivery == null && tapFallback.Headers?["Referer"] == Api + "/ta/player?id=json" && tapFallback.Subtitle == Api + "/ta/pt.vtt", "MP4 bloqueado (403) cai pro HLS do JSON, mantendo header e legenda");
 
     // Agente players: a mesma análise do TopAnimes aplicada a um site novo.
     var genFrames = Resolvers.IframeSrcs($"<iframe src='/aviso/?url={Uri.EscapeDataString("https://p.example/x")}'></iframe>", "https://site.to/ep/");

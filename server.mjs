@@ -164,16 +164,19 @@ export class Castor {
     this.device = tv ? { id: tv.id, name: tv.name, type: tv.type } : null;
     return this.device;
   }
-  async start(url, streamUrl, { delivery, enhanceId, enhanceMode, duration } = {}) {
+  async start(url, streamUrl, { delivery, enhanceId, enhanceMode, duration, headers, captions } = {}) {
     if (!enhanceId) this.enhancer?.stop();
     const tv = await this.findTv();
     if (!tv) throw new Error('Não achei a TV na rede. Ligue a TV e tente de novo.');
     const lang = { languages: ['pt', 'por'] };
     const preferences = { audio: lang, subtitles: { preferences: lang } };
     if (delivery) preferences.delivery = delivery;
+    // headers = replay da origem (CDN que exige Referer); captions = WebVTT que o
+    // Castor serve/queima pro DLNA, escolhendo o idioma das preferences.
+    const stream = streamUrl ? { url: streamUrl, ...(headers ? { headers } : {}), ...(captions?.length ? { captions } : {}) } : null;
     const { castId } = await this.call('CastService/Cast', {
       target: { deviceId: tv.id },
-      source: streamUrl ? { stream: { url: streamUrl } } : sourceFor(url),
+      source: stream ? { stream } : sourceFor(url),
       preferences,
     });
     this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null, enhanceMode: enhanceMode ?? null, offset: 0, posBase: 0, tickAt: Date.now(), seekTarget: null, seekAt: 0 };
@@ -479,10 +482,13 @@ async function ifEpisodes(projectUrl) {
 
 // ---------- TopAnimes ----------
 // DooPlay com os players já renderizados no HTML do episódio (source-player-N).
-// O 2º player (domínio booonceivu.shop) devolve JSON com as faixas HLS quando
-// chamado com Accept: application/json e o Referer da página do episódio.
-// A CDN do HLS (e os segmentos) abre sem Referer, então ffmpeg/Castor tocam direto.
-// O 1º player (Zuplay) mostra um MP4 assinado, mas a CDN dele nega acesso (403).
+// O 1º player (domínio booonceivu.shop) é HTML com jwplayer: um MP4 progressivo
+// do episódio INTEIRO em 1080p; a CDN dele só abre com o Referer da página do
+// player, então o stream vai com esses headers pro Castor (que serve a TV).
+// Outro player (domínio booonceivu.shop) devolve JSON com as faixas HLS (SD=720p,
+// LD=540p, FD=360p) e as legendas WebVTT em vários idiomas quando chamado com
+// Accept: application/json e o Referer da página do episódio. É o plano B quando
+// o MP4 não abre. Os demais (aviso/?url=) levam a players externos bloqueados.
 export function topanimesKind(url) {
   const u = new URL(url);
   if (!/^(www\.)?topanimes\.org$/.test(u.hostname)) return null;
@@ -523,21 +529,89 @@ async function topanimesEpisodes(animeUrl) {
   return { title: t ? t[1].trim() : 'Anime', episodes };
 }
 
+// Vídeos do jwplayer no HTML do player: a fonte em variáveis (var V="...")
+// ou em JSON ({"file":"...","label":"1080p"}).
+export function topanimesPlayerVideos(html) {
+  const found = [];
+  const seen = new Set();
+  const add = (raw, label) => {
+    const url = String(raw).replace(/\\\//g, '/').trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) return;
+    seen.add(url);
+    found.push({ url, label: label ?? null });
+  };
+  for (const m of html.matchAll(/\bvar\s+V\s*=\s*"([^"]+)"/gi)) add(m[1], null);
+  for (const m of html.matchAll(/\{[^{}]{0,4000}?\bfile\b["']?\s*:\s*(?:"([^"]+)"|'([^']+)')[^{}]{0,400}?\}/gi)) {
+    const lb = /\blabel\b["']?\s*:\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[0]);
+    add(m[1] ?? m[2], lb ? (lb[1] ?? lb[2]) : null);
+  }
+  return found;
+}
+
+// Código de 2-3 letras pro Castor, que só aceita ^[a-z]{2,3}$.
+export function topanimesLang(label) {
+  const raw = String(label ?? '');
+  const l = raw.toLowerCase();
+  if (l.includes('portug')) return 'pt';
+  if (l.includes('english')) return 'en';
+  if (l.includes('espa')) return 'es';
+  if (l.includes('fran')) return 'fr';
+  if (raw.includes('عرب')) return 'ar';
+  if (raw.includes('рус')) return 'ru';
+  if (l.includes('türk')) return 'tr';
+  if (l.includes('tiếng việt')) return 'vi';
+  if (raw.includes('ไทย')) return 'th';
+  if (l.includes('filipino')) return 'fil';
+  if (l.includes('indonesia')) return 'id';
+  if (l.includes('melayu')) return 'ms';
+  if (raw.includes('中文')) return 'zh';
+  return null;
+}
+
+// Confere se a CDN do MP4 aceita o link com o Referer da página do player.
+async function topanimesReachable(url, playerPage) {
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA, Referer: playerPage, Range: 'bytes=0-0' }, signal: AbortSignal.timeout(10_000) });
+    try { await res.body?.cancel?.(); } catch {}
+    const ct = res.headers?.get?.('content-type') ?? '';
+    return (res.status === 200 || res.status === 206) && /^video\//i.test(ct);
+  } catch { return false; }
+}
+
 async function topanimesStream(epUrl) {
   const html = await fetchHtml(epUrl, { name: 'O TopAnimes' });
+  let hls = null, mp4 = null;
+  const captions = [], capSeen = new Set();
   for (const frame of topanimesPlayerFrames(html)) {
     let url;
     try { url = new URL(frame, epUrl).href; } catch { continue; }
     if (/^(www\.)?topanimes\.org$/.test(new URL(url).hostname)) continue; // aviso: leva a players externos bloqueados
     let reply;
     try { reply = await fetchHtml(url, { referer: epUrl, name: 'O player', accept: 'application/json' }); } catch { continue; }
-    let data;
-    try { data = JSON.parse(reply); } catch { continue; }
-    const best = (Array.isArray(data.midias) ? data.midias : [])
-      .filter((m) => typeof m?.url === 'string' && /^https?:\/\//i.test(m.url))
-      .sort((a, b) => (TAP_QUALITY[(b.qualidade ?? '').toUpperCase()] ?? 0) - (TAP_QUALITY[(a.qualidade ?? '').toUpperCase()] ?? 0));
-    if (best.length) return best[0].url;
+    let data = null;
+    try { data = JSON.parse(reply); } catch {}
+    if (data && typeof data === 'object' && Array.isArray(data.midias)) {
+      for (const l of Array.isArray(data.legendas) ? data.legendas : []) {
+        if (typeof l?.url !== 'string' || !/^https?:\/\//i.test(l.url) || capSeen.has(l.url)) continue;
+        const label = typeof l.label === 'string' ? l.label : '', lang = topanimesLang(label);
+        if (!lang) continue;
+        capSeen.add(l.url);
+        captions.push({ url: l.url, language: lang, name: label });
+      }
+      const best = data.midias
+        .filter((m) => typeof m?.url === 'string' && /^https?:\/\//i.test(m.url))
+        .sort((a, b) => (TAP_QUALITY[(b.qualidade ?? '').toUpperCase()] ?? 0) - (TAP_QUALITY[(a.qualidade ?? '').toUpperCase()] ?? 0));
+      if (!hls && best.length) hls = { streamUrl: best[0].url, referer: url, format: 'hls' };
+      continue;
+    }
+    if (mp4) continue;
+    for (const v of topanimesPlayerVideos(reply))
+      if (await topanimesReachable(v.url, url)) { mp4 = { streamUrl: v.url, referer: url }; break; }
   }
+  const pt = captions.find((c) => c.language === 'pt');
+  const extra = { captions: captions.length ? captions : undefined, subtitle: pt?.url, cacheTag: 'tap2' };
+  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, 'User-Agent': BROWSER_UA }, ...extra };
+  if (hls) return { ...hls, headers: { Referer: hls.referer, 'User-Agent': BROWSER_UA }, ...extra };
   throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
 }
 
@@ -1275,6 +1349,23 @@ export class Enhancer {
     });
     return code === 0 && fs.existsSync(path.join(dir, 'subs.ass'));
   }
+  // Legenda externa (WebVTT) do site: baixa, converte pra ASS e o transcode queima
+  // igual à legenda embutida de MKV (a TV DLNA não renderiza legenda soft).
+  async downloadSubtitle(url, dir) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA }, signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) return false;
+      const text = await res.text();
+      if (!/^\s*WEBVTT/i.test(text)) return false;
+      fs.writeFileSync(path.join(dir, 'subs.vtt'), text);
+    } catch { return false; }
+    const code = await new Promise((resolve) => {
+      const p = spawn(this.ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', 'subs.vtt', '-c:s', 'ass', '-y', 'subs.ass'], { cwd: dir, windowsHide: true });
+      p.on('error', () => resolve(-1));
+      p.on('close', resolve);
+    });
+    return code === 0 && fs.existsSync(path.join(dir, 'subs.ass'));
+  }
   url(id) { return `http://127.0.0.1:${this.port}/hls/${id}/index.m3u8`; }
   readMeta(dir) {
     try {
@@ -1284,7 +1375,7 @@ export class Enhancer {
     } catch {}
     return null;
   }
-  async prepare(sourceUrl, { referer, format, queued, fast, quality = 1080, engine, cacheKey, cancelled } = {}) {
+  async prepare(sourceUrl, { referer, format, queued, fast, quality = 1080, engine, cacheKey, cancelled, subtitle } = {}) {
     const id = randomBytes(8).toString('hex');
     if (cacheKey) {
       const dir = path.join(this.cacheDir, cacheKey);
@@ -1326,6 +1417,7 @@ export class Enhancer {
       this.sessions.set(id, session);
       this.current = id;
       if (info.subtitle != null && await this.extractSubtitles(input, referer, hls, dir, info.subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
+      else if (subtitle && await this.downloadSubtitle(subtitle, dir)) burn = ',subtitles=subs.ass:fontsdir=.'; // legenda externa do site (WebVTT)
       check();
       if (hls && engine === 'esrgan') { // leva horas: guarda a fonte antes que o link do site vença
         sourceTmp = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.mkv`);
@@ -1605,9 +1697,9 @@ export async function resolveLink(link, episode, audio, sites = null) {
     if (episode === undefined) return { choose: await topanimesEpisodes(link) };
     const tapEp = parseLink(episode);
     if (!tapEp || topanimesKind(tapEp) !== 'episode') throw new HttpError(400, 'Episódio inválido.');
-    return { streamUrl: await topanimesStream(tapEp), referer: tapEp, format: 'hls' };
+    return await topanimesStream(tapEp);
   }
-  if (tap === 'episode') return { streamUrl: await topanimesStream(link), referer: link, format: 'hls' };
+  if (tap === 'episode') return await topanimesStream(link);
   const ad = animesdigitalKind(link);
   if (ad === 'anime') {
     if (episode === undefined) return { choose: await animesdigitalEpisodes(link) };
@@ -1653,12 +1745,13 @@ export async function resolveLink(link, episode, audio, sites = null) {
 
 // Chave estável do cache: o stream resolvido pode ter token que expira, então
 // indexamos pelo link + episódio + modo rápido (não pela URL do stream).
-export function cacheKeyFor(link, episode, fast, audio, quality = 1080, engine) {
+export function cacheKeyFor(link, episode, fast, audio, quality = 1080, engine, cacheTag) {
   // Dublado é o padrão (mantém a chave legada); legendado ganha sufixo próprio pra
   // não reaproveitar o transcode de uma faixa na outra (áudio/hardsub diferentes).
   const leg = audio === 'legendado' ? '|legendado' : '';
   const q = quality === 1080 ? '' : `|${quality}`; // 1080p é o padrão e também mantém a chave antiga
-  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}${leg}${q}`).digest('hex').slice(0, 32) + (engine === 'esrgan' ? '-r' : '');
+  const tag = cacheTag ? `|${cacheTag}` : ''; // ex.: tap2 — fonte 1080p + legenda queimada
+  return createHash('sha256').update(`${link}|${episode ?? ''}|${fast ? 1 : 0}${leg}${q}${tag}`).digest('hex').slice(0, 32) + (engine === 'esrgan' ? '-r' : '');
 }
 
 // Enquanto um episódio toca, o próximo já transcodifica em background; quando o
@@ -1697,7 +1790,7 @@ export class Queue {
         if (job.id) this.enhancer.stop(job.id);
         reject(new Error('Cancelado.'));
       };
-      this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued, fast: item.fast, quality: item.quality, engine: item.engine, cacheKey: item.cacheKey, cancelled: () => job.cancelled })
+      this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued, fast: item.fast, quality: item.quality, engine: item.engine, cacheKey: item.cacheKey, subtitle: item.subtitle, cancelled: () => job.cancelled })
         .then(({ id, started, done }) => {
           job.id = id;
           started?.then(job.start, () => {});
@@ -1889,12 +1982,12 @@ export class Queue {
 }
 
 // O que a tela pediu, já conferido. O Castor reduz tudo para 1080p na TV; melhorar além disso só gastaria tempo.
-export function queueItem(link, body, { streamUrl, referer, format }, tv) {
+export function queueItem(link, body, { streamUrl, referer, format, subtitle, cacheTag }, tv) {
   const engine = body.engine === 'esrgan' ? 'esrgan' : 'anime4k', fast = !!body.fast && engine === 'anime4k';
   const asked = [720, 1080, 1440, 2160].includes(+body.quality) ? +body.quality : 1080, quality = tv ? Math.min(asked, 1080) : asked;
-  return { link, episode: body.episode, streamUrl, referer, format, title: body.title ?? null, number: body.number ?? null, fast, quality, engine,
+  return { link, episode: body.episode, streamUrl, referer, format, subtitle: subtitle ?? null, title: body.title ?? null, number: body.number ?? null, fast, quality, engine,
     live: !!body.live && engine === 'anime4k', // o Real-ESRGAN é lento demais para passar enquanto melhora
-    audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, fast, body.audio, quality, engine) };
+    audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, fast, body.audio, quality, engine, cacheTag) };
 }
 
 // ---------- HTTP ----------
@@ -2054,7 +2147,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         history.link(link);
         const resolved = await resolveLink(link, body.episode, body.audio, sites);
         if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
-        const { streamUrl, delivery } = resolved;
+        const { streamUrl, delivery, headers, captions } = resolved;
         if (body.enhance || action === 'watch') {
           if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
           if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
@@ -2065,7 +2158,8 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
           queue?.cancelAll();
           enhancer?.stop();
           if (streamUrl) {
-            if (delivery) await castor.start(link, streamUrl, { delivery });
+            const opts = { ...(delivery ? { delivery } : {}), ...(headers ? { headers } : {}), ...(captions?.length ? { captions } : {}) };
+            if (Object.keys(opts).length) await castor.start(link, streamUrl, opts);
             else await castor.start(link, streamUrl);
           } else {
             await castor.start(link);

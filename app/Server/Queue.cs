@@ -11,6 +11,7 @@ sealed class QueueItem
     public double? Number { get; set; }
     public bool Fast { get; set; }
     public string? Audio { get; set; }
+    public string? Subtitle { get; set; } // legenda externa (WebVTT) pra queimar no transcode
     public string? CacheKey { get; set; }
     public string? Mode { get; set; } // original e saída, depois que o vídeo é lido
     public int Quality { get; set; } = 1080;
@@ -75,7 +76,7 @@ sealed class Queue
         try
         {
             var it = job.Item;
-            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled, it.Quality, it.Engine);
+            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled, it.Quality, it.Engine, it.Subtitle);
             job.Id = pr.Id;
             if (job.Cancelled) _enh.Stop(pr.Id);
             ShowProgress(job);

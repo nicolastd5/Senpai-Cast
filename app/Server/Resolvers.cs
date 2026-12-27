@@ -23,6 +23,21 @@ sealed class Resolved
     public string? Delivery { get; set; }
     public string? Referer { get; set; }
     public string? Format { get; set; }
+    // Headers de replay (Referer/User-Agent) que a CDN exige na origem, e faixas
+    // de legenda (WebVTT) do site; o Castor usa os dois ao servir pra TV.
+    public Dictionary<string, string>? Headers { get; set; }
+    public List<Caption>? Captions { get; set; }
+    // Legenda preferida (pt) pra queimar no transcode da melhoria de imagem.
+    public string? Subtitle { get; set; }
+    // Sal na chave de cache: muda quando a fonte resolvida muda (ex.: 1080p no TopAnimes).
+    public string? CacheTag { get; set; }
+}
+
+sealed class Caption
+{
+    public string Url { get; set; } = "";
+    public string Language { get; set; } = "";
+    public string Name { get; set; } = "";
 }
 
 // Porte dos resolvedores do server.mjs: AnimeFire (API), AnimesOnline (WordPress
@@ -287,10 +302,13 @@ static class Resolvers
 
     // ---------- TopAnimes ----------
     // DooPlay com os players já renderizados no HTML do episódio (source-player-N).
-    // O 2º player (domínio booonceivu.shop) devolve JSON com as faixas HLS quando
-    // chamado com Accept: application/json e o Referer da página do episódio.
-    // A CDN do HLS (e os segmentos) abre sem Referer, então ffmpeg/Castor tocam direto.
-    // O 1º player (Zuplay) mostra um MP4 assinado, mas a CDN dele nega acesso (403).
+    // O 1º player (domínio booonceivu.shop) é HTML com jwplayer: um MP4 progressivo
+    // do episódio INTEIRO em 1080p; a CDN dele só abre com o Referer da página do
+    // player, então o stream vai com esses headers pro Castor (que serve a TV).
+    // Outro player (domínio booonceivu.shop) devolve JSON com as faixas HLS (SD=720p,
+    // LD=540p, FD=360p) e as legendas WebVTT em vários idiomas quando chamado com
+    // Accept: application/json e o Referer da página do episódio. É o plano B quando
+    // o MP4 não abre. Os demais (aviso/?url=) levam a players externos bloqueados.
     public static string? TopanimesKind(string url)
     {
         var u = new Uri(url);
@@ -321,6 +339,64 @@ static class Resolvers
         Regex.Matches(html, @"<div[^>]*id=[""']source-player-\d+[""'][^>]*>[\s\S]{0,600}?<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)
             .Select(m => WebUtility.HtmlDecode(m.Groups[1].Value)).ToList();
 
+    // Vídeos do jwplayer no HTML do player: a fonte em variáveis (var V="...")
+    // ou em JSON ({"file":"...","label":"1080p"}).
+    public static List<(string url, string? label)> TopanimesPlayerVideos(string html)
+    {
+        var found = new List<(string url, string? label)>();
+        var seen = new HashSet<string>();
+        void Add(string raw, string? label)
+        {
+            var url = raw.Replace("\\/", "/").Trim();
+            if (!Regex.IsMatch(url, @"^https?://", RegexOptions.IgnoreCase) || !seen.Add(url)) return;
+            found.Add((url, label));
+        }
+        foreach (Match m in Regex.Matches(html, @"\bvar\s+V\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value, null);
+        foreach (Match m in Regex.Matches(html, @"\{[^{}]{0,4000}?\bfile\b[""']?\s*:\s*(?:""([^""]+)""|'([^']+)')[^{}]{0,400}?\}", RegexOptions.IgnoreCase))
+        {
+            var lb = Regex.Match(m.Value, @"\blabel\b[""']?\s*:\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase);
+            Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, lb.Success ? (lb.Groups[1].Success ? lb.Groups[1].Value : lb.Groups[2].Value) : null);
+        }
+        return found;
+    }
+
+    // Código de 2-3 letras pro Castor, que só aceita ^[a-z]{2,3}$.
+    static string? TopanimesLang(string label)
+    {
+        var l = label.ToLowerInvariant();
+        if (l.Contains("portug")) return "pt";
+        if (l.Contains("english")) return "en";
+        if (l.Contains("espa")) return "es";
+        if (l.Contains("fran")) return "fr";
+        if (label.Contains("عرب")) return "ar";
+        if (label.Contains("рус")) return "ru";
+        if (l.Contains("türk")) return "tr";
+        if (l.Contains("tiếng việt")) return "vi";
+        if (label.Contains("ไทย")) return "th";
+        if (l.Contains("filipino")) return "fil";
+        if (l.Contains("indonesia")) return "id";
+        if (l.Contains("melayu")) return "ms";
+        if (label.Contains("中文")) return "zh";
+        return null;
+    }
+
+    // Confere se a CDN do MP4 aceita o link com o Referer da página do player.
+    static async Task<bool> TopanimesReachable(string url, string playerPage)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
+            req.Headers.TryAddWithoutValidation("Referer", playerPage);
+            req.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
+            using var res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            var ct = res.Content.Headers.ContentType?.MediaType ?? "";
+            return (res.StatusCode == HttpStatusCode.OK || res.StatusCode == HttpStatusCode.PartialContent) && ct.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
     internal static async Task<object> TopanimesEpisodes(string animeUrl)
     {
         var html = await FetchHtml(animeUrl, null, "O TopAnimes");
@@ -330,9 +406,13 @@ static class Resolvers
         return new { title = t.Success ? t.Groups[1].Value.Trim() : "Anime", episodes };
     }
 
-    internal static async Task<string> TopanimesStream(string epUrl)
+    internal static async Task<Resolved> TopanimesStream(string epUrl)
     {
         var html = await FetchHtml(epUrl, null, "O TopAnimes");
+        Resolved? hls = null;
+        (string? url, string? page) mp4 = default;
+        var captions = new List<Caption>();
+        var capSeen = new HashSet<string>();
         foreach (var frame in TopanimesPlayerFrames(html))
         {
             string url;
@@ -340,18 +420,52 @@ static class Resolvers
             if (Regex.IsMatch(new Uri(url).Host, @"^(www\.)?topanimes\.org$")) continue; // aviso: leva a players externos bloqueados
             string reply;
             try { reply = await FetchHtml(url, epUrl, "O player", "application/json"); } catch { continue; }
+            Resolved? found = null;
             try
             {
                 using var doc = JsonDocument.Parse(reply);
-                if (!doc.RootElement.TryGetProperty("midias", out var midias) || midias.ValueKind != JsonValueKind.Array) continue;
-                var best = midias.EnumerateArray()
-                    .Where(m => m.ValueKind == JsonValueKind.Object && m.TryGetProperty("url", out var uu) && uu.ValueKind == JsonValueKind.String && Regex.IsMatch(uu.GetString()!, @"^https?://", RegexOptions.IgnoreCase))
-                    .Select(m => (url: m.GetProperty("url").GetString()!, q: ((m.TryGetProperty("qualidade", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : "") ?? "").ToUpperInvariant()))
-                    .OrderByDescending(x => x.q switch { "SD" => 3, "LD" => 2, "FD" => 1, _ => 0 })
-                    .ToList();
-                if (best.Count > 0) return best[0].url;
+                var root = doc.RootElement;
+                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("midias", out var midias) && midias.ValueKind == JsonValueKind.Array)
+                {
+                    if (root.TryGetProperty("legendas", out var legs) && legs.ValueKind == JsonValueKind.Array)
+                        foreach (var l in legs.EnumerateArray())
+                        {
+                            if (l.ValueKind != JsonValueKind.Object || !l.TryGetProperty("url", out var lu) || lu.ValueKind != JsonValueKind.String) continue;
+                            var luUrl = lu.GetString()!;
+                            if (!Regex.IsMatch(luUrl, @"^https?://", RegexOptions.IgnoreCase) || !capSeen.Add(luUrl)) continue;
+                            var label = l.TryGetProperty("label", out var ll) && ll.ValueKind == JsonValueKind.String ? ll.GetString()! : "";
+                            var lang = TopanimesLang(label);
+                            if (lang != null) captions.Add(new Caption { Url = luUrl, Language = lang, Name = label });
+                        }
+                    var best = midias.EnumerateArray()
+                        .Where(m => m.ValueKind == JsonValueKind.Object && m.TryGetProperty("url", out var uu) && uu.ValueKind == JsonValueKind.String && Regex.IsMatch(uu.GetString()!, @"^https?://", RegexOptions.IgnoreCase))
+                        .Select(m => (url: m.GetProperty("url").GetString()!, q: ((m.TryGetProperty("qualidade", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : "") ?? "").ToUpperInvariant()))
+                        .OrderByDescending(x => x.q switch { "SD" => 3, "LD" => 2, "FD" => 1, _ => 0 })
+                        .ToList();
+                    if (best.Count > 0) found = new Resolved { StreamUrl = best[0].url, Referer = url, Format = "hls" };
+                }
             }
             catch (JsonException) { }
+            if (found != null) { hls ??= found; continue; }
+            if (mp4.url != null) continue;
+            foreach (var v in TopanimesPlayerVideos(reply))
+                if (await TopanimesReachable(v.url, url)) { mp4 = (v.url, url); break; }
+        }
+        var pt = captions.FirstOrDefault(c => c.Language == "pt");
+        if (mp4.url != null)
+            return new Resolved
+            {
+                StreamUrl = mp4.url, Referer = mp4.page, Delivery = "DELIVERY_SERVE",
+                Headers = new() { ["Referer"] = mp4.page!, ["User-Agent"] = BrowserUa },
+                Captions = captions.Count > 0 ? captions : null, Subtitle = pt?.Url, CacheTag = "tap2",
+            };
+        if (hls != null)
+        {
+            hls.Headers = new() { ["Referer"] = hls.Referer!, ["User-Agent"] = BrowserUa };
+            hls.Captions = captions.Count > 0 ? captions : null;
+            hls.Subtitle = pt?.Url;
+            hls.CacheTag = "tap2";
+            return hls;
         }
         throw new Exception("Não achei um vídeo tocável neste episódio no TopAnimes.");
     }
@@ -664,10 +778,10 @@ static class Resolvers
             if (episode == null) return new Resolved { Choose = await TopanimesEpisodes(link) };
             var tapEp = ParseLink(episode);
             if (tapEp == null || TopanimesKind(tapEp) != "episode") throw new HttpErr(400, "Episódio inválido.");
-            return new Resolved { StreamUrl = await TopanimesStream(tapEp), Referer = tapEp, Format = "hls" };
+            return await TopanimesStream(tapEp);
         }
         if (tap == "episode")
-            return new Resolved { StreamUrl = await TopanimesStream(link), Referer = link, Format = "hls" };
+            return await TopanimesStream(link);
         var ad = AnimesdigitalKind(link);
         if (ad == "anime")
         {
@@ -718,10 +832,11 @@ static class Resolvers
         return new Resolved { StreamUrl = streamUrl };
     }
 
-    public static string CacheKeyFor(string link, string? episode, bool fast, string? audio, int quality = 1080, string? engine = null)
+    public static string CacheKeyFor(string link, string? episode, bool fast, string? audio, int quality = 1080, string? engine = null, string? cacheTag = null)
     {
         var leg = audio == "legendado" ? "|legendado" : "";
-        var input = $"{link}|{episode ?? ""}|{(fast ? 1 : 0)}{leg}{(quality == 1080 ? "" : $"|{quality}")}"; // 1080p é o padrão e também mantém a chave antiga
+        var tag = string.IsNullOrEmpty(cacheTag) ? "" : $"|{cacheTag}";
+        var input = $"{link}|{episode ?? ""}|{(fast ? 1 : 0)}{leg}{(quality == 1080 ? "" : $"|{quality}")}{tag}"; // 1080p é o padrão e também mantém a chave antiga
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant()[..32] + (engine == "esrgan" ? "-r" : "");
     }
 }
