@@ -357,8 +357,9 @@ static class Resolvers
             .Select(m => WebUtility.HtmlDecode(m.Groups[1].Value)).ToList();
 
     // Dados do "protetor" no HTML do episódio: id do episódio, nonce do
-    // tap_secure_issue e os números dos servidores (.tap-open data-num).
-    public static (string episode, string nonce, List<string> nums)? TopanimesEpisodeAccess(string html)
+    // tap_secure_issue, números dos servidores (.tap-open data-num) e o
+    // admin-ajax que emite o link (o fetch aparece no mesmo script).
+    public static (string episode, string nonce, List<string> nums, string ajaxUrl)? ProtectorAccess(string html, string pageUrl)
     {
         var block = Regex.Match(html, @"\{[^{}]{0,400}\baction\s*:\s*[""']tap_secure_issue[""'][^{}]{0,400}\}");
         if (!block.Success) return null;
@@ -373,10 +374,20 @@ static class Resolvers
             if (n.Success && !nums.Contains(n.Groups[1].Value)) nums.Add(n.Groups[1].Value);
         }
         if (nums.Count == 0) nums.Add("1");
-        return (ep.Groups[1].Value, nonce.Groups[1].Value, nums);
+        var ajaxUrl = new Uri(new Uri(pageUrl), "/wp-admin/admin-ajax.php").AbsoluteUri;
+        var start = block.Index + block.Length;
+        var after = html.Substring(start, Math.Min(1200, html.Length - start));
+        var fm = Regex.Match(after, @"fetch\(\s*[""']([^""']+)[""']");
+        if (fm.Success)
+        {
+            var raw = fm.Groups[1].Value.Replace("\\/", "/");
+            if (Uri.TryCreate(new Uri(pageUrl), raw, out var pu) && (pu.Scheme == "http" || pu.Scheme == "https") && Regex.IsMatch(pu.AbsolutePath, @"\.php$|admin-ajax", RegexOptions.IgnoreCase))
+                ajaxUrl = pu.AbsoluteUri;
+        }
+        return (ep.Groups[1].Value, nonce.Groups[1].Value, nums, ajaxUrl);
     }
 
-    static async Task<(HttpStatusCode status, string? location, string body)> TapHttp(HttpClient http, string url, string? referer, string accept = "text/html", HttpMethod? method = null, string? form = null, int timeoutMs = 20_000)
+    static async Task<(HttpStatusCode status, string? location, string body)> TapHttp(HttpClient http, string url, string? referer, string accept = "text/html", HttpMethod? method = null, string? form = null, string? origin = null, int timeoutMs = 20_000)
     {
         using var req = new HttpRequestMessage(method ?? HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
@@ -385,7 +396,7 @@ static class Resolvers
         if (form != null)
         {
             req.Content = new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded");
-            req.Headers.TryAddWithoutValidation("Origin", "https://topanimes.org");
+            if (origin != null) req.Headers.TryAddWithoutValidation("Origin", origin);
         }
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs));
         using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
@@ -397,15 +408,16 @@ static class Resolvers
     // Passa pelo "protetor" de um servidor: emite o link (admin-ajax), segue a
     // página "Preparando player..." (destination/bridge.php), espera o timer do
     // topanimeshd.php (425 + wait) e devolve a URL do player.php.
-    static async Task<string?> TopanimesProtect(string epUrl, string episode, string nonce, string num)
+    static async Task<string?> ProtectorProtect(string epUrl, string episode, string nonce, string ajaxUrl, string num)
     {
         try
         {
             // Cookies por fluxo (o PHPSESSID do timer fica no domínio do protetor).
             using var handler = new HttpClientHandler { AllowAutoRedirect = false };
             using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            var origin = new Uri(epUrl).GetLeftPart(UriPartial.Authority);
             var form = $"action=tap_secure_issue&episode={Uri.EscapeDataString(episode)}&num={Uri.EscapeDataString(num)}&nonce={Uri.EscapeDataString(nonce)}";
-            var issued = await TapHttp(http, "https://topanimes.org/wp-admin/admin-ajax.php", epUrl, "application/json", HttpMethod.Post, form);
+            var issued = await TapHttp(http, ajaxUrl, epUrl, "application/json", HttpMethod.Post, form, origin);
             if ((int)issued.status < 200 || (int)issued.status >= 300) return null;
             string? prot = null;
             try
@@ -482,17 +494,13 @@ static class Resolvers
 
     // player.php?id=... tem o iframe do player de verdade; busca a resposta do
     // player (JSON com mídias/legendas ou HTML com jwplayer).
-    static async Task<(string playerUrl, string referer, string reply)?> TopanimesPlayerReply(string proplayer)
+    static async Task<(string playerUrl, string referer, string reply)?> ProtectorPlayerReply(string proplayer)
     {
         try
         {
             var page = await FetchHtml(proplayer, null, "O player");
-            var fm = Regex.Match(page, @"<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
-            if (!fm.Success) return null;
-            var frame = WebUtility.HtmlDecode(fm.Groups[1].Value);
-            if (!Uri.TryCreate(new Uri(proplayer), frame, out var pu)) return null;
-            var playerUrl = pu.AbsoluteUri;
-            if (Regex.IsMatch(pu.Host, @"^(www\.)?topanimes\.org$", RegexOptions.IgnoreCase)) return null;
+            var playerUrl = IframeSrcs(page, proplayer).FirstOrDefault();
+            if (playerUrl == null) return null;
             var reply = await FetchHtml(playerUrl, proplayer, "O player", "application/json");
             return (playerUrl, proplayer, reply);
         }
@@ -591,13 +599,13 @@ static class Resolvers
         var capSeen = new HashSet<string>();
 
         var players = new List<(string playerUrl, string referer, string reply)>();
-        var access = TopanimesEpisodeAccess(html);
+        var access = ProtectorAccess(html, epUrl);
         if (access != null)
         {
             var a = access.Value;
             // O timer do protetor é ~30s por servidor: emite e espera todos em paralelo.
-            var unlocked = await Task.WhenAll(a.nums.Select(num => TopanimesProtect(epUrl, a.episode, a.nonce, num)));
-            var replies = await Task.WhenAll(unlocked.Where(p => p != null).Select(p => TopanimesPlayerReply(p!)));
+            var unlocked = await Task.WhenAll(a.nums.Select(num => ProtectorProtect(epUrl, a.episode, a.nonce, a.ajaxUrl, num)));
+            var replies = await Task.WhenAll(unlocked.Where(p => p != null).Select(p => ProtectorPlayerReply(p!)));
             foreach (var r in replies) if (r != null) players.Add(r.Value);
         }
         else
@@ -973,34 +981,55 @@ static class Resolvers
             }
         }
         static bool LooksLikeJson(string s) => s.TrimStart() is { Length: > 0 } t && (t[0] == '{' || t[0] == '[');
-        foreach (var frame in IframeSrcs(page, epUrl).Take(8))
+        async Task ConsumeHtml(string frame, string htmlReply, string referer, string httpReferer)
         {
-            string? reply = null, htmlReply = null;
-            try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { }
-            if (reply != null)
-            {
-                if (LooksLikeJson(reply))
-                {
-                    var sources = PlayerSourcesFromJson(reply);
-                    Add(sources, frame);
-                    captions.AddRange(PlayerCaptionsFromJson(reply));
-                    // O JSON traz só faixas HLS? A página HTML do player pode ter o MP4 1080p.
-                    if (!sources.Any(s => Regex.IsMatch(s.url, @"\.mp4(\?|$)", RegexOptions.IgnoreCase)))
-                        try { htmlReply = await FetchHtml(frame, epUrl, "O player", "text/html", 12_000); } catch { }
-                }
-                else htmlReply = reply;
-            }
-            if (htmlReply == null) continue;
             if (LooksLikeJson(htmlReply))
             {
-                Add(PlayerSourcesFromJson(htmlReply), frame);
+                Add(PlayerSourcesFromJson(htmlReply), referer);
                 captions.AddRange(PlayerCaptionsFromJson(htmlReply));
-                continue;
+                return;
             }
-            Add(PlayerSourcesFromHtml(htmlReply), frame);
+            Add(PlayerSourcesFromHtml(htmlReply), referer);
             // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
             var vg = Regex.Match(htmlReply, @"https://www\.blogger\.com/video\.g\?token=[^""'\s]+", RegexOptions.IgnoreCase);
-            if (vg.Success) { try { Add(new[] { (await BloggerStream(vg.Value, epUrl), (string?)null) }, frame); } catch { } }
+            if (vg.Success) { try { Add(new[] { (await BloggerStream(vg.Value, httpReferer), (string?)null) }, referer); } catch { } }
+        }
+        async Task ConsumeReply(string frame, string reply, string referer, string httpReferer)
+        {
+            if (!LooksLikeJson(reply)) { await ConsumeHtml(frame, reply, referer, httpReferer); return; }
+            var sources = PlayerSourcesFromJson(reply);
+            Add(sources, referer);
+            captions.AddRange(PlayerCaptionsFromJson(reply));
+            // O JSON traz só faixas HLS? A página HTML do player pode ter o MP4 1080p.
+            if (!sources.Any(s => Regex.IsMatch(s.url, @"\.mp4(\?|$)", RegexOptions.IgnoreCase)))
+            {
+                try
+                {
+                    var htmlReply = await FetchHtml(frame, httpReferer, "O player", "text/html", 12_000);
+                    await ConsumeHtml(frame, htmlReply, referer, httpReferer);
+                }
+                catch { }
+            }
+        }
+        // Layout com "protetor": os players não estão no HTML do episódio; o link do
+        // protetor (admin-ajax → bridge → timer → player.php) revela os iframes.
+        var access = ProtectorAccess(page, epUrl);
+        if (access != null)
+        {
+            var a = access.Value;
+            var unlocked = await Task.WhenAll(a.nums.Select(num => ProtectorProtect(epUrl, a.episode, a.nonce, a.ajaxUrl, num)));
+            var replies = await Task.WhenAll(unlocked.Where(p => p != null).Select(p => ProtectorPlayerReply(p!)));
+            foreach (var pl in replies)
+            {
+                if (pl == null) continue;
+                await ConsumeReply(pl.Value.playerUrl, pl.Value.reply, pl.Value.referer, pl.Value.referer);
+            }
+        }
+        foreach (var frame in IframeSrcs(page, epUrl).Take(8))
+        {
+            string? reply = null;
+            try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { }
+            if (reply != null) await ConsumeReply(frame, reply, frame, epUrl);
         }
         Add(PlayerSourcesFromHtml(page), epUrl);
         foreach (var c in candidates.OrderByDescending(c => c.rank).ThenBy(c => c.hls).ThenBy(c => c.order))

@@ -98,6 +98,56 @@ async Task Answer(HttpListenerContext c)
     if (url == "/gg/show-episode-1-english-subbed/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><body><li class="player-type-link" data-src="http://localhost:18091/gg/player?source=blogger"><span>SD</span></li></body></html>"""; }
     if (url.StartsWith("/gg/player")) { c.Response.ContentType = "text/html"; reply = """<script>var fileUrl = "http://localhost:18091/gg/sd.mp4";</script>"""; }
     if (url == "/gg/sd.mp4") { c.Response.StatusCode = 206; reply = "video"; }
+    // Site falso com "protetor" (tap_secure_issue): o episódio não tem iframe; o
+    // link sai pelo admin-ajax → prot.php (destination) → bridge (302) → página
+    // com timer/cookie → unlock → player.php?id= → iframe do player de verdade.
+    if (url == "/pt/animes/show/") { c.Response.ContentType = "text/html"; reply = """<title>Assistir Show Online em PT-BR - PROTEGIDO</title><meta property="og:site_name" content="Protegido"><ul class='episodios'><li class='mark-1'><div class='numerando'>1 - 1</div><div class='episodiotitle'><a href='http://localhost:18091/pt/episodio/show-episodio-1/'>Episódio 1</a></div></li></ul>"""; }
+    if (url == "/pt/episodio/show-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div class="tap-episode-player"><div class="tap-episode-servers"><button type="button" class="tap-open" data-num="1">Zuplay</button><button type="button" class="tap-open" data-num="2">Vidstreaming</button></div></div><script>(function(){let d=new URLSearchParams({action:"tap_secure_issue",episode:"99",num:selected.dataset.num,nonce:"abc"});fetch("http://localhost:18091/wp-admin/admin-ajax.php",{method:"POST",body:d});})();</script>"""; }
+    if (url == "/wp-admin/admin-ajax.php")
+    {
+        c.Response.ContentType = "application/json";
+        var num = body.Contains("num=1") ? "1" : body.Contains("num=2") ? "2" : "";
+        reply = body.Contains("action=tap_secure_issue") && body.Contains("episode=99") && body.Contains("nonce=abc") && num != ""
+            ? "{\"success\":true,\"data\":{\"url\":\"http://localhost:18091/pt/prot.php?go=" + num + "\"}}" : "{\"success\":false}";
+    }
+    if (url.StartsWith("/pt/prot.php?go="))
+    {
+        c.Response.ContentType = "text/html";
+        var num = url.EndsWith("1") ? "1" : "2";
+        reply = $"""<script>var destination="/pt/bridge.php?u={Uri.EscapeDataString($"http://localhost:18091/pt/final.php?token=tok{num}")}";</script>""";
+    }
+    if (url.StartsWith("/pt/bridge.php?"))
+    {
+        c.Response.StatusCode = 302;
+        c.Response.RedirectLocation = Uri.UnescapeDataString(url[(url.IndexOf("?u=", StringComparison.Ordinal) + 3)..]);
+        reply = "";
+    }
+    if (url.StartsWith("/pt/final.php"))
+    {
+        var num = url.Contains("tok1") ? "1" : "2";
+        if (url.Contains("unlock=1"))
+        {
+            c.Response.ContentType = "application/json";
+            var ok = (c.Request.Headers["Cookie"] ?? "").Contains("PHPSESSID=s" + num) && (c.Request.Headers["Accept"] ?? "").Contains("application/json");
+            reply = ok ? $$"""{"ok":true,"proplayer":"http://localhost:18091/player.php?id={{num}}"}""" : """{"ok":false}""";
+        }
+        else
+        {
+            c.Response.ContentType = "text/html";
+            c.Response.AppendCookie(new Cookie("PHPSESSID", "s" + num, "/"));
+            reply = "<title>Preparando player...</title>";
+        }
+    }
+    if (url == "/player.php?id=1") { c.Response.ContentType = "text/html"; reply = """<iframe src="http://localhost:18091/pt/p1"></iframe>"""; }
+    if (url == "/player.php?id=2") { c.Response.ContentType = "text/html"; reply = """<iframe src="http://localhost:18091/pt/p2"></iframe>"""; }
+    if (url == "/pt/p1") { c.Response.ContentType = "text/html"; reply = """<script>jwplayer("p").setup({sources:[{"file":"http://localhost:18091/pt/1080.mp4","type":"video/mp4","label":"1080p"}]});</script>"""; }
+    if (url == "/pt/p2") { c.Response.ContentType = "application/json"; reply = """{"status":"success","midias":[{"qualidade":"SD","url":"http://localhost:18091/pt/sd.m3u8"}],"legendas":[{"label":"Português","url":"http://localhost:18091/pt/pt.vtt"},{"label":"English","url":"http://localhost:18091/pt/en.vtt"}]}"""; }
+    if (url == "/pt/1080.mp4")
+    {
+        if (c.Request.Headers["Referer"] == Api + "/player.php?id=1" && c.Request.Headers["Sec-Fetch-Dest"] == "video" && c.Request.Headers["Sec-Fetch-Mode"] == "no-cors") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; reply = "video"; }
+        else { c.Response.StatusCode = 403; c.Response.ContentType = "text/plain"; reply = "403"; }
+    }
+    if (url == "/pt/sd.m3u8") { c.Response.ContentType = "application/vnd.apple.mpegurl"; reply = "#EXTM3U\n#EXT-X-VERSION:3\n"; }
     // Site falso do AnimesDigital: lista de episódios em item_ep.
     if (url == "/ad/anime/a/1") { c.Response.ContentType = "text/html"; reply = """<html lang="pt-BR"><head><meta property="og:title" content="Teste Todos Episódios Online"></head><body><div class="item_ep b_flex"><a href="http://localhost:18091/ad/video/a/11/" class="b_flex"><div class="title_anime">Teste Episódio 13</div></a></div><div class="item_ep b_flex"><a href="http://localhost:18091/ad/video/a/12/" class="b_flex"><div class="title_anime">Teste Episódio 12</div></a></div></body></html>"""; }
     if (url.EndsWith("Watch")) { await watch.Task; reply = ""; }
@@ -286,9 +336,9 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     // Referer exigido pela CDN) e legendas do JSON do outro player.
     var tapAnime = """<title>Assistir Teste Online em PT-BR - TOPANIMES.ORG</title><ul class='episodios'><li class='mark-1' data-id='1'><div class='episodiotitle'><a href='https://topanimes.org/episodio/teste-episodio-1/'>Episódio 1</a></div></li></ul>""";
     Check(Resolvers.TopanimesParseEpisodes(tapAnime, "https://topanimes.org").Count == 1 && Resolvers.TopanimesKind("https://topanimes.org/episodio/x/") == "episode" && Resolvers.TopanimesKind("https://evil.com/animes/x/") == null, "TopAnimes lê a lista do layout com atributos");
-    var tapProt = """<div id="tap-episode-player"><div class="tap-episode-servers"><button type="button" class="tap-open" data-num="1">Zuplay</button><button type="button" class="tap-open" data-num="2">Vidstreaming</button></div></div><script>(function(){let d=new URLSearchParams({action:"tap_secure_issue",episode:"722881",num:selected.dataset.num,nonce:"40344ecaad"});})();</script>""";
-    var tapAccess = Resolvers.TopanimesEpisodeAccess(tapProt);
-    Check(tapAccess != null && tapAccess.Value.episode == "722881" && tapAccess.Value.nonce == "40344ecaad" && tapAccess.Value.nums.SequenceEqual(new[] { "1", "2" }) && Resolvers.TopanimesEpisodeAccess("<html></html>") == null, "TopAnimes lê id, nonce e servidores do protetor");
+    var tapProt = """<div id="tap-episode-player"><div class="tap-episode-servers"><button type="button" class="tap-open" data-num="1">Zuplay</button><button type="button" class="tap-open" data-num="2">Vidstreaming</button></div></div><script>(function(){let d=new URLSearchParams({action:"tap_secure_issue",episode:"722881",num:selected.dataset.num,nonce:"40344ecaad"});fetch("https://topanimes.org/wp-admin/admin-ajax.php",{method:"POST",body:d});})();</script>""";
+    var tapAccess = Resolvers.ProtectorAccess(tapProt, "https://topanimes.org/episodio/x/");
+    Check(tapAccess != null && tapAccess.Value.episode == "722881" && tapAccess.Value.nonce == "40344ecaad" && tapAccess.Value.nums.SequenceEqual(new[] { "1", "2" }) && tapAccess.Value.ajaxUrl == "https://topanimes.org/wp-admin/admin-ajax.php" && Resolvers.ProtectorAccess("<html></html>", "https://topanimes.org/episodio/x/") == null, "TopAnimes lê id, nonce, servidores e admin-ajax do protetor");
     var tapChoose = await Resolvers.TopanimesEpisodes(Api + "/ta/anime/x/");
     Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
     var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
@@ -297,6 +347,13 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(tapStream.Captions?.Any(c => c.Language == "pt" && c.Name == "Português") == true && tapStream.Captions?.Any(c => c.Language == "en") == true, "TopAnimes traduz as legendas do JSON em códigos de idioma");
     var tapFallback = await Resolvers.TopanimesStream(Api + "/ta/episodio/fallback-episodio-1/");
     Check(tapFallback.StreamUrl == Api + "/ta/sd.m3u8" && tapFallback.Format == "hls" && tapFallback.Delivery == null && tapFallback.Headers?["Referer"] == Api + "/ta/player?id=json" && tapFallback.Subtitle == Api + "/ta/pt.vtt", "MP4 bloqueado (403) cai pro HLS do JSON, mantendo header e legenda");
+
+    // Agente players com o mesmo "protetor": aprova o site e resolve pelo player.php.
+    var ptStore = new SiteStore();
+    var ptProbe = await SiteAgents.Probe(Api + "/pt/animes/show/", ptStore);
+    Check(ptProbe.Ok && ptProbe.Site!.Kind == "players" && ptStore.ForHost("localhost") != null, "agente players aprova site com protetor (tap_secure_issue)");
+    var ptOne = await Resolvers.EmbedStream(Api + "/pt/episodio/show-episodio-1/", true);
+    Check(ptOne?.Url == Api + "/pt/1080.mp4" && ptOne.Referer == Api + "/player.php?id=1" && ptOne.NeedsReferer && ptOne.Captions?.Any(cp => cp.Language == "pt" && cp.Name == "Português") == true && ptOne.Subtitle == Api + "/pt/pt.vtt", "protetor: agente pega o MP4 1080p do player.php com as legendas do JSON");
 
     // Agente players: a mesma análise do TopAnimes aplicada a um site novo.
     var genFrames = Resolvers.IframeSrcs($"<iframe src='/aviso/?url={Uri.EscapeDataString("https://p.example/x")}'></iframe>", "https://site.to/ep/");

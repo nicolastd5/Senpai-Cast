@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, topanimesEpisodeAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1406,8 +1406,8 @@ test('TopAnimes: protetor (tap_secure_issue → player.php) libera MP4 1080p e l
     return pageRes('', 404);
   };
 
-  assert.deepEqual(topanimesEpisodeAccess(epHtml), { episode: EP_ID, nonce: NONCE, nums: ['1', '2'] });
-  assert.equal(topanimesEpisodeAccess('<html><body>sem protetor</body></html>'), null);
+  assert.deepEqual(protectorAccess(epHtml, EP), { episode: EP_ID, nonce: NONCE, nums: ['1', '2'], ajaxUrl: 'https://topanimes.org/wp-admin/admin-ajax.php' });
+  assert.equal(protectorAccess('<html><body>sem protetor</body></html>', EP), null);
 
   const one = await resolveLink(EP, undefined, undefined, null);
   assert.equal(one.streamUrl, MP4); // MP4 1080p do 1º servidor vence o HLS 720p
@@ -1563,6 +1563,105 @@ test('agentes: player com HLS no JSON e MP4 1080p no HTML (Referer + legendas) c
   const found = await embedStream(ep1, true);
   assert.equal(found.url, mp4);
   assert.equal(found.needsReferer, true);
+});
+
+test('agentes: site com protetor (tap_secure_issue) é aprovado e resolve pelo MP4 do player.php', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const store = new SiteStore();
+  const site = 'https://protegido.to';
+  const LIST = site + '/animes/show/';
+  const EP = site + '/episodio/show-episodio-1/';
+  const MP4 = 'https://cdn.protegido.to/1080.mp4';
+  const HLS = 'https://cdn.protegido.to/sd.m3u8';
+  const P1 = site + '/player.php?id=1';
+  const P2 = site + '/player.php?id=2';
+  const F1 = 'https://zu.protegido.to/?id=x';
+  const F2 = 'https://json.protegido.to/?id=y';
+  const VTT_PT = 'https://json.protegido.to/pt.vtt';
+  const VTT_EN = 'https://json.protegido.to/en.vtt';
+  const listHtml = `<html><head><title>Assistir Show Online em PT-BR - PROTEGIDO</title><meta property="og:site_name" content="Protegido"></head><body><ul class='episodios'><li class='mark-1' data-id='1'><div class='numerando'>1 - 1</div><div class='episodiotitle'><a href='${EP}'>Episódio 1</a></div></li></ul></body></html>`;
+  const epHtml = `<div class="tap-episode-player"><div class="tap-episode-servers"><button type="button" class="tap-open" data-num="1">Zuplay</button><button type="button" class="tap-open" data-num="2">Vidstreaming</button></div></div>
+    <script>(function(){let d=new URLSearchParams({action:"tap_secure_issue",episode:"99",num:selected.dataset.num,nonce:"abc"});fetch("${site}/wp-admin/admin-ajax.php",{method:"POST",body:d});})();</script>`;
+  const jsonRes = (obj, status = 200, extraHeaders = {}) => ({
+    ok: status >= 200 && status < 300, status, headers: new Headers({ 'content-type': 'application/json', ...extraHeaders }),
+    text: async () => JSON.stringify(obj), json: async () => obj,
+  });
+  const pageRes = (body, status = 200, extraHeaders = {}, location = null) => ({
+    ok: status >= 200 && status < 300, status,
+    headers: new Headers({ 'content-type': 'text/html', ...(location ? { location } : {}), ...extraHeaders }),
+    text: async () => body,
+  });
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const h = opts.headers ?? {};
+    const form = opts.body instanceof URLSearchParams ? opts.body : null;
+    if (u === LIST) return pageRes(listHtml);
+    if (u === EP) return pageRes(epHtml);
+    if (u === site + '/wp-admin/admin-ajax.php') {
+      assert.equal(opts.method, 'POST');
+      assert.equal(h.Referer, EP);
+      assert.equal(h.Origin, site);
+      assert.equal(form.get('action'), 'tap_secure_issue');
+      assert.equal(form.get('episode'), '99');
+      assert.equal(form.get('nonce'), 'abc');
+      return jsonRes({ success: true, data: { url: `https://protetor.example/topanimes.php?go=${form.get('num')}` } });
+    }
+    if (u.startsWith('https://protetor.example/topanimes.php?go=')) {
+      const num = u.split('go=')[1];
+      return pageRes(`<script>var destination="/bridge.php?u=${encodeURIComponent(`https://espera.example/topanimeshd.php?token=tok${num}`)}";</script>`, 200, { 'set-cookie': `xbr_mp_sid_v1=p${num}; path=/` });
+    }
+    if (u.startsWith('https://protetor.example/bridge.php?')) {
+      const num = /token=tok(\d)/.exec(new URL(u).searchParams.get('u'))[1];
+      assert.ok(h.Cookie?.includes(`xbr_mp_sid_v1=p${num}`));
+      return pageRes('', 302, {}, `https://espera.example/topanimeshd.php?token=tok${num}`);
+    }
+    if (u.startsWith('https://espera.example/topanimeshd.php?')) {
+      const num = /token=tok(\d)/.exec(u)[1];
+      if (u.includes('unlock=1')) {
+        assert.equal(h.Accept, 'application/json');
+        assert.ok(h.Cookie?.includes(`PHPSESSID=s${num}`));
+        return jsonRes({ ok: true, proplayer: num === '1' ? P1 : P2 });
+      }
+      return pageRes('<title>Preparando player...</title>', 200, { 'set-cookie': `PHPSESSID=s${num}; path=/` });
+    }
+    if (u === P1) return pageRes(`<iframe src="${F1}"></iframe>`);
+    if (u === P2) return pageRes(`<iframe src="${F2}"></iframe>`);
+    if (u === F1) return pageRes(`<script>jwplayer("p").setup({sources:[{"file":"${MP4}","type":"video/mp4","label":"1080p"}]});</script>`);
+    if (u === F2) {
+      assert.equal(h.Referer, P2);
+      assert.equal(h.Accept, 'application/json');
+      return jsonRes({
+        status: 'success',
+        midias: [{ qualidade: 'SD', url: HLS }, { qualidade: 'FD', url: 'https://cdn.protegido.to/fd.m3u8' }],
+        legendas: [{ label: 'Português', url: VTT_PT }, { label: 'English', url: VTT_EN }],
+      });
+    }
+    if (u === MP4) {
+      if (h.Referer === P1 && h['Sec-Fetch-Dest'] === 'video' && h['Sec-Fetch-Mode'] === 'no-cors') return videoRes();
+      return { ok: false, status: 403, headers: new Headers({ 'content-type': 'text/plain' }), body: null, text: async () => 'Access Denied' };
+    }
+    return pageRes('', 404);
+  };
+
+  const probe = await probeSite(LIST, store);
+  assert.ok(probe.ok, JSON.stringify(probe.report));
+  assert.equal(probe.site.kind, 'players');
+  assert.ok(probe.report.some((v) => v.agent === 'players' && v.ok));
+
+  const one = await resolveLink(LIST, EP, undefined, store);
+  assert.equal(one.streamUrl, MP4);
+  assert.equal(one.delivery, 'DELIVERY_SERVE');
+  assert.equal(one.referer, P1);
+  assert.equal(one.headers.Referer, P1);
+  assert.equal(one.headers['Sec-Fetch-Dest'], 'video');
+  assert.equal(one.headers['Sec-Fetch-Mode'], 'no-cors');
+  assert.deepEqual(one.captions, [
+    { url: VTT_PT, language: 'pt', name: 'Português' },
+    { url: VTT_EN, language: 'en', name: 'English' },
+  ]);
+  assert.equal(one.subtitle, VTT_PT);
+  assert.equal(one.cacheTag, 'pl2');
 });
 
 test('rota /api/sites: avaliar, conferir, remover e listar no estado', async (t) => {

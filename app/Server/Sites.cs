@@ -223,7 +223,7 @@ static class SiteAgents
         // (JSON com mídias ou HTML de jwplayer/Playerjs). Testa cada candidato até
         // um abrir de verdade — players com CDN bloqueada são pulados.
         var listed = Resolvers.ParseDooPlayEpisodes(html, origin);
-        var epLike = Resolvers.IsEpisodeLikeUrl(url) || Regex.IsMatch(html, @"id=[""']source-player-\d+[""']", RegexOptions.IgnoreCase);
+        var epLike = Resolvers.IsEpisodeLikeUrl(url) || Regex.IsMatch(html, @"id=[""']source-player-\d+[""']", RegexOptions.IgnoreCase) || Resolvers.ProtectorAccess(html, url) != null;
         if (epLike || listed.Count > 0)
         {
             try

@@ -524,12 +524,13 @@ export function topanimesPlayerFrames(html) {
 }
 
 // Dados do "protetor" no HTML do episódio: id do episódio, nonce do
-// tap_secure_issue e os números dos servidores (.tap-open data-num).
-export function topanimesEpisodeAccess(html) {
-  const block = /\{[^{}]{0,400}\baction\s*:\s*["']tap_secure_issue["'][^{}]{0,400}\}/.exec(html)?.[0];
+// tap_secure_issue, números dos servidores (.tap-open data-num) e o
+// admin-ajax que emite o link (o fetch aparece no mesmo script).
+export function protectorAccess(html, pageUrl) {
+  const block = /\{[^{}]{0,400}\baction\s*:\s*["']tap_secure_issue["'][^{}]{0,400}\}/.exec(html);
   if (!block) return null;
-  const episode = /\bepisode\s*:\s*["'](\d+)["']/.exec(block)?.[1];
-  const nonce = /\bnonce\s*:\s*["']([^"']+)["']/.exec(block)?.[1];
+  const episode = /\bepisode\s*:\s*["'](\d+)["']/.exec(block[0])?.[1];
+  const nonce = /\bnonce\s*:\s*["']([^"']+)["']/.exec(block[0])?.[1];
   if (!episode || !nonce) return null;
   const nums = [];
   for (const m of html.matchAll(/<button\b[^>]*>/gi)) {
@@ -537,7 +538,16 @@ export function topanimesEpisodeAccess(html) {
     const n = /\bdata-num=["'](\d+)["']/i.exec(m[0])?.[1];
     if (n && !nums.includes(n)) nums.push(n);
   }
-  return { episode, nonce, nums: nums.length ? nums : ['1'] };
+  let ajaxUrl = new URL('/wp-admin/admin-ajax.php', pageUrl).href;
+  const after = html.slice(block.index + block[0].length, block.index + block[0].length + 1200);
+  const fetchUrl = /fetch\(\s*["']([^"']+)["']/.exec(after)?.[1]?.replace(/\\\//g, '/');
+  if (fetchUrl) {
+    try {
+      const u = new URL(fetchUrl, pageUrl);
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && /\.php(\?|$)|admin-ajax/i.test(u.pathname)) ajaxUrl = u.href;
+    } catch {}
+  }
+  return { episode, nonce, nums: nums.length ? nums : ['1'], ajaxUrl };
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -558,9 +568,10 @@ function topanimesCookieJar() {
 // Passa pelo "protetor" de um servidor: emite o link (admin-ajax), segue a
 // página "Preparando player..." (destination/bridge.php), espera o timer do
 // topanimeshd.php (425 + wait) e devolve a URL do player.php.
-async function topanimesProtect(epUrl, access, num) {
+async function protectorProtect(epUrl, access, num) {
   const jar = topanimesCookieJar();
   try {
+    const origin = new URL(epUrl).origin;
     const go = async (url, { referer, accept = 'text/html', method, body } = {}) => {
       const res = await fetch(url, {
         method,
@@ -569,7 +580,7 @@ async function topanimesProtect(epUrl, access, num) {
         headers: {
           'User-Agent': BROWSER_UA, Accept: accept,
           ...(referer ? { Referer: referer } : {}),
-          ...(body ? { Origin: 'https://topanimes.org', 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+          ...(body ? { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
           ...(jar.header() ? { Cookie: jar.header() } : {}),
         },
         signal: AbortSignal.timeout(20_000),
@@ -577,7 +588,7 @@ async function topanimesProtect(epUrl, access, num) {
       jar.save(res);
       return res;
     };
-    let res = await go('https://topanimes.org/wp-admin/admin-ajax.php', {
+    let res = await go(access.ajaxUrl || new URL('/wp-admin/admin-ajax.php', epUrl).href, {
       referer: epUrl, accept: 'application/json', method: 'POST',
       body: new URLSearchParams({ action: 'tap_secure_issue', episode: access.episode, num, nonce: access.nonce }),
     });
@@ -622,14 +633,11 @@ async function topanimesProtect(epUrl, access, num) {
 
 // player.php?id=... tem o iframe do player de verdade; busca a resposta do
 // player (JSON com mídias/legendas ou HTML com jwplayer).
-async function topanimesPlayerReply(proplayer) {
+async function protectorPlayerReply(proplayer) {
   let page;
   try { page = await fetchHtml(proplayer, { name: 'O player' }); } catch { return null; }
-  const frame = /<iframe[^>]*src=["']([^"']+)["']/i.exec(page)?.[1]?.replace(/&amp;/g, '&');
-  if (!frame) return null;
-  let url;
-  try { url = new URL(frame, proplayer).href; } catch { return null; }
-  if (/^(www\.)?topanimes\.org$/i.test(new URL(url).hostname)) return null;
+  const url = iframeSrcs(page, proplayer)[0];
+  if (!url) return null;
   try {
     const reply = await fetchHtml(url, { referer: proplayer, name: 'O player', accept: 'application/json' });
     return { url, referer: proplayer, reply };
@@ -735,11 +743,11 @@ async function topanimesStream(epUrl) {
   };
 
   const players = [];
-  const access = topanimesEpisodeAccess(html);
+  const access = protectorAccess(html, epUrl);
   if (access) {
     // O timer do protetor é ~30s por servidor: emite e espera todos em paralelo.
-    const pages = await Promise.all(access.nums.map((num) => topanimesProtect(epUrl, access, num)));
-    const replies = await Promise.all(pages.filter(Boolean).map((p) => topanimesPlayerReply(p)));
+    const pages = await Promise.all(access.nums.map((num) => protectorProtect(epUrl, access, num)));
+    const replies = await Promise.all(pages.filter(Boolean).map((p) => protectorPlayerReply(p)));
     for (const r of replies) if (r) players.push(r);
   } else {
     for (const frame of topanimesPlayerFrames(html)) {
@@ -1012,29 +1020,45 @@ export async function embedStream(epUrl, verify) {
     }
   };
   const looksJson = (s) => /^\s*[\[{]/.test(s);
-  for (const frame of iframeSrcs(page, epUrl).slice(0, 8)) {
-    let reply = null, htmlReply = null;
-    try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch {}
-    if (reply != null) {
-      if (looksJson(reply)) {
-        const sources = playerSourcesFromJson(reply);
-        add(sources, frame);
-        captions.push(...playerCaptionsFromJson(reply));
-        // O JSON traz só faixas HLS? A página HTML do player pode ter o MP4 1080p.
-        if (!sources.some((s) => /\.mp4(\?|$)/i.test(s[0])))
-          try { htmlReply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'text/html', timeoutMs: 12_000 }); } catch {}
-      } else htmlReply = reply;
-    }
-    if (htmlReply == null) continue;
+  async function consumeHtml(frame, htmlReply, referer, httpReferer) {
     if (looksJson(htmlReply)) {
-      add(playerSourcesFromJson(htmlReply), frame);
+      add(playerSourcesFromJson(htmlReply), referer);
       captions.push(...playerCaptionsFromJson(htmlReply));
-      continue;
+      return;
     }
-    add(playerSourcesFromHtml(htmlReply), frame);
+    add(playerSourcesFromHtml(htmlReply), referer);
     // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
     const vg = /https:\/\/www\.blogger\.com\/video\.g\?token=[^"'\s]+/i.exec(htmlReply)?.[0];
-    if (vg) { try { add([[await bloggerStream(vg, epUrl), null]], frame); } catch {} }
+    if (vg) { try { add([[await bloggerStream(vg, httpReferer), null]], referer); } catch {} }
+  }
+  async function consumeReply(frame, reply, referer, httpReferer) {
+    if (!looksJson(reply)) { await consumeHtml(frame, reply, referer, httpReferer); return; }
+    const sources = playerSourcesFromJson(reply);
+    add(sources, referer);
+    captions.push(...playerCaptionsFromJson(reply));
+    // O JSON traz só faixas HLS? A página HTML do player pode ter o MP4 1080p.
+    if (!sources.some((s) => /\.mp4(\?|$)/i.test(s[0]))) {
+      try {
+        const htmlReply = await fetchHtml(frame, { referer: httpReferer, name: 'O player', accept: 'text/html', timeoutMs: 12_000 });
+        await consumeHtml(frame, htmlReply, referer, httpReferer);
+      } catch {}
+    }
+  }
+  // Layout com "protetor": os players não estão no HTML do episódio; o link do
+  // protetor (admin-ajax → bridge → timer → player.php) revela os iframes.
+  const access = protectorAccess(page, epUrl);
+  if (access) {
+    const pages = await Promise.all(access.nums.map((num) => protectorProtect(epUrl, access, num)));
+    const players = await Promise.all(pages.filter(Boolean).map((p) => protectorPlayerReply(p)));
+    for (const pl of players) {
+      if (!pl) continue;
+      await consumeReply(pl.url, pl.reply, pl.referer, pl.referer);
+    }
+  }
+  for (const frame of iframeSrcs(page, epUrl).slice(0, 8)) {
+    let reply = null;
+    try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch {}
+    if (reply != null) await consumeReply(frame, reply, frame, epUrl);
   }
   add(playerSourcesFromHtml(page), epUrl);
   candidates.sort((a, b) => b.rank - a.rank || (a.hls - b.hls) || a.order - b.order);
@@ -1261,7 +1285,7 @@ export async function probeSite(url, sites) {
   // (JSON com mídias ou HTML de jwplayer/Playerjs). Testa cada candidato até
   // um abrir de verdade — players com CDN bloqueada são pulados.
   const listed = parseDooPlayEpisodes(html, origin);
-  const epLike = isEpisodeLikeUrl(url) || /id=["']source-player-\d+["']/i.test(html);
+  const epLike = isEpisodeLikeUrl(url) || /id=["']source-player-\d+["']/i.test(html) || !!protectorAccess(html, url);
   if (epLike || listed.length) {
     try {
       // Episódios antigos às vezes saem do ar: testa o 1º, o último e o do meio.
