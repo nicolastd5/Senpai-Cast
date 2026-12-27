@@ -408,7 +408,7 @@ static class Resolvers
     // Passa pelo "protetor" de um servidor: emite o link (admin-ajax), segue a
     // página "Preparando player..." (destination/bridge.php), espera o timer do
     // topanimeshd.php (425 + wait) e devolve a URL do player.php.
-    static async Task<string?> ProtectorProtect(string epUrl, string episode, string nonce, string ajaxUrl, string num)
+    static async Task<string?> ProtectorProtect(string epUrl, string episode, string nonce, string ajaxUrl, string num, Action<string>? progress = null)
     {
         try
         {
@@ -473,16 +473,18 @@ static class Resolvers
                 }
                 if ((int)r.status == 425)
                 {
-                    var wait = 3;
+                    var rawWait = 3.0;
                     try
                     {
                         using var doc = JsonDocument.Parse(r.body);
                         if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                             doc.RootElement.TryGetProperty("wait", out var w) && w.ValueKind == JsonValueKind.Number)
-                            wait = Math.Clamp((int)Math.Ceiling(w.GetDouble()), 1, 5);
+                            rawWait = w.GetDouble();
                     }
                     catch (JsonException) { }
-                    await Task.Delay(wait * 1000);
+                    if (rawWait <= 0) return null;
+                    progress?.Invoke($"Aguardando o protetor liberar o player… {Math.Max(1, (int)Math.Round(rawWait))}s");
+                    await Task.Delay(Math.Clamp((int)Math.Ceiling(rawWait), 1, 5) * 1000);
                     continue;
                 }
                 return null;
@@ -590,8 +592,9 @@ static class Resolvers
         return new { title = t.Success ? t.Groups[1].Value.Trim() : "Anime", episodes };
     }
 
-    internal static async Task<Resolved> TopanimesStream(string epUrl)
+    internal static async Task<Resolved> TopanimesStream(string epUrl, Action<string>? progress = null)
     {
+        progress?.Invoke("Abrindo a página do episódio no TopAnimes…");
         var html = await FetchHtml(epUrl, null, "O TopAnimes");
         Resolved? hls = null;
         (string? url, string? page) mp4 = default;
@@ -603,8 +606,10 @@ static class Resolvers
         if (access != null)
         {
             var a = access.Value;
+            progress?.Invoke("Passando pelo protetor do TopAnimes…");
             // O timer do protetor é ~30s por servidor: emite e espera todos em paralelo.
-            var unlocked = await Task.WhenAll(a.nums.Select(num => ProtectorProtect(epUrl, a.episode, a.nonce, a.ajaxUrl, num)));
+            var unlocked = await Task.WhenAll(a.nums.Select(num => ProtectorProtect(epUrl, a.episode, a.nonce, a.ajaxUrl, num, progress)));
+            progress?.Invoke("Abrindo o player do TopAnimes…");
             var replies = await Task.WhenAll(unlocked.Where(p => p != null).Select(p => ProtectorPlayerReply(p!)));
             foreach (var r in replies) if (r != null) players.Add(r.Value);
         }
@@ -656,22 +661,29 @@ static class Resolvers
             if (treated) continue;
             if (mp4.url != null) continue;
             foreach (var v in TopanimesPlayerVideos(reply))
+            {
+                progress?.Invoke($"Conferindo o vídeo{(v.label != null ? $" em {v.label}" : "")}…");
                 if (await TopanimesReachable(v.url, referer)) { mp4 = (v.url, referer); break; }
+            }
         }
         var pt = captions.FirstOrDefault(c => c.Language == "pt");
+        // O MP4 1080p do 1º servidor já vem com legenda PT-BR embutida (hardsub):
+        // queimar a VTT do 2º servidor por cima duplicaria a legenda. Ela vale só
+        // pro HLS do 2º servidor, que é o vídeo cru. tap4 invalida o cache antigo.
         if (mp4.url != null)
             return new Resolved
             {
                 StreamUrl = mp4.url, Referer = mp4.page, Delivery = "DELIVERY_SERVE",
                 Headers = new() { ["Referer"] = mp4.page!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video", ["Sec-Fetch-Mode"] = "no-cors" },
-                Captions = captions.Count > 0 ? captions : null, Subtitle = pt?.Url, CacheTag = "tap3",
+                CacheTag = "tap4",
             };
         if (hls != null)
         {
+            progress?.Invoke("O MP4 não abriu; usando o HLS (plano B)…");
             hls.Headers = new() { ["Referer"] = hls.Referer!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video", ["Sec-Fetch-Mode"] = "no-cors" };
             hls.Captions = captions.Count > 0 ? captions : null;
             hls.Subtitle = pt?.Url;
-            hls.CacheTag = "tap3";
+            hls.CacheTag = "tap4";
             return hls;
         }
         throw new Exception("Não achei um vídeo tocável neste episódio no TopAnimes.");
@@ -965,8 +977,9 @@ static class Resolvers
     // 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
     // rotulada (MP4 na frente em empate) e conferimos com Range + Referer da
     // página do player (a CDN pode exigi-lo; sem ele a TV precisa do relay).
-    public static async Task<EmbeddedStream?> EmbedStream(string epUrl, bool verify)
+    public static async Task<EmbeddedStream?> EmbedStream(string epUrl, bool verify, Action<string>? progress = null)
     {
+        progress?.Invoke("Abrindo a página do episódio…");
         var page = await FetchHtml(epUrl, null, "O site");
         var candidates = new List<(string url, string referer, int rank, bool hls, int order)>();
         var captions = new List<Caption>();
@@ -1017,7 +1030,9 @@ static class Resolvers
         if (access != null)
         {
             var a = access.Value;
-            var unlocked = await Task.WhenAll(a.nums.Select(num => ProtectorProtect(epUrl, a.episode, a.nonce, a.ajaxUrl, num)));
+            progress?.Invoke("Passando pelo protetor do site…");
+            var unlocked = await Task.WhenAll(a.nums.Select(num => ProtectorProtect(epUrl, a.episode, a.nonce, a.ajaxUrl, num, progress)));
+            progress?.Invoke("Abrindo os players do site…");
             var replies = await Task.WhenAll(unlocked.Where(p => p != null).Select(p => ProtectorPlayerReply(p!)));
             foreach (var pl in replies)
             {
@@ -1025,7 +1040,9 @@ static class Resolvers
                 await ConsumeReply(pl.Value.playerUrl, pl.Value.reply, pl.Value.referer, pl.Value.referer);
             }
         }
-        foreach (var frame in IframeSrcs(page, epUrl).Take(8))
+        var frames = IframeSrcs(page, epUrl);
+        if (frames.Count > 0) progress?.Invoke("Abrindo os players do site…");
+        foreach (var frame in frames.Take(8))
         {
             string? reply = null;
             try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { }
@@ -1047,7 +1064,7 @@ static class Resolvers
         return null;
     }
 
-    public static async Task<string?> EmbedStreamFromPage(string epUrl, bool verify) => (await EmbedStream(epUrl, verify))?.Url;
+    public static async Task<string?> EmbedStreamFromPage(string epUrl, bool verify, Action<string>? progress = null) => (await EmbedStream(epUrl, verify, progress))?.Url;
 
     internal static async Task<object> EmbedEpisodes(string pageUrl)
     {
@@ -1116,28 +1133,36 @@ static class Resolvers
     }
 
     // ---------- resolveLink ----------
-    public static async Task<Resolved> ResolveLink(string link, string? episode, string? audio)
+    public static async Task<Resolved> ResolveLink(string link, string? episode, string? audio, Action<string>? progress = null)
     {
+        void Step(string text) => progress?.Invoke(text);
         var animeId = AnimefireAnimeId(link);
         var wp = WpSite(link);
         var ifp = IfProject(link);
         if (animeId != null)
         {
-            if (episode == null) return new Resolved { Choose = await AnimefireEpisodes(animeId) };
+            if (episode == null) { Step("Buscando os episódios no AnimeFire…"); return new Resolved { Choose = await AnimefireEpisodes(animeId) }; }
             if (!Regex.IsMatch(episode, @"^[A-Za-z0-9_-]{1,64}$")) throw new HttpErr(400, "Episódio inválido.");
+            Step("Buscando o vídeo no AnimeFire…");
             return new Resolved { StreamUrl = await AnimefireStream(episode, audio), Referer = "https://animefire.one/", Format = "hls" };
         }
         if (wp != null && wp.Value.type == "anime")
         {
+            Step($"Buscando os episódios no {wp.Value.name}…");
             if (episode == null) return new Resolved { Choose = await WpEpisodes(wp.Value.name, wp.Value.origin, link) };
             var epUrl = ParseLink(episode);
             if (epUrl == null || WpSite(epUrl)?.type != "episode") throw new HttpErr(400, "Episódio inválido.");
+            Step($"Buscando o vídeo no {wp.Value.name}…");
             return new Resolved { StreamUrl = await WpStream(wp.Value.name, epUrl), Delivery = "DELIVERY_SERVE", Referer = epUrl };
         }
         if (wp != null && wp.Value.type == "episode")
+        {
+            Step($"Buscando o vídeo no {wp.Value.name}…");
             return new Resolved { StreamUrl = await WpStream(wp.Value.name, link), Delivery = "DELIVERY_SERVE", Referer = link };
+        }
         if (ifp != null)
         {
+            Step("Buscando no Infinite Fansub…");
             if (episode == null) return new Resolved { Choose = await IfEpisodes(link) };
             var odUrl = ParseLink(episode);
             if (odUrl == null || !Regex.IsMatch(new Uri(odUrl).Host, @"^(www\.)?od\.lk$")) throw new HttpErr(400, "Episódio inválido.");
@@ -1146,31 +1171,37 @@ static class Resolvers
         var tap = TopanimesKind(link);
         if (tap == "anime")
         {
+            Step("Buscando os episódios no TopAnimes…");
             if (episode == null) return new Resolved { Choose = await TopanimesEpisodes(link) };
             var tapEp = ParseLink(episode);
             if (tapEp == null || TopanimesKind(tapEp) != "episode") throw new HttpErr(400, "Episódio inválido.");
-            return await TopanimesStream(tapEp);
+            return await TopanimesStream(tapEp, progress);
         }
         if (tap == "episode")
-            return await TopanimesStream(link);
+            return await TopanimesStream(link, progress);
         var ad = AnimesdigitalKind(link);
         if (ad == "anime")
         {
+            Step("Buscando os episódios no AnimesDigital…");
             if (episode == null) return new Resolved { Choose = await AnimesdigitalEpisodes(link) };
             var adEp = ParseLink(episode);
             if (adEp == null || AnimesdigitalKind(adEp) != "episode") throw new HttpErr(400, "Episódio inválido.");
+            Step("Buscando o vídeo no AnimesDigital…");
             return new Resolved { StreamUrl = await AnimesdigitalStream(adEp), Delivery = "DELIVERY_SERVE", Referer = adEp };
         }
         if (ad == "episode")
+        {
+            Step("Buscando o vídeo no AnimesDigital…");
             return new Resolved { StreamUrl = await AnimesdigitalStream(link), Delivery = "DELIVERY_SERVE", Referer = link };
+        }
         var learned = Sites?.ForHost(new Uri(link).Host);
         if (learned is { Kind: "players" })
         {
             var epLink = episode != null ? ParseLink(episode) : null;
             if (episode != null && (epLink == null || SiteStore.NormalHost(new Uri(epLink).Host) != learned.Host)) throw new HttpErr(400, "Episódio inválido.");
-            if (epLink == null && !IsEpisodeLikeUrl(link)) return new Resolved { Choose = await EmbedEpisodes(link) };
+            if (epLink == null && !IsEpisodeLikeUrl(link)) { Step("Buscando os episódios…"); return new Resolved { Choose = await EmbedEpisodes(link) }; }
             var page = epLink ?? link;
-            var found = await EmbedStream(page, verify: true) ?? throw new Exception("Não achei um vídeo tocável neste episódio.");
+            var found = await EmbedStream(page, verify: true, progress) ?? throw new Exception("Não achei um vídeo tocável neste episódio.");
             // CDN que exige o Referer da página do player ou googlevideo preso ao
             // IP: o Castor serve a TV com os headers, e as legendas vão junto.
             var serve = found.NeedsReferer || Regex.IsMatch(found.Url, @"googlevideo\.com/", RegexOptions.IgnoreCase);
@@ -1202,10 +1233,11 @@ static class Resolvers
         {
             // Site desconhecido: os agentes avaliam na hora. Aprovando o acesso aos
             // episódios, o site entra na lista e o link resolve como os nativos.
+            Step("Avaliando o site novo com os agentes…");
             try
             {
-                var probe = await SiteAgents.Probe(link, Sites);
-                if (probe.Ok && Sites.ForHost(host) != null) return await ResolveLink(link, episode, audio);
+                var probe = await SiteAgents.Probe(link, Sites, progress);
+                if (probe.Ok && Sites.ForHost(host) != null) return await ResolveLink(link, episode, audio, progress);
             }
             catch { }
         }

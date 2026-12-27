@@ -20,6 +20,9 @@
   h2 { font-size:1.05rem; line-height:1.3; font-weight:600; }
   a { color:var(--text); text-underline-offset:3px; }
   .hint { color:var(--dim); font-size:.9rem; }
+  #activity { display:flex; align-items:center; gap:.5rem; color:var(--accent); font-size:.95rem; font-weight:600; }
+  #activity::before { content:''; width:.55rem; height:.55rem; border-radius:50%; background:currentColor; animation:pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity:.25; transform:scale(.8); } }
   .ico { width:1.2em; height:1.2em; flex:none; fill:currentColor; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
@@ -289,6 +292,7 @@
         <button id="sendpc" value="watch" title="Melhora a imagem e abre no player, sem usar a TV" hidden>Assistir no PC</button>
         <button id="sendq" value="queue">Pôr na fila</button>
       </div>
+      <p id="activity" role="status" aria-live="polite" hidden></p>
       <div class="opts">
         <fieldset class="seg" aria-label="Áudio">
           <label><input type="radio" name="audio" value="dublado"><span>Dublado</span></label>
@@ -526,6 +530,9 @@ function render() {
   if (cache?.count) $('cacheinfo').textContent = `${cache.count} ${cache.count === 1 ? 'episódio melhorado ocupa' : 'episódios melhorados ocupam'} ${fmtSize(cache.bytes)}`;
   if (!localStarted) { localStarted = true; loadLocal(null); }
   renderLocalJobs(state.local ?? []);
+  const activity = state.activity ?? '';
+  $('activity').textContent = activity;
+  $('activity').hidden = !activity;
   renderTv(state.cast, state.enhancing, state.queue ?? []);
 }
 
@@ -772,6 +779,7 @@ $('send').onsubmit = async (e) => {
   e.preventDefault();
   const btn = e.submitter ?? $('sendgo'), path = btn.value, label = btn.textContent, url = $('link').value;
   $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = true; btn.textContent = path === 'watch' ? 'Preparando…' : 'Enviando…';
+  $('activity').textContent = 'Analisando o link…'; $('activity').hidden = false;
   const data = await post(path, { url, enhance: $('enhance').checked, ...choices(), audio: radio('audio') });
   if (data?.choose) showEpisodes(data.choose, url, path);
   else if (data) { hideEpisodes(); $('link').value = ''; }

@@ -161,6 +161,7 @@ sealed class MidiServer
                 finishing = making != null ? new { progress = making.Progress, ready = _enh.Ready(making) } : null,
                 queue = _queue.Status(),
                 queueError = _queue.Error,
+                activity = ActivityLog.Current,
                 hardware = _enh.Hardware,
                 autoPlay = _queue.AutoPlay,
                 pending = _queue.Pending != null ? new { title = _queue.Pending.Value.info.Title, number = _queue.Pending.Value.info.Number } : null,
@@ -209,9 +210,12 @@ sealed class MidiServer
                     var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
                     _history.Link(link);
                     var episode = Str(body, "episode");
-                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"));
+                    using var queueAct = ActivityLog.Begin();
+                    queueAct.Set("Analisando o link…");
+                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"), queueAct.Set);
                     if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
                     if (resolved.StreamUrl == null) throw new HttpErr(400, "A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
+                    queueAct.Set("Colocando na fila…");
                     _queue.Add(Item(link, body, resolved, tv: true));
                     return Send(new { ok = true, queued = true });
                 }
@@ -225,12 +229,16 @@ sealed class MidiServer
                 if (url == "/api/sites/probe")
                 {
                     var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
-                    return Send(await SiteAgents.Probe(link, _sites));
+                    using var probeAct = ActivityLog.Begin();
+                    probeAct.Set("Avaliando o site com os agentes…");
+                    return Send(await SiteAgents.Probe(link, _sites, probeAct.Set));
                 }
                 if (url == "/api/sites/check")
                 {
                     var s = _sites.ForHost(Str(body, "host") ?? "") ?? throw new HttpErr(400, "Esse site não está na lista.");
-                    return Send(await SiteAgents.Probe(s.Sample, _sites));
+                    using var probeAct = ActivityLog.Begin();
+                    probeAct.Set("Avaliando o site com os agentes…");
+                    return Send(await SiteAgents.Probe(s.Sample, _sites, probeAct.Set));
                 }
                 if (url == "/api/sites/remove") { _sites.Remove(Str(body, "host") ?? ""); return Send(new { ok = true }); }
                 if (url == "/api/local/enhance") { var id = _local.Add(Str(body, "path") ?? "", Bool(body, "fast"), (int)(Num(body, "quality") ?? 1080), Str(body, "engine") == "esrgan" ? "esrgan" : "anime4k"); return Send(new { ok = true, id }); }
@@ -245,18 +253,27 @@ sealed class MidiServer
                     var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
                     _history.Link(link);
                     var episode = Str(body, "episode");
-                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"));
+                    using var actScope = ActivityLog.Begin();
+                    actScope.Set("Analisando o link…");
+                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"), actScope.Set);
                     if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
                     if (Bool(body, "enhance") || act == "watch")
                     {
                         if (resolved.StreamUrl == null) throw new HttpErr(400, "A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
                         var item = Item(link, body, resolved, tv: act == "cast");
-                        if (act == "watch") { var file = await _queue.Watch(item); return Send(new { ok = true, file, mode = item.Mode }); }
-                        await _queue.PlayNow(item);
+                        if (act == "watch")
+                        {
+                            actScope.Set("Preparando o vídeo para assistir no PC…");
+                            var file = await _queue.Watch(item, actScope.Set);
+                            return Send(new { ok = true, file, mode = item.Mode });
+                        }
+                        actScope.Set("Preparando o vídeo para a TV…");
+                        await _queue.PlayNow(item, actScope.Set);
                     }
                     else
                     {
                         _queue.CancelAll(); _enh.Stop();
+                        actScope.Set("Enviando o vídeo para a TV…");
                         if (resolved.StreamUrl != null) await _castor.Start(link, resolved.StreamUrl, resolved.Delivery, headers: resolved.Headers, captions: resolved.Captions);
                         else await _castor.Start(link, null);
                         _history.Record(link, episode, Str(body, "title"), Num(body, "number"), false, false, Str(body, "audio"));

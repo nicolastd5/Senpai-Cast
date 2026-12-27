@@ -484,7 +484,7 @@ test('Anime4K: cast com melhoria, rota MP4 com range e limpeza no stop', async (
   const enh = new Enhancer({ port: 8090 });
   const starts = [], stops = [];
   const id = 'ab'.repeat(8);
-  enh.prepare = async (url, { cancelled, queued, ...opts }) => { starts.push([url, opts]); enh.sessions.set(id, { id, dir }); enh.current = id;
+  enh.prepare = async (url, { cancelled, queued, progress, ...opts }) => { starts.push([url, opts]); enh.sessions.set(id, { id, dir }); enh.current = id;
     return { id, done: Promise.resolve({ id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 1440, mode: '480p' }) }; };
   const realStop = enh.stop.bind(enh);
   enh.stop = (x) => { stops.push(x ?? enh.current); realStop(x); };
@@ -1233,7 +1233,7 @@ test('TopAnimes: lista de episódios, players e stream pelo JSON do Vidstreaming
   assert.equal(one.referer, 'https://lara151wqe5113115das.booonceivu.shop/?id=l2t&img=a.jpg');
   assert.equal(one.headers.Referer, one.referer);
   assert.equal(one.delivery, undefined); // HLS abre sem Referer; o Castor decide se serve
-  assert.equal(one.cacheTag, 'tap3');
+  assert.equal(one.cacheTag, 'tap4');
   const direct = await resolveLink(EP, undefined, undefined, null);
   assert.equal(direct.streamUrl, 'https://cdn.example/sd.m3u8');
 
@@ -1293,31 +1293,32 @@ test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t
   assert.equal(typeof one.headers['User-Agent'], 'string');
   assert.equal(one.headers['Sec-Fetch-Dest'], 'video'); // o Castor repete o header exigido pela CDN
   assert.equal(one.headers['Sec-Fetch-Mode'], 'no-cors');
-  assert.deepEqual(one.captions, [
-    { url: VTT_EN, language: 'en', name: 'English' },
-    { url: VTT_PT, language: 'pt', name: 'Português' },
-  ]);
-  assert.equal(one.subtitle, VTT_PT); // legenda PT-BR pra queimar no transcode
-  assert.equal(one.cacheTag, 'tap3');
+  // O MP4 do 1º player já é hardsub PT-BR: as legendas do JSON só valem pro HLS.
+  assert.equal(one.captions, undefined);
+  assert.equal(one.subtitle, undefined);
+  assert.equal(one.cacheTag, 'tap4');
 
-  // O stream vai pro Castor com headers (Referer) e legendas (WebVTT).
-  const k = new Castor('');
-  let sent;
-  k.findTv = async () => ({ id: 'tv1' });
-  k.call = async (m, msg) => { sent = msg; return { castId: 'c1' }; };
-  k.watch = async () => {};
-  await k.start(EP, one.streamUrl, { delivery: one.delivery, headers: one.headers, captions: one.captions });
-  assert.equal(sent.preferences.delivery, 'DELIVERY_SERVE');
-  assert.deepEqual(sent.source, { stream: { url: MP4, headers: one.headers, captions: one.captions } });
-
-  // CDN do MP4 bloqueada (403): cai pro HLS do JSON, mantendo headers e legendas.
+  // CDN do MP4 bloqueada (403): cai pro HLS do JSON, aí sim com legendas.
   mp4Blocked = true;
   const fb = await resolveLink(EP, undefined, undefined, null);
   assert.equal(fb.streamUrl, 'https://cdn.example/sd.m3u8');
   assert.equal(fb.format, 'hls');
   assert.equal(fb.referer, JSON_PLAYER);
   assert.equal(fb.headers.Referer, JSON_PLAYER);
+  assert.deepEqual(fb.captions, [
+    { url: VTT_EN, language: 'en', name: 'English' },
+    { url: VTT_PT, language: 'pt', name: 'Português' },
+  ]);
   assert.equal(fb.subtitle, VTT_PT);
+
+  // O stream HLS vai pro Castor com headers (Referer) e legendas (WebVTT).
+  const k = new Castor('');
+  let sent;
+  k.findTv = async () => ({ id: 'tv1' });
+  k.call = async (m, msg) => { sent = msg; return { castId: 'c1' }; };
+  k.watch = async () => {};
+  await k.start(EP, fb.streamUrl, { delivery: fb.delivery, headers: fb.headers, captions: fb.captions });
+  assert.deepEqual(sent.source, { stream: { url: 'https://cdn.example/sd.m3u8', headers: fb.headers, captions: fb.captions } });
 });
 
 test('TopAnimes: protetor (tap_secure_issue → player.php) libera MP4 1080p e legendas', async (t) => {
@@ -1348,6 +1349,7 @@ test('TopAnimes: protetor (tap_secure_issue → player.php) libera MP4 1080p e l
     text: async () => body,
   });
   let mp4Blocked = false;
+  let unlockOnce = true;
   global.fetch = async (url, opts = {}) => {
     const u = String(url);
     const h = opts.headers ?? {};
@@ -1379,6 +1381,7 @@ test('TopAnimes: protetor (tap_secure_issue → player.php) libera MP4 1080p e l
       if (u.includes('unlock=1')) {
         assert.equal(h.Accept, 'application/json');
         assert.ok(h.Cookie?.includes(`PHPSESSID=s${num}`), 'o unlock usa a sessão (PHPSESSID) da página do timer');
+        if (num === '1' && unlockOnce) { unlockOnce = false; return jsonRes({ ok: false, wait: 0.01 }, 425); }
         return jsonRes({ ok: true, proplayer: num === '1' ? P1 : P2 });
       }
       return pageRes('<title>Preparando player...</title>', 200, { 'set-cookie': `PHPSESSID=s${num}; path=/` });
@@ -1409,28 +1412,39 @@ test('TopAnimes: protetor (tap_secure_issue → player.php) libera MP4 1080p e l
   assert.deepEqual(protectorAccess(epHtml, EP), { episode: EP_ID, nonce: NONCE, nums: ['1', '2'], ajaxUrl: 'https://topanimes.org/wp-admin/admin-ajax.php' });
   assert.equal(protectorAccess('<html><body>sem protetor</body></html>', EP), null);
 
-  const one = await resolveLink(EP, undefined, undefined, null);
+  const steps = [];
+  const one = await resolveLink(EP, undefined, undefined, null, (m) => steps.push(m));
   assert.equal(one.streamUrl, MP4); // MP4 1080p do 1º servidor vence o HLS 720p
   assert.equal(one.delivery, 'DELIVERY_SERVE');
   assert.equal(one.referer, P1);
   assert.equal(one.headers.Referer, P1);
   assert.equal(one.headers['Sec-Fetch-Dest'], 'video');
   assert.equal(one.headers['Sec-Fetch-Mode'], 'no-cors');
-  assert.deepEqual(one.captions, [
-    { url: VTT_EN, language: 'en', name: 'English' },
-    { url: VTT_PT, language: 'pt', name: 'Português' },
-  ]);
-  assert.equal(one.subtitle, VTT_PT); // legendas vêm do 2º servidor (JSON)
-  assert.equal(one.cacheTag, 'tap3');
+  // O MP4 1080p já vem com legenda PT-BR embutida (hardsub): não queima a VTT do 2º servidor.
+  assert.equal(one.captions, undefined);
+  assert.equal(one.subtitle, undefined);
+  assert.equal(one.cacheTag, 'tap4');
+  assert.ok(steps.some((m) => m.includes('Passando pelo protetor do TopAnimes')));
+  assert.ok(steps.some((m) => /Aguardando o protetor liberar o player… \d+s/.test(m)));
+  assert.ok(steps.some((m) => m.includes('Abrindo o player do TopAnimes')));
+  assert.ok(steps.some((m) => m.includes('Conferindo o vídeo em 1080p')));
+  assert.ok(!steps.some((m) => m.includes('plano B')));
 
   // CDN do MP4 bloqueada (403): cai pro HLS do JSON do 2º servidor, com legendas.
   mp4Blocked = true;
-  const fb = await resolveLink(EP, undefined, undefined, null);
+  const steps2 = [];
+  const fb = await resolveLink(EP, undefined, undefined, null, (m) => steps2.push(m));
   assert.equal(fb.streamUrl, HLS);
   assert.equal(fb.format, 'hls');
   assert.equal(fb.referer, F2);
   assert.equal(fb.headers.Referer, F2);
+  assert.deepEqual(fb.captions, [
+    { url: VTT_EN, language: 'en', name: 'English' },
+    { url: VTT_PT, language: 'pt', name: 'Português' },
+  ]);
   assert.equal(fb.subtitle, VTT_PT);
+  assert.equal(fb.cacheTag, 'tap4');
+  assert.ok(steps2.some((m) => m.includes('plano B')));
 });
 
 test('agentes: players do site (lista DooPlay + iframe JSON/jwplayer) cadastram sozinhos', async (t) => {

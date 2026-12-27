@@ -64,19 +64,19 @@ sealed class Queue
         OnCast?.Invoke(info);
     }
 
-    Job Prepare(QueueItem item, bool queued = false)
+    Job Prepare(QueueItem item, bool queued = false, Action<string>? progress = null)
     {
         var job = new Job(item, queued);
-        _ = Work(job);
+        _ = Work(job, progress);
         return job;
     }
 
-    async Task Work(Job job)
+    async Task Work(Job job, Action<string>? progress = null)
     {
         try
         {
             var it = job.Item;
-            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled, it.Quality, it.Engine, it.Subtitle);
+            var pr = await _enh.Prepare(it.StreamUrl, it.Referer, it.Format, job.Queued, it.Fast, it.CacheKey, () => job.Cancelled, it.Quality, it.Engine, it.Subtitle, progress);
             job.Id = pr.Id;
             if (job.Cancelled) _enh.Stop(pr.Id);
             ShowProgress(job);
@@ -159,17 +159,17 @@ sealed class Queue
         finally { lock (_gate) if (_job == job) _job = null; }
     }
 
-    public async Task PlayNow(QueueItem info)
+    public async Task PlayNow(QueueItem info, Action<string>? progress = null)
     {
         CancelAll();
-        var job = Prepare(info);
+        var job = Prepare(info, false, progress);
         try { await Play(job); }
         catch when (job.Cancelled) { }
         finally { Kick(); }
     }
 
     // Melhora e devolve o que o player do app abre, sem mexer na TV nem na fila.
-    public async Task<string?> Watch(QueueItem info)
+    public async Task<string?> Watch(QueueItem info, Action<string>? progress = null)
     {
         Job job;
         lock (_gate)
@@ -181,7 +181,7 @@ sealed class Queue
             }
             StopWatching();
             // Se o próximo da fila é o mesmo episódio, aproveita o preparo dele.
-            _job = job = _preparing is { Error: null } next && next.Item.CacheKey == info.CacheKey ? next : Prepare(info);
+            _job = job = _preparing is { Error: null } next && next.Item.CacheKey == info.CacheKey ? next : Prepare(info, false, progress);
             Error = null;
         }
         job.Queued = false;

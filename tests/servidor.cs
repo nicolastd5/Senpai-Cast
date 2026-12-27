@@ -163,6 +163,12 @@ async Task Answer(HttpListenerContext c)
 
 // Começar antes do fim: a folga, a lista completa e o pedaço que espera.
 Check(!Enhancer.CanStart(1440, 28, 10) && Enhancer.CanStart(1440, 32, 21) && !Enhancer.CanStart(1440, 60, 60) && !Enhancer.CanStart(null, 300, 10), "só começa com folga até o fim do episódio");
+{
+    using var act = ActivityLog.Begin();
+    act.Set("Analisando o link…");
+    Check(ActivityLog.Current == "Analisando o link…", "atividade aparece enquanto o pedido roda");
+}
+Check(ActivityLog.Current == null, "atividade some quando o pedido termina");
 Check(Enhancer.LivePlaylist(13.5).EndsWith("#EXTINF:5.500,\nseg00002.ts\n#EXT-X-ENDLIST\n"), "a lista já sai completa, com ponto decimal");
 {
     var enh = new Enhancer(root); var dir = Directory.CreateDirectory(Path.Combine(root, "vivo")).FullName;
@@ -222,7 +228,9 @@ Task Drive() => Task.Run(async () =>
     Check(res.IsSuccessStatusCode, "cria a senha");
     var casting = http.PostAsJsonAsync(Web + "/api/cast", new { url = Api + "/lento.mp4", enhance = true });
     await Task.Delay(400);
-    Check((await State()).GetProperty("enhancing").ValueKind == JsonValueKind.Object, "mostra a melhoria enquanto baixa");
+    var busyState = await State();
+    Check(busyState.GetProperty("enhancing").ValueKind == JsonValueKind.Object, "mostra a melhoria enquanto baixa");
+    Check(busyState.GetProperty("activity").ValueKind == JsonValueKind.String, "o estado mostra em tempo real o que está acontecendo (atividade)");
     Check((await http.PostAsJsonAsync(Web + "/api/stop", new { })).IsSuccessStatusCode && (await casting).IsSuccessStatusCode, "Parar cancela a melhoria antes de chegar à TV");
     Check((await State()).GetProperty("enhancing").ValueKind == JsonValueKind.Null, "nada continua melhorando depois de Parar");
     var pr = await http.PostAsJsonAsync(Web + "/api/sites/probe", new { url = Api + "/site/anime/z" });
@@ -343,10 +351,10 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
     var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
     Check(tapStream.StreamUrl == Api + "/ta/1080.mp4" && tapStream.Format == null && tapStream.Delivery == "DELIVERY_SERVE", "TopAnimes pega o MP4 1080p do jwplayer (a CDN exige Referer: Castor serve a TV)");
-    Check(tapStream.Referer == Api + "/ta/player?id=zu" && tapStream.Headers?["Referer"] == Api + "/ta/player?id=zu" && tapStream.Headers?["Sec-Fetch-Dest"] == "video" && tapStream.Headers?["Sec-Fetch-Mode"] == "no-cors" && tapStream.Subtitle == Api + "/ta/pt.vtt", "TopAnimes manda o Referer, o Sec-Fetch-Dest e o Sec-Fetch-Mode exigidos pela CDN, e a legenda PT-BR");
-    Check(tapStream.Captions?.Any(c => c.Language == "pt" && c.Name == "Português") == true && tapStream.Captions?.Any(c => c.Language == "en") == true, "TopAnimes traduz as legendas do JSON em códigos de idioma");
+    Check(tapStream.Referer == Api + "/ta/player?id=zu" && tapStream.Headers?["Referer"] == Api + "/ta/player?id=zu" && tapStream.Headers?["Sec-Fetch-Dest"] == "video" && tapStream.Headers?["Sec-Fetch-Mode"] == "no-cors" && tapStream.Subtitle == null && tapStream.Captions == null && tapStream.CacheTag == "tap4", "TopAnimes manda o Referer/Sec-Fetch-Mode no MP4 1080p e não duplica a legenda (o MP4 já é hardsub)");
+    Check(tapStream.Captions == null, "MP4 hardsub não leva legenda externa por cima");
     var tapFallback = await Resolvers.TopanimesStream(Api + "/ta/episodio/fallback-episodio-1/");
-    Check(tapFallback.StreamUrl == Api + "/ta/sd.m3u8" && tapFallback.Format == "hls" && tapFallback.Delivery == null && tapFallback.Headers?["Referer"] == Api + "/ta/player?id=json" && tapFallback.Subtitle == Api + "/ta/pt.vtt", "MP4 bloqueado (403) cai pro HLS do JSON, mantendo header e legenda");
+    Check(tapFallback.StreamUrl == Api + "/ta/sd.m3u8" && tapFallback.Format == "hls" && tapFallback.Delivery == null && tapFallback.Headers?["Referer"] == Api + "/ta/player?id=json" && tapFallback.Subtitle == Api + "/ta/pt.vtt" && tapFallback.Captions?.Any(c => c.Language == "pt" && c.Name == "Português") == true && tapFallback.Captions?.Any(c => c.Language == "en") == true && tapFallback.CacheTag == "tap4", "MP4 bloqueado (403) cai pro HLS do JSON, mantendo header e legenda PT-BR/EN (só o HLS leva legendas)");
 
     // Agente players com o mesmo "protetor": aprova o site e resolve pelo player.php.
     var ptStore = new SiteStore();

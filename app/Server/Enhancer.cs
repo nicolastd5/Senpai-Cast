@@ -295,7 +295,7 @@ sealed partial class Enhancer
         return null;
     }
 
-    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null, int quality = 1080, string? engine = null, string? subtitleUrl = null)
+    public async Task<PrepareResult> Prepare(string sourceUrl, string? referer = null, string? format = null, bool queued = false, bool fast = false, string? cacheKey = null, Func<bool>? cancelled = null, int quality = 1080, string? engine = null, string? subtitleUrl = null, Action<string>? progress = null)
     {
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         if (cacheKey != null)
@@ -304,6 +304,7 @@ sealed partial class Enhancer
             var meta = ReadMeta(dir);
             if (meta != null)
             {
+                progress?.Invoke("Usando a cópia já melhorada…");
                 double? height = meta.Value.TryGetProperty("height", out var hh) && hh.ValueKind == JsonValueKind.Number ? hh.GetDouble() : null;
                 if (height == null && meta.Value.TryGetProperty("mode", out var mm)) height = mm.GetString() switch { "A" => 1080, "B" => 720, "C" => 480, _ => null };
                 var mode = Label(height, fast, quality, engine);
@@ -314,11 +315,13 @@ sealed partial class Enhancer
                 return new PrepareResult(id, session, ready, ready);
             }
         }
+        progress?.Invoke("Analisando o vídeo…");
         var hls = format == "hls" || Regex.IsMatch(sourceUrl, @"\.m3u8($|\?)", RegexOptions.IgnoreCase);
         var input = hls ? await BestVariant(sourceUrl, referer) : sourceUrl;
         string? sourceTmp = null;
         if (!hls && Regex.IsMatch(input, @"^https?:", RegexOptions.IgnoreCase))
         {
+            progress?.Invoke("Baixando o vídeo da fonte…");
             sourceTmp = await DownloadSource(input, referer);
             if (sourceTmp == null) throw new Exception("Não consegui baixar o vídeo da fonte. Tente de novo.");
             input = sourceTmp;
@@ -330,6 +333,7 @@ sealed partial class Enhancer
         try
         {
             Check();
+            progress?.Invoke("Analisando o vídeo…");
             info = await Probe(input, referer, hls);
             mode2 = Label(info.Lines, fast, quality, engine);
             await Encoder();
@@ -342,6 +346,7 @@ sealed partial class Enhancer
             if (info.Subtitle != null && await ExtractSubtitles(input, referer, hls, dir2, info.Subtitle.Value)) burn = ",subtitles=subs.ass:fontsdir=.";
             else if (subtitleUrl != null && await DownloadSubtitle(subtitleUrl, dir2)) burn = ",subtitles=subs.ass:fontsdir=."; // legenda externa do site (WebVTT)
             Check();
+            progress?.Invoke(""); // a partir daqui a barra de progresso da melhoria assume
             if (hls && engine == "esrgan") // leva horas: guarda a fonte antes que o link do site vença
             {
                 sourceTmp = Path.Combine(Path.GetTempPath(), $"senpaicast-src-{Guid.NewGuid():N}.mkv");

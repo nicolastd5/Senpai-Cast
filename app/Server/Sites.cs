@@ -151,7 +151,7 @@ static class SiteAgents
     static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
     static readonly Regex BloggerFrame = new(@"<iframe[^>]*src=[""']([^""']*blogger\.com/video\.g[^""']*)[""']", RegexOptions.IgnoreCase);
 
-    public static async Task<ProbeResult> Probe(string url, SiteStore sites)
+    public static async Task<ProbeResult> Probe(string url, SiteStore sites, Action<string>? progress = null)
     {
         var report = new List<AgentVerdict>();
         var u = new Uri(url);
@@ -231,7 +231,7 @@ static class SiteAgents
                 // Episódios antigos às vezes saem do ar: testa o 1º, o último e o do meio.
                 var samples = epLike ? new[] { url } : new[] { listed[0].Id, listed[^1].Id, listed[listed.Count / 2].Id }.Distinct().ToArray();
                 string? stream = null;
-                foreach (var sampleEp in samples) { stream = await Resolvers.EmbedStreamFromPage(sampleEp, verify: true); if (stream != null) break; }
+                foreach (var sampleEp in samples) { stream = await Resolvers.EmbedStreamFromPage(sampleEp, verify: true, progress); if (stream != null) break; }
                 if (stream == null) throw new Exception(epLike
                     ? "Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar)."
                     : "Achei a lista de episódios, mas nenhum vídeo de amostra abriu (bloqueado ou fora do ar).");

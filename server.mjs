@@ -565,10 +565,27 @@ function topanimesCookieJar() {
   };
 }
 
+// Mensagem do que está acontecendo em cada pedido em andamento (resolvedor,
+// protetor, preparo). A UI lê em /api/state e mostra em tempo real.
+const activities = new Map();
+let nextActivity = 1;
+function beginActivity() {
+  const id = nextActivity++;
+  return {
+    set(text) { if (text) activities.set(id, { text, at: Date.now() }); else activities.delete(id); },
+    done() { activities.delete(id); },
+  };
+}
+function currentActivity() {
+  let best = null;
+  for (const a of activities.values()) if (!best || a.at > best.at) best = a;
+  return best?.text ?? null;
+}
+
 // Passa pelo "protetor" de um servidor: emite o link (admin-ajax), segue a
 // página "Preparando player..." (destination/bridge.php), espera o timer do
 // topanimeshd.php (425 + wait) e devolve a URL do player.php.
-async function protectorProtect(epUrl, access, num) {
+async function protectorProtect(epUrl, access, num, progress = null) {
   const jar = topanimesCookieJar();
   try {
     const origin = new URL(epUrl).origin;
@@ -624,8 +641,10 @@ async function protectorProtect(epUrl, access, num) {
       const data = await res.json().catch(() => null);
       if (res.ok && data?.ok && typeof data?.proplayer === 'string' && /^https?:\/\//i.test(data.proplayer)) return data.proplayer;
       const wait = Number(data?.wait);
-      if (res.status === 425 && wait > 0) await sleep(Math.min(wait, 5) * 1000);
-      else return null;
+      if (res.status === 425 && wait > 0) {
+        progress?.(`Aguardando o protetor liberar o player… ${Math.max(1, Math.round(wait))}s`);
+        await sleep(Math.min(wait, 5) * 1000);
+      } else return null;
     }
     return null;
   } catch { return null; }
@@ -718,7 +737,8 @@ async function topanimesReachable(url, playerPage) {
   } catch { return false; }
 }
 
-async function topanimesStream(epUrl) {
+async function topanimesStream(epUrl, progress = null) {
+  progress?.('Abrindo a página do episódio no TopAnimes…');
   const html = await fetchHtml(epUrl, { name: 'O TopAnimes' });
   let hls = null, mp4 = null;
   const captions = [], capSeen = new Set();
@@ -745,8 +765,10 @@ async function topanimesStream(epUrl) {
   const players = [];
   const access = protectorAccess(html, epUrl);
   if (access) {
+    progress?.('Passando pelo protetor do TopAnimes…');
     // O timer do protetor é ~30s por servidor: emite e espera todos em paralelo.
-    const pages = await Promise.all(access.nums.map((num) => protectorProtect(epUrl, access, num)));
+    const pages = await Promise.all(access.nums.map((num) => protectorProtect(epUrl, access, num, progress)));
+    progress?.('Abrindo o player do TopAnimes…');
     const replies = await Promise.all(pages.filter(Boolean).map((p) => protectorPlayerReply(p)));
     for (const r of replies) if (r) players.push(r);
   } else {
@@ -763,13 +785,21 @@ async function topanimesStream(epUrl) {
   for (const { url, referer, reply } of players) {
     if (takeJson(reply, url)) continue;
     if (mp4) continue;
-    for (const v of topanimesPlayerVideos(reply))
+    for (const v of topanimesPlayerVideos(reply)) {
+      progress?.(`Conferindo o vídeo${v.label ? ` em ${v.label}` : ''}…`);
       if (await topanimesReachable(v.url, referer)) { mp4 = { streamUrl: v.url, referer }; break; }
+    }
   }
   const pt = captions.find((c) => c.language === 'pt');
-  const extra = { captions: captions.length ? captions : undefined, subtitle: pt?.url, cacheTag: 'tap3' };
-  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors' }, ...extra };
-  if (hls) return { ...hls, headers: { Referer: hls.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors' }, ...extra };
+  const headers = { 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors' };
+  // O MP4 1080p do 1º servidor já vem com legenda PT-BR embutida (hardsub):
+  // queimar a VTT do 2º servidor por cima duplicaria a legenda. Ela vale só
+  // pro HLS do 2º servidor, que é o vídeo cru. tap4 invalida o cache antigo.
+  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, ...headers }, cacheTag: 'tap4' };
+  if (hls) {
+    progress?.('O MP4 não abriu; usando o HLS (plano B)…');
+    return { ...hls, headers: { Referer: hls.referer, ...headers }, captions: captions.length ? captions : undefined, subtitle: pt?.url, cacheTag: 'tap4' };
+  }
   throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
 }
 
@@ -1008,7 +1038,8 @@ export function qualityRank(label, url) {
 // 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
 // rotulada (MP4 na frente em empate) e conferimos com Range + Referer da
 // página do player (a CDN pode exigi-lo; sem ele a TV precisa do relay).
-export async function embedStream(epUrl, verify) {
+export async function embedStream(epUrl, verify, progress = null) {
+  progress?.('Abrindo a página do episódio…');
   const page = await fetchHtml(epUrl, { name: 'O site' });
   const candidates = [];
   const captions = [];
@@ -1048,13 +1079,16 @@ export async function embedStream(epUrl, verify) {
   // protetor (admin-ajax → bridge → timer → player.php) revela os iframes.
   const access = protectorAccess(page, epUrl);
   if (access) {
-    const pages = await Promise.all(access.nums.map((num) => protectorProtect(epUrl, access, num)));
+    progress?.('Passando pelo protetor do site…');
+    const pages = await Promise.all(access.nums.map((num) => protectorProtect(epUrl, access, num, progress)));
+    progress?.('Abrindo os players do site…');
     const players = await Promise.all(pages.filter(Boolean).map((p) => protectorPlayerReply(p)));
     for (const pl of players) {
       if (!pl) continue;
       await consumeReply(pl.url, pl.reply, pl.referer, pl.referer);
     }
   }
+  if (iframeSrcs(page, epUrl).length) progress?.('Abrindo os players do site…');
   for (const frame of iframeSrcs(page, epUrl).slice(0, 8)) {
     let reply = null;
     try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch {}
@@ -1075,8 +1109,8 @@ export async function embedStream(epUrl, verify) {
   return null;
 }
 
-export async function embedStreamFromPage(epUrl, verify) {
-  return (await embedStream(epUrl, verify))?.url ?? null;
+export async function embedStreamFromPage(epUrl, verify, progress = null) {
+  return (await embedStream(epUrl, verify, progress))?.url ?? null;
 }
 
 async function embedEpisodes(pageUrl) {
@@ -1226,7 +1260,7 @@ function siteName(html, host) {
   return (html.match(/<meta property="og:site_name" content="([^"]*)"/) || [])[1]?.trim() || host;
 }
 
-export async function probeSite(url, sites) {
+export async function probeSite(url, sites, progress = null) {
   const report = [];
   const u = new URL(url);
   const host = normalHost(u.hostname);
@@ -1291,7 +1325,7 @@ export async function probeSite(url, sites) {
       // Episódios antigos às vezes saem do ar: testa o 1º, o último e o do meio.
       const samples = epLike ? [url] : [...new Set([listed[0].id, listed.at(-1).id, listed[Math.floor(listed.length / 2)].id])];
       let stream = null;
-      for (const sampleEp of samples) { stream = await embedStreamFromPage(sampleEp, true); if (stream) break; }
+      for (const sampleEp of samples) { stream = await embedStreamFromPage(sampleEp, true, progress); if (stream) break; }
       if (!stream) throw new Error(epLike
         ? 'Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar).'
         : 'Achei a lista de episódios, mas nenhum vídeo de amostra abriu (bloqueado ou fora do ar).');
@@ -1663,12 +1697,13 @@ export class Enhancer {
     } catch {}
     return null;
   }
-  async prepare(sourceUrl, { referer, format, queued, fast, quality = 1080, engine, cacheKey, cancelled, subtitle } = {}) {
+  async prepare(sourceUrl, { referer, format, queued, fast, quality = 1080, engine, cacheKey, cancelled, subtitle, progress = null } = {}) {
     const id = randomBytes(8).toString('hex');
     if (cacheKey) {
       const dir = path.join(this.cacheDir, cacheKey);
       const meta = this.readMeta(dir);
       if (meta) {
+        progress?.('Usando a cópia já melhorada…');
         // Caches antigos guardavam o modo como letra (A/B/C); converte pra altura.
         const height = meta.height ?? { A: 1080, B: 720, C: 480 }[meta.mode];
         const mode = this.label(height, fast, quality, engine);
@@ -1679,10 +1714,12 @@ export class Enhancer {
         return { id, session, started: done, done };
       }
     }
+    progress?.('Analisando o vídeo…');
     const hls = format === 'hls' || /\.m3u8($|\?)/i.test(sourceUrl);
     let input = hls ? await this.bestVariant(sourceUrl, referer) : sourceUrl;
     let sourceTmp = null;
     if (!hls && /^https?:/i.test(input)) {
+      progress?.('Baixando o vídeo da fonte…');
       sourceTmp = await this.downloadSource(input, referer);
       if (!sourceTmp) throw new Error('Não consegui baixar o vídeo da fonte. Tente de novo.');
       input = sourceTmp;
@@ -1694,6 +1731,7 @@ export class Enhancer {
     let mode;
     try {
       check();
+      progress?.('Analisando o vídeo…');
       const info = await this.probe(input, referer, hls);
       ({ duration, height, lines, fps, matrix } = info);
       mode = this.label(lines ?? height, fast, quality, engine);
@@ -1707,6 +1745,7 @@ export class Enhancer {
       if (info.subtitle != null && await this.extractSubtitles(input, referer, hls, dir, info.subtitle)) burn = ',subtitles=subs.ass:fontsdir=.';
       else if (subtitle && await this.downloadSubtitle(subtitle, dir)) burn = ',subtitles=subs.ass:fontsdir=.'; // legenda externa do site (WebVTT)
       check();
+      progress?.(''); // a partir daqui a barra de progresso da melhoria assume
       if (hls && engine === 'esrgan') { // leva horas: guarda a fonte antes que o link do site vença
         sourceTmp = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.mkv`);
         const { code, err } = await run(this.ffmpeg, ['-loglevel', 'error', '-nostdin', ...options, '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-y', sourceTmp], { onProc: (p) => { session.proc = p; } });
@@ -1959,22 +1998,28 @@ export class LocalEnhancer {
 // ---------- Fila de episódios ----------
 // Resolve um link (com episódio opcional) na URL de stream + metadados. Sem
 // episódio numa página de anime, devolve a lista pra escolher.
-export async function resolveLink(link, episode, audio, sites = null) {
+export async function resolveLink(link, episode, audio, sites = null, progress = null) {
+  const step = (text) => progress?.(text);
   const animeId = animefireAnimeId(link);
   const wp = wpSite(link, sites);
   const ifp = ifProject(link);
   if (animeId) {
-    if (episode === undefined) return { choose: await animefireEpisodes(animeId) };
+    if (episode === undefined) { step('Buscando os episódios no AnimeFire…'); return { choose: await animefireEpisodes(animeId) }; }
     if (typeof episode !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(episode)) throw new HttpError(400, 'Episódio inválido.');
+    step('Buscando o vídeo no AnimeFire…');
     return { streamUrl: await animefireStream(episode, audio), referer: 'https://animefire.one/', format: 'hls' };
   } else if (wp?.type === 'anime') {
+    step(`Buscando os episódios no ${wp.site.name}…`);
     if (episode === undefined) return { choose: await wpEpisodes(wp.site, link) };
     const epUrl = wpEpisodeUrl(episode, sites);
     if (!epUrl) throw new HttpError(400, 'Episódio inválido.');
+    step(`Buscando o vídeo no ${wp.site.name}…`);
     return { streamUrl: await wpStream(wp.site, epUrl), delivery: 'DELIVERY_SERVE', referer: epUrl };
   } else if (wp?.type === 'episode') {
+    step(`Buscando o vídeo no ${wp.site.name}…`);
     return { streamUrl: await wpStream(wp.site, link), delivery: 'DELIVERY_SERVE', referer: link };
   } else if (ifp) {
+    step('Buscando no Infinite Fansub…');
     if (episode === undefined) return { choose: await ifEpisodes(link) };
     const odUrl = ifEpisodeUrl(episode);
     if (!odUrl) throw new HttpError(400, 'Episódio inválido.');
@@ -1982,27 +2027,33 @@ export async function resolveLink(link, episode, audio, sites = null) {
   }
   const tap = topanimesKind(link);
   if (tap === 'anime') {
+    step('Buscando os episódios no TopAnimes…');
     if (episode === undefined) return { choose: await topanimesEpisodes(link) };
     const tapEp = parseLink(episode);
     if (!tapEp || topanimesKind(tapEp) !== 'episode') throw new HttpError(400, 'Episódio inválido.');
-    return await topanimesStream(tapEp);
+    return await topanimesStream(tapEp, progress);
   }
-  if (tap === 'episode') return await topanimesStream(link);
+  if (tap === 'episode') return await topanimesStream(link, progress);
   const ad = animesdigitalKind(link);
   if (ad === 'anime') {
+    step('Buscando os episódios no AnimesDigital…');
     if (episode === undefined) return { choose: await animesdigitalEpisodes(link) };
     const adEp = parseLink(episode);
     if (!adEp || animesdigitalKind(adEp) !== 'episode') throw new HttpError(400, 'Episódio inválido.');
+    step('Buscando o vídeo no AnimesDigital…');
     return { streamUrl: await animesdigitalStream(adEp), delivery: 'DELIVERY_SERVE', referer: adEp };
   }
-  if (ad === 'episode') return { streamUrl: await animesdigitalStream(link), delivery: 'DELIVERY_SERVE', referer: link };
+  if (ad === 'episode') {
+    step('Buscando o vídeo no AnimesDigital…');
+    return { streamUrl: await animesdigitalStream(link), delivery: 'DELIVERY_SERVE', referer: link };
+  }
   const learned = sites?.forHost(new URL(link).hostname);
   if (learned?.kind === 'players') {
     const epLink = episode !== undefined ? parseLink(episode) : null;
     if (episode !== undefined && (!epLink || normalHost(new URL(epLink).hostname) !== learned.host)) throw new HttpError(400, 'Episódio inválido.');
-    if (!epLink && !isEpisodeLikeUrl(link)) return { choose: await embedEpisodes(link) };
+    if (!epLink && !isEpisodeLikeUrl(link)) { step('Buscando os episódios…'); return { choose: await embedEpisodes(link) }; }
     const page = epLink ?? link;
-    const found = await embedStream(page, true);
+    const found = await embedStream(page, true, progress);
     if (!found) throw new Error('Não achei um vídeo tocável neste episódio.');
     // CDN que exige o Referer da página do player ou googlevideo preso ao IP:
     // o Castor serve a TV com os headers, e as legendas vão junto.
@@ -2032,9 +2083,10 @@ export async function resolveLink(link, episode, audio, sites = null) {
   if (!streamUrl && sites) {
     // Site desconhecido: os agentes avaliam na hora. Aprovando o acesso aos
     // episódios, o site entra na lista e o link resolve como os nativos.
+    step('Avaliando o site novo com os agentes…');
     try {
       const probe = await probeSite(link, sites);
-      if (probe.ok && sites.forHost(host)) return resolveLink(link, episode, audio, sites);
+      if (probe.ok && sites.forHost(host)) return resolveLink(link, episode, audio, sites, progress);
     } catch {}
   }
   return { streamUrl };
@@ -2078,7 +2130,7 @@ export class Queue {
     this.onCast?.(info);
   }
   // Começa um preparo do qual dá para desistir em qualquer etapa (baixando, lendo ou gravando).
-  prepare(item, queued = false) {
+  prepare(item, queued = false, progress = null) {
     const job = { item, queued, cancelled: false, id: null, session: null, error: null };
     job.started = new Promise((resolve) => { job.start = resolve; });
     job.done = new Promise((resolve, reject) => {
@@ -2087,7 +2139,9 @@ export class Queue {
         if (job.id) this.enhancer.stop(job.id);
         reject(new Error('Cancelado.'));
       };
-      this.enhancer.prepare(item.streamUrl, { referer: item.referer, format: item.format, queued, fast: item.fast, quality: item.quality, engine: item.engine, cacheKey: item.cacheKey, subtitle: item.subtitle, cancelled: () => job.cancelled })
+      const opts = { referer: item.referer, format: item.format, queued, fast: item.fast, quality: item.quality, engine: item.engine, cacheKey: item.cacheKey, subtitle: item.subtitle, cancelled: () => job.cancelled };
+      if (progress) opts.progress = progress;
+      this.enhancer.prepare(item.streamUrl, opts)
         .then(({ id, started, done }) => {
           job.id = id;
           started?.then(job.start, () => {});
@@ -2134,15 +2188,15 @@ export class Queue {
       if (job.cancelled && this.castor.cast?.enhanceId === session.id) await this.castor.control('stop');
     } finally { if (this.job === job) this.job = null; }
   }
-  async playNow(info) {
+  async playNow(info, progress = null) {
     this.cancelAll();
-    const job = this.prepare(info);
+    const job = this.prepare(info, false, progress);
     try { await this.play(job); }
     catch (e) { if (!job.cancelled) throw e; }
     finally { this.kick(); }
   }
   // Melhora e devolve o que o player do app abre, sem mexer na TV nem na fila.
-  async watch(info) {
+  async watch(info, progress = null) {
     if (this.job) {
       if (this.job === this.preparing) this.preparing = null;
       this.job.cancel();
@@ -2150,7 +2204,7 @@ export class Queue {
     this.stopWatching();
     // Se o próximo da fila é o mesmo episódio, aproveita o preparo dele.
     const next = this.preparing;
-    const job = next && !next.error && next.item.cacheKey === info.cacheKey ? next : this.prepare(info);
+    const job = next && !next.error && next.item.cacheKey === info.cacheKey ? next : this.prepare(info, false, progress);
     this.job = job;
     this.error = null;
     job.queued = false;
@@ -2375,7 +2429,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const finishing = onTv?.phase === 'transcoding' ? { progress: onTv.progress, ready: enhancer.ready(onTv) } : null; // a TV já passa, o resto ainda melhora
         const enhancing = main ? { progress: main.progress, mode: main.mode, eta: eta(main) } : queue?.job ? { progress: 0, mode: null } : null;
         const pending = queue?.pending ? { title: queue.pending.info.title ?? null, number: queue.pending.info.number ?? null } : null;
-        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, finishing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, hardware: enhancer?.hardware ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, sites: sites.publicList(), lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
+        return send(200, JSON.stringify({ tv: castor.device?.name ?? null, cast: castor.cast, enhancing, finishing, queue: queue ? queue.status() : [], queueError: queue?.error ?? null, activity: currentActivity(), hardware: enhancer?.hardware ?? null, autoPlay: queue ? queue.autoPlay : true, pending, cache: enhancer ? enhancer.cacheInfo() : { count: 0, bytes: 0 }, local: local ? local.status() : null, history: history.items, sites: sites.publicList(), lastLink: history.lastLink, phoneUrl: `http://${lanAddress()}:${PORT}` }));
       }
       if (req.method === 'GET' && url === '/api/local/list') {
         if (!auth.valid(req)) return send(200, JSON.stringify({ login: true }));
@@ -2401,11 +2455,16 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
         history.link(link);
-        const resolved = await resolveLink(link, body.episode, body.audio, sites);
-        if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
-        if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-        queue.add(queueItem(link, body, resolved, true));
-        return send(200, JSON.stringify({ ok: true, queued: true }));
+        const act = beginActivity();
+        try {
+          act.set('Analisando o link…');
+          const resolved = await resolveLink(link, body.episode, body.audio, sites, act.set);
+          if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
+          if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
+          act.set('Colocando na fila…');
+          queue.add(queueItem(link, body, resolved, true));
+          return send(200, JSON.stringify({ ok: true, queued: true }));
+        } finally { act.done(); }
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
       if (url === '/api/queue/remove') { queue?.remove(Number(body.index)); return send(200, JSON.stringify({ ok: true })); }
@@ -2442,27 +2501,36 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         const link = parseLink(body.url);
         if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
         history.link(link);
-        const resolved = await resolveLink(link, body.episode, body.audio, sites);
-        if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
-        const { streamUrl, delivery, headers, captions } = resolved;
-        if (body.enhance || action === 'watch') {
-          if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
-          if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-          const item = queueItem(link, body, resolved, action === 'cast');
-          if (action === 'watch') return send(200, JSON.stringify({ ok: true, file: await queue.watch(item), mode: item.mode ?? null }));
-          await queue.playNow(item);
-        } else {
-          queue?.cancelAll();
-          enhancer?.stop();
-          if (streamUrl) {
-            const opts = { ...(delivery ? { delivery } : {}), ...(headers ? { headers } : {}), ...(captions?.length ? { captions } : {}) };
-            if (Object.keys(opts).length) await castor.start(link, streamUrl, opts);
-            else await castor.start(link, streamUrl);
+        const act = beginActivity();
+        try {
+          act.set('Analisando o link…');
+          const resolved = await resolveLink(link, body.episode, body.audio, sites, act.set);
+          if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
+          const { streamUrl, delivery, headers, captions } = resolved;
+          if (body.enhance || action === 'watch') {
+            if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
+            if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
+            const item = queueItem(link, body, resolved, action === 'cast');
+            if (action === 'watch') {
+              act.set('Preparando o vídeo para assistir no PC…');
+              return send(200, JSON.stringify({ ok: true, file: await queue.watch(item, act.set), mode: item.mode ?? null }));
+            }
+            act.set('Preparando o vídeo para a TV…');
+            await queue.playNow(item, act.set);
           } else {
-            await castor.start(link);
+            queue?.cancelAll();
+            enhancer?.stop();
+            act.set('Enviando o vídeo para a TV…');
+            if (streamUrl) {
+              const opts = { ...(delivery ? { delivery } : {}), ...(headers ? { headers } : {}), ...(captions?.length ? { captions } : {}) };
+              if (Object.keys(opts).length) await castor.start(link, streamUrl, opts);
+              else await castor.start(link, streamUrl);
+            } else {
+              await castor.start(link);
+            }
+            history.record({ link, episode: body.episode, title: body.title, number: body.number, enhance: false, fast: false, audio: body.audio ?? null });
           }
-          history.record({ link, episode: body.episode, title: body.title, number: body.number, enhance: false, fast: false, audio: body.audio ?? null });
-        }
+        } finally { act.done(); }
       } else if (action === 'seek') {
         const c = castor.cast;
         let position = Number(body.position);
