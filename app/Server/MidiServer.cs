@@ -36,6 +36,7 @@ sealed class MidiServer
         _history = new History(Path.Combine(root, "history.json"));
         _sites = new SiteStore(Path.Combine(root, "sites.json"));
         Resolvers.Sites = _sites;
+        Resolvers.ProxyBase = $"http://127.0.0.1:{port}";
         _castor = new Castor(castorApi);
         _enh = new Enhancer(root, port);
         _castor.Enhancer = _enh;
@@ -143,6 +144,21 @@ sealed class MidiServer
             try { data = await _enh.Serve(id, name, ctx.RequestAborted); } catch (OperationCanceledException) { return Results.Empty; }
             if (data == null) return Results.NotFound();
             return Results.Bytes(data, name == "ready" ? "application/json" : name.EndsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t");
+        });
+
+        // Playlist/legenda do Dailymotion servidas pelo próprio PC (o Castor e o
+        // ffmpeg não conseguem buscar o master direto no cdndirector).
+        app.MapGet("/api/dm/playlist/{id}", async (string id, HttpContext ctx) =>
+        {
+            if (!IsLocalSocket(ctx) || !Regex.IsMatch(id, @"^[A-Za-z0-9]+\z")) return Results.NotFound();
+            var text = await Resolvers.DailymotionPlaylist(id);
+            return text == null ? Results.NotFound() : Results.Content(text, "application/vnd.apple.mpegurl");
+        });
+        app.MapGet("/api/dm/subtitle/{token}", async (string token, HttpContext ctx) =>
+        {
+            if (!IsLocalSocket(ctx) || !Regex.IsMatch(token, @"^[a-f0-9]{16}\z")) return Results.NotFound();
+            var text = await Resolvers.DailymotionSubtitle(token);
+            return text == null ? Results.NotFound() : Results.Content(text, "text/vtt; charset=utf-8");
         });
 
         app.MapGet("/api/state", (HttpContext ctx) =>

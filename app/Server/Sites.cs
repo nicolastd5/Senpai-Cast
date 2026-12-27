@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -39,6 +40,18 @@ sealed class SiteStore
     static readonly SiteEntry[] Seed =
     {
         new() { Host = "gogoanime.by", Name = "Gogoanime", Kind = "players", Origin = "https://gogoanime.by", Sample = "https://gogoanime.by/category/remonster/", Episodes = 10, Langs = new() { "en" } },
+        new() { Host = "animesdrive.cloud", Name = "AnimesDrive", Kind = "players", Origin = "https://animesdrive.cloud", Sample = "https://animesdrive.cloud/anime/black-clover", Episodes = 171, Langs = new() { "pt-BR" } },
+        new() { Host = "animeq.cloud", Name = "AnimeQ", Kind = "players", Origin = "https://animeq.cloud", Sample = "https://animeq.cloud/anime/one-piece", Episodes = 1193, Langs = new() { "pt-BR" } },
+        new() { Host = "anitaku.io", Name = "Anitaku", Kind = "players", Origin = "https://anitaku.io", Sample = "https://anitaku.io/series/black-clover-season-2/", Episodes = 14, Langs = new() { "en" } },
+        new() { Host = "luciferdonghua.in", Name = "Lucifer Donghua", Kind = "players", Origin = "https://luciferdonghua.in", Sample = "https://luciferdonghua.in/anime/lingwu-continent-2024/", Episodes = 239, Langs = new() { "en" } },
+        new() { Host = "misterdonghua.com", Name = "Mister Donghua", Kind = "players", Origin = "https://misterdonghua.com", Sample = "https://misterdonghua.com/anime/one-slash-to-the-heavens-gu-an-2026/", Episodes = 23, Langs = new() { "en" } },
+        new() { Host = "animexin.dev", Name = "AnimeXin", Kind = "players", Origin = "https://animexin.dev", Sample = "https://animexin.dev/anime/supreme-god-emperor/", Episodes = 658, Langs = new() { "en" } },
+        new() { Host = "donghuastream.org", Name = "DonghuaStream", Kind = "players", Origin = "https://donghuastream.org", Sample = "https://donghuastream.org/anime/slay-the-gods-season-2/", Episodes = 15, Langs = new() { "pt-BR", "en" } },
+        new() { Host = "donghuanation.com", Name = "DonghuaNation", Kind = "players", Origin = "https://donghuanation.com", Sample = "https://donghuanation.com/anime/absolute-resonance", Episodes = 3, Langs = new() { "en" } },
+        new() { Host = "animekhor.org", Name = "AnimeKhor", Kind = "players", Origin = "https://animekhor.org", Sample = "https://animekhor.org/anime/great-journey-of-teenagers-season-4/", Episodes = 24, Langs = new() { "en" } },
+        new() { Host = "chikianimation.com", Name = "ChikiAnimation", Kind = "players", Origin = "https://chikianimation.com", Sample = "https://chikianimation.com/anime/protagonist-system-i-become-a-big-shot-in-ancient-times/", Episodes = 55, Langs = new() { "en" } },
+        new() { Host = "anime4i.com", Name = "Anime4i", Kind = "players", Origin = "https://anime4i.com", Sample = "https://anime4i.com/anime/absolute-resonance", Episodes = 4, Langs = new() { "en" } },
+        new() { Host = "lmanime.com", Name = "LMANIME", Kind = "players", Origin = "https://lmanime.com", Sample = "https://lmanime.com/soul-land-douluo-dalu-season-2-temporary/", Episodes = 136, Langs = new() { "en" } },
     };
 
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never, WriteIndented = true };
@@ -251,7 +264,7 @@ static class SiteAgents
     static string SiteName(string html, string host)
     {
         var m = Regex.Match(html, @"<meta property=""og:site_name"" content=""([^""]*)""");
-        var name = m.Groups[1].Value.Trim();
+        var name = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
         return name.Length > 0 ? name : host;
     }
 

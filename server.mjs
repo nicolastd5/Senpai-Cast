@@ -915,13 +915,62 @@ export function iframeSrcs(html, pageUrl) {
     seen.add(u.href);
     list.push(u.href);
   };
-  for (const m of html.matchAll(/<iframe[^>]*src=["']([^"']+)["']/gi)) push(m[1]);
+  for (const m of html.matchAll(/<iframe\b[^>]*>/gi)) {
+    const tag = m[0];
+    for (const a of tag.matchAll(/\b(?:src|data-src|data-litespeed-src)=["']([^"']+)["']/gi)) push(a[1]);
+    // Temas com iframe preguiçoso em base64 (animestream): data-csg="<base64 do iframe>".
+    const csg = /\bdata-csg=["']([^"']+)["']/i.exec(tag)?.[1];
+    if (csg) {
+      try {
+        const dec = Buffer.from(csg.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+        const inner = /<iframe[^>]*\b(?:src|data-src)=["']([^"']+)["']/i.exec(dec)?.[1];
+        if (inner) push(inner);
+      } catch {}
+    }
+  }
   // Temas WordPress (Gogoanime &c.): os players ficam em data-src, não em iframe.
   for (const m of html.matchAll(/<[^>]*\bplayer-type-link\b[^>]*>/gi)) {
     const src = /data-src=["']([^"']+)["']/i.exec(m[0])?.[1];
     if (src) push(src);
   }
   return list;
+}
+
+// Dailymotion: sites (donghua em geral) põem o player num iframe geo.dailymotion.com
+// (?video=ID), num <script data-video="ID"> ou num iframe com data-player-config-url.
+export function dailymotionIds(html, pageUrl = 'https://example.com/') {
+  const ids = [];
+  const seen = new Set();
+  const add = (id) => {
+    const v = String(id ?? '').trim();
+    if (/^[A-Za-z0-9]{4,}$/.test(v) && !seen.has(v)) { seen.add(v); ids.push(v); }
+  };
+  const scan = (text) => {
+    const decoded = String(text ?? '').replace(/&amp;/g, '&').replace(/&#038;/g, '&');
+    for (const m of decoded.matchAll(/(?:geo\.)?dailymotion\.com\/player\/[\w.-]+\.html\?[^"'\s<>]*?\bvideo=([A-Za-z0-9]+)/gi)) add(m[1]);
+    for (const m of decoded.matchAll(/dailymotion\.com\/embed\/video\/([A-Za-z0-9]+)/gi)) add(m[1]);
+    for (const m of decoded.matchAll(/<script\b[^>]*dailymotion[^>]*>/gi)) {
+      const v = /\bdata-video=["']([A-Za-z0-9]+)["']/i.exec(m[0])?.[1];
+      add(v);
+    }
+    for (const m of decoded.matchAll(/\bdata-csg=["']([^"']+)["']/gi)) {
+      try { scan(Buffer.from(m[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')); } catch {}
+    }
+  };
+  scan(html);
+  return ids;
+}
+
+export function dailymotionConfigUrls(html, pageUrl) {
+  const urls = [];
+  const seen = new Set();
+  for (const m of html.matchAll(/<iframe\b[^>]*\bdata-player-config-url=["']([^"']+)["']/gi)) {
+    try {
+      const u = new URL(m[1].replace(/&amp;/g, '&'), pageUrl).href;
+      if (!seen.has(u)) { seen.add(u); urls.push(u); }
+    } catch {}
+  }
+  return urls;
 }
 
 const isMediaUrl = (s) => /^https?:\/\//i.test(s) && (/\.(m3u8|mp4)(\?|$)/i.test(s) || /googlevideo\.com\/videoplayback/i.test(s));
@@ -1033,6 +1082,94 @@ export function qualityRank(label, url) {
   return rank;
 }
 
+// ---------- Dailymotion (players geo.dailymotion.com dos sites de donghua) ----------
+// O manifesto master (cdndirector.dailymotion.com) é barrado pra Node/ffmpeg
+// (Cloudflare por TLS), mas abre no curl; as variantes/faixas em dmcdn.net
+// abrem normalmente. Então buscamos o master pelo curl e servimos em
+// /api/dm/<id>.m3u8 no próprio PC (o Castor e o ffmpeg leem do localhost).
+const DM_PLAYLISTS = new Map();
+const DM_SUBS = new Map();
+let proxyBase = `http://127.0.0.1:${PORT}`;
+export function setProxyBase(base) { proxyBase = String(base).replace(/\/$/, ''); }
+
+async function curlText(url, referer) {
+  return await new Promise((resolve, reject) => {
+    const args = ['-sS', '--max-time', '20', '-A', BROWSER_UA];
+    if (referer) args.push('-e', referer);
+    args.push(url);
+    const p = spawn('curl', args);
+    let out = '', err = '';
+    const timer = setTimeout(() => { try { p.kill(); } catch {} reject(new Error('curl demorou demais.')); }, 25_000);
+    p.stdout.on('data', (d) => { out += d; });
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve(out) : reject(new Error(err.trim() || `curl saiu com ${code}.`)); });
+  });
+}
+
+export async function dailymotionMeta(id) {
+  if (!/^[A-Za-z0-9]+$/.test(id)) return null;
+  try {
+    const txt = await fetchHtml(`https://www.dailymotion.com/player/metadata/video/${id}`, { name: 'O Dailymotion', accept: 'application/json', timeoutMs: 15_000 });
+    return JSON.parse(txt);
+  } catch { return null; }
+}
+
+export async function dailymotionPlaylist(id) {
+  if (!/^[A-Za-z0-9]+$/.test(id)) return null;
+  const hit = DM_PLAYLISTS.get(id);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.text;
+  const meta = await dailymotionMeta(id);
+  const master = meta?.qualities?.auto?.[0]?.url ?? meta?.qualities?.auto?.url;
+  if (typeof master !== 'string' || !/^https?:\/\//i.test(master)) return null;
+  try {
+    const text = await curlText(master, 'https://www.dailymotion.com/');
+    if (!/^#EXTM3U/.test(text)) return null;
+    DM_PLAYLISTS.set(id, { text, at: Date.now() });
+    return text;
+  } catch { return null; }
+}
+
+// As legendas do Dailymotion vêm em SRT; o Castor espera WebVTT.
+export function srtToVtt(srt) {
+  const body = String(srt).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+    .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2').trim();
+  return `WEBVTT\n\n${body}\n`;
+}
+
+export async function dailymotionSubtitle(token) {
+  const item = DM_SUBS.get(token);
+  if (!item || Date.now() - item.at > 30 * 60_000) return null;
+  try {
+    const res = await fetch(item.url, { headers: { 'User-Agent': BROWSER_UA }, signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return null;
+    const text = await res.text();
+    return /^WEBVTT/.test(text) ? text : srtToVtt(text);
+  } catch { return null; }
+}
+
+async function dailymotionCandidate(id, verify) {
+  const meta = await dailymotionMeta(id);
+  if (!meta) return null;
+  const master = meta.qualities?.auto?.[0]?.url ?? meta.qualities?.auto?.url;
+  if (typeof master !== 'string' || !/^https?:\/\//i.test(master)) return null;
+  if (verify && !(await dailymotionPlaylist(id))) return null;
+  const caps = [];
+  const data = meta.subtitles?.data;
+  if (data && typeof data === 'object') {
+    for (const [code, val] of Object.entries(data)) {
+      const src = Array.isArray(val?.urls) ? val.urls[0] : null;
+      if (typeof src !== 'string' || !/^https?:\/\//i.test(src)) continue;
+      const language = /^[a-z]{2,3}$/i.test(code) ? code.toLowerCase() : topanimesLang(val?.label ?? code);
+      if (!language) continue;
+      const token = randomBytes(8).toString('hex');
+      DM_SUBS.set(token, { url: src, at: Date.now() });
+      caps.push({ url: `${proxyBase}/api/dm/subtitle/${token}`, language, name: val?.label || code });
+    }
+  }
+  return { url: `${proxyBase}/api/dm/playlist/${id}`, captions: caps };
+}
+
 // Stream de um player de site aprovado. Lição do TopAnimes: o mesmo player
 // devolve HLS 720p no JSON (Accept: application/json) e um jwplayer com MP4
 // 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
@@ -1043,6 +1180,22 @@ export async function embedStream(epUrl, verify, progress = null) {
   const page = await fetchHtml(epUrl, { name: 'O site' });
   const candidates = [];
   const captions = [];
+  const dmIds = [];
+  const seenDm = new Set();
+  const addDmHtml = (text) => {
+    for (const id of dailymotionIds(text, epUrl)) if (!seenDm.has(id)) { seenDm.add(id); dmIds.push(id); }
+  };
+  addDmHtml(page);
+  for (const cfgUrl of dailymotionConfigUrls(page, epUrl)) {
+    try {
+      const cfg = await fetchHtml(cfgUrl, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 });
+      const data = JSON.parse(cfg);
+      if (typeof data?.video_id === 'string' && /dailymotion/i.test(`${data.provider ?? ''} ${data.library_url ?? ''}`) && !seenDm.has(data.video_id)) {
+        seenDm.add(data.video_id);
+        dmIds.push(data.video_id);
+      }
+    } catch {}
+  }
   let order = 0;
   const add = (sources, referer) => {
     for (const [url, label] of sources) {
@@ -1052,6 +1205,7 @@ export async function embedStream(epUrl, verify, progress = null) {
   };
   const looksJson = (s) => /^\s*[\[{]/.test(s);
   async function consumeHtml(frame, htmlReply, referer, httpReferer) {
+    addDmHtml(htmlReply);
     if (looksJson(htmlReply)) {
       add(playerSourcesFromJson(htmlReply), referer);
       captions.push(...playerCaptionsFromJson(htmlReply));
@@ -1088,21 +1242,29 @@ export async function embedStream(epUrl, verify, progress = null) {
       await consumeReply(pl.url, pl.reply, pl.referer, pl.referer);
     }
   }
-  if (iframeSrcs(page, epUrl).length) progress?.('Abrindo os players do site…');
-  for (const frame of iframeSrcs(page, epUrl).slice(0, 8)) {
+  const frames = iframeSrcs(page, epUrl);
+  if (frames.length && !dmIds.length) progress?.('Abrindo os players do site…');
+  for (const frame of frames.slice(0, 8)) {
+    if (dailymotionIds(frame, epUrl).length) { addDmHtml(frame); continue; }
     let reply = null;
     try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch {}
     if (reply != null) await consumeReply(frame, reply, frame, epUrl);
   }
+  for (const id of dmIds) {
+    const dm = await dailymotionCandidate(id, verify);
+    if (!dm || candidates.some((c) => c.url === dm.url)) continue;
+    candidates.push({ url: dm.url, referer: 'https://www.dailymotion.com/', rank: 0, hls: true, order: order++, dm: true, captions: dm.captions });
+  }
   add(playerSourcesFromHtml(page), epUrl);
   candidates.sort((a, b) => b.rank - a.rank || (a.hls - b.hls) || a.order - b.order);
   for (const c of candidates) {
-    if (verify && !(await streamOk(c.url, c.referer))) continue;
-    const caps = [...new Map(captions.map((x) => [x.url, x])).values()];
+    if (verify && !c.dm && !(await streamOk(c.url, c.referer))) continue;
+    const raw = c.dm ? (c.captions ?? []) : captions;
+    const caps = [...new Map(raw.map((x) => [x.url, x])).values()];
     const pt = caps.find((x) => x.language === 'pt');
     return {
       url: c.url, referer: c.referer,
-      needsReferer: verify && !(await streamOk(c.url, null)),
+      needsReferer: verify && !c.dm && !(await streamOk(c.url, null)),
       captions: caps.length ? caps : null, subtitle: pt?.url ?? null,
     };
   }
@@ -1156,6 +1318,18 @@ const BUILTIN_SITES = [
 // e podem ser testados/removidos como os que os agentes cadastram sozinhos.
 const SEED_SITES = [
   { host: 'gogoanime.by', name: 'Gogoanime', kind: 'players', origin: 'https://gogoanime.by', sample: 'https://gogoanime.by/category/remonster/', episodes: 10, langs: ['en'] },
+  { host: 'animesdrive.cloud', name: 'AnimesDrive', kind: 'players', origin: 'https://animesdrive.cloud', sample: 'https://animesdrive.cloud/anime/black-clover', episodes: 171, langs: ['pt-BR'] },
+  { host: 'animeq.cloud', name: 'AnimeQ', kind: 'players', origin: 'https://animeq.cloud', sample: 'https://animeq.cloud/anime/one-piece', episodes: 1193, langs: ['pt-BR'] },
+  { host: 'anitaku.io', name: 'Anitaku', kind: 'players', origin: 'https://anitaku.io', sample: 'https://anitaku.io/series/black-clover-season-2/', episodes: 14, langs: ['en'] },
+  { host: 'luciferdonghua.in', name: 'Lucifer Donghua', kind: 'players', origin: 'https://luciferdonghua.in', sample: 'https://luciferdonghua.in/anime/lingwu-continent-2024/', episodes: 239, langs: ['en'] },
+  { host: 'misterdonghua.com', name: 'Mister Donghua', kind: 'players', origin: 'https://misterdonghua.com', sample: 'https://misterdonghua.com/anime/one-slash-to-the-heavens-gu-an-2026/', episodes: 23, langs: ['en'] },
+  { host: 'animexin.dev', name: 'AnimeXin', kind: 'players', origin: 'https://animexin.dev', sample: 'https://animexin.dev/anime/supreme-god-emperor/', episodes: 658, langs: ['en'] },
+  { host: 'donghuastream.org', name: 'DonghuaStream', kind: 'players', origin: 'https://donghuastream.org', sample: 'https://donghuastream.org/anime/slay-the-gods-season-2/', episodes: 15, langs: ['pt-BR', 'en'] },
+  { host: 'donghuanation.com', name: 'DonghuaNation', kind: 'players', origin: 'https://donghuanation.com', sample: 'https://donghuanation.com/anime/absolute-resonance', episodes: 3, langs: ['en'] },
+  { host: 'animekhor.org', name: 'AnimeKhor', kind: 'players', origin: 'https://animekhor.org', sample: 'https://animekhor.org/anime/great-journey-of-teenagers-season-4/', episodes: 24, langs: ['en'] },
+  { host: 'chikianimation.com', name: 'ChikiAnimation', kind: 'players', origin: 'https://chikianimation.com', sample: 'https://chikianimation.com/anime/protagonist-system-i-become-a-big-shot-in-ancient-times/', episodes: 55, langs: ['en'] },
+  { host: 'anime4i.com', name: 'Anime4i', kind: 'players', origin: 'https://anime4i.com', sample: 'https://anime4i.com/anime/absolute-resonance', episodes: 4, langs: ['en'] },
+  { host: 'lmanime.com', name: 'LMANIME', kind: 'players', origin: 'https://lmanime.com', sample: 'https://lmanime.com/soul-land-douluo-dalu-season-2-temporary/', episodes: 136, langs: ['en'] },
 ];
 
 export const normalHost = (host) => host.toLowerCase().replace(/^www\./, '');
@@ -1257,7 +1431,8 @@ export async function streamOk(url, referer) {
 }
 
 function siteName(html, host) {
-  return (html.match(/<meta property="og:site_name" content="([^"]*)"/) || [])[1]?.trim() || host;
+  const raw = (html.match(/<meta property="og:site_name" content="([^"]*)"/) || [])[1]?.trim() || host;
+  return raw.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
 export async function probeSite(url, sites, progress = null) {
@@ -2419,6 +2594,24 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         if (!localHostnames().has(host)) throw new HttpError(403, 'Endereço não autorizado.');
         const origin = req.headers.origin;
         if (origin && new URL(origin).hostname !== host) throw new HttpError(403, 'Origem não autorizada.');
+      }
+      // Playlist/legenda do Dailymotion servidas pelo próprio PC (o Castor e o
+      // ffmpeg não conseguem buscar o master direto no cdndirector).
+      const dmList = /^\/api\/dm\/playlist\/([A-Za-z0-9]+)$/.exec(url);
+      if (req.method === 'GET' && dmList) {
+        if (!isLocalSocket(req)) return send(403, '');
+        const text = await dailymotionPlaylist(dmList[1]).catch(() => null);
+        if (!text) return send(404, '');
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+        return res.end(text);
+      }
+      const dmSub = /^\/api\/dm\/subtitle\/([a-f0-9]{16})$/.exec(url);
+      if (req.method === 'GET' && dmSub) {
+        if (!isLocalSocket(req)) return send(403, '');
+        const text = await dailymotionSubtitle(dmSub[1]).catch(() => null);
+        if (!text) return send(404, '');
+        res.writeHead(200, { 'Content-Type': 'text/vtt; charset=utf-8', 'Cache-Control': 'no-store' });
+        return res.end(text);
       }
       if (req.method === 'GET' && url === '/api/state') {
         if (!auth.configured) return send(200, JSON.stringify({ setup: isLocalSocket(req) ? 'here' : 'on-pc' }));

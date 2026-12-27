@@ -413,6 +413,15 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(adJson.Contains("video/a/11") && adJson.Contains("Teste") && !adJson.Contains("Todos Episódios"), "AnimesDigital lista episódios do item_ep");
     Check(SiteAgents.DetectLangs("<html lang='pt-BR'>x</html>").Contains("pt-BR") && SiteAgents.DetectLangs("<html lang='en-US'>Episode 1 English Subbed</html>").Contains("en"), "detecta idiomas do site");
 
+    // Dailymotion: id no iframe lazy/embed/script/csg, config URL e SRT → WebVTT.
+    var dmHtml = """<iframe src="about:blank" data-litespeed-src="https://geo.dailymotion.com/player/x1.html?video=AbC123"></iframe><script src="https://geo.dailymotion.com/player/xd.js" data-video="XyZ789"></script><iframe src="https://www.dailymotion.com/embed/video/Emb456"></iframe>""";
+    Check(Resolvers.DailymotionIds(dmHtml).SequenceEqual(new[] { "AbC123", "Emb456", "XyZ789" }), "Dailymotion: acha o id no iframe lazy, embed e script data-video");
+    var dmCsg = Convert.ToBase64String(Encoding.UTF8.GetBytes("""<iframe src="https://geo.dailymotion.com/player/y.html?video=Csg123"></iframe>"""));
+    Check(Resolvers.DailymotionIds($"""<iframe data-csg="{dmCsg}"></iframe>""").SequenceEqual(new[] { "Csg123" }), "Dailymotion: acha o id dentro do data-csg em base64");
+    Check(Resolvers.IframeSrcs(dmHtml, "https://site.example/").FirstOrDefault() == "https://geo.dailymotion.com/player/x1.html?video=AbC123", "iframe aceita data-litespeed-src");
+    Check(Resolvers.DailymotionConfigUrls("""<iframe data-player-config-url="/api/player-config?episode_id=821&amp;server_id=4791"></iframe>""", "https://site.example/watch/x").FirstOrDefault() == "https://site.example/api/player-config?episode_id=821&server_id=4791", "lê a URL do player-config do iframe");
+    Check(Resolvers.SrtToVtt("\uFEFF1\r\n00:00:00,000 --> 00:00:06,200\r\nOlá\r\n") == "WEBVTT\n\n1\n00:00:00.000 --> 00:00:06.200\nOlá\n", "SRT do Dailymotion vira WebVTT");
+
     // Catálogo pré-aprovado: entra na loja e removido não ressuscita.
     var seedStore = new SiteStore(Path.Combine(root, "sites-seed.json"));
     Check(seedStore.ForHost("gogoanime.by") != null && seedStore.ForHost("gogoanime.by")!.Langs.Contains("en"), "catálogo pré-aprovado entra na loja");

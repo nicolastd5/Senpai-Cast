@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -822,7 +824,25 @@ static class Resolvers
             catch { return; }
             if (seen.Add(u.AbsoluteUri)) list.Add(u.AbsoluteUri);
         }
-        foreach (Match m in Regex.Matches(html, @"<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Push(m.Groups[1].Value);
+        foreach (Match m in Regex.Matches(html, @"<iframe\b[^>]*>", RegexOptions.IgnoreCase))
+        {
+            var tag = m.Value;
+            foreach (Match a in Regex.Matches(tag, @"\b(?:src|data-src|data-litespeed-src)=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Push(a.Groups[1].Value);
+            // Temas com iframe preguiçoso em base64 (animestream): data-csg="<base64 do iframe>".
+            var csg = Regex.Match(tag, @"\bdata-csg=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
+            if (csg.Success)
+            {
+                try
+                {
+                    var pad = csg.Groups[1].Value.Replace('-', '+').Replace('_', '/');
+                    pad = pad.PadRight(pad.Length + (4 - pad.Length % 4) % 4, '=');
+                    var dec = Encoding.UTF8.GetString(Convert.FromBase64String(pad));
+                    var inner = Regex.Match(dec, @"<iframe[^>]*\b(?:src|data-src)=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
+                    if (inner.Success) Push(inner.Groups[1].Value);
+                }
+                catch { }
+            }
+        }
         // Temas WordPress (Gogoanime &c.): os players ficam em data-src, não em iframe.
         foreach (Match m in Regex.Matches(html, @"<[^>]*\bplayer-type-link\b[^>]*>", RegexOptions.IgnoreCase))
         {
@@ -830,6 +850,153 @@ static class Resolvers
             if (src.Success) Push(src.Groups[1].Value);
         }
         return list;
+    }
+
+    // Dailymotion: sites (donghua em geral) põem o player num iframe geo.dailymotion.com
+    // (?video=ID), num <script data-video="ID"> ou num iframe com data-player-config-url.
+    public static List<string> DailymotionIds(string html)
+    {
+        var ids = new List<string>();
+        var seen = new HashSet<string>();
+        void Add(string? id)
+        {
+            var v = (id ?? "").Trim();
+            if (Regex.IsMatch(v, @"^[A-Za-z0-9]{4,}\z") && seen.Add(v)) ids.Add(v);
+        }
+        void Scan(string text)
+        {
+            var decoded = WebUtility.HtmlDecode(text);
+            foreach (Match m in Regex.Matches(decoded, @"(?:geo\.)?dailymotion\.com/player/[\w.-]+\.html\?[^""'\s<>]*?\bvideo=([A-Za-z0-9]+)", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
+            foreach (Match m in Regex.Matches(decoded, @"dailymotion\.com/embed/video/([A-Za-z0-9]+)", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
+            foreach (Match m in Regex.Matches(decoded, @"<script\b[^>]*dailymotion[^>]*>", RegexOptions.IgnoreCase))
+            {
+                var v = Regex.Match(m.Value, @"\bdata-video=[""']([A-Za-z0-9]+)[""']", RegexOptions.IgnoreCase);
+                if (v.Success) Add(v.Groups[1].Value);
+            }
+            foreach (Match m in Regex.Matches(decoded, @"\bdata-csg=[""']([^""']+)[""']", RegexOptions.IgnoreCase))
+            {
+                try
+                {
+                    var pad = m.Groups[1].Value.Replace('-', '+').Replace('_', '/');
+                    pad = pad.PadRight(pad.Length + (4 - pad.Length % 4) % 4, '=');
+                    Scan(Encoding.UTF8.GetString(Convert.FromBase64String(pad)));
+                }
+                catch { }
+            }
+        }
+        Scan(html);
+        return ids;
+    }
+
+    public static List<string> DailymotionConfigUrls(string html, string pageUrl)
+    {
+        var urls = new List<string>();
+        var seen = new HashSet<string>();
+        foreach (Match m in Regex.Matches(html, @"<iframe\b[^>]*\bdata-player-config-url=[""']([^""']+)[""']", RegexOptions.IgnoreCase))
+        {
+            try
+            {
+                var u = new Uri(new Uri(pageUrl), WebUtility.HtmlDecode(m.Groups[1].Value));
+                if ((u.Scheme == "http" || u.Scheme == "https") && seen.Add(u.AbsoluteUri)) urls.Add(u.AbsoluteUri);
+            }
+            catch { }
+        }
+        return urls;
+    }
+
+    // ---------- Dailymotion (players geo.dailymotion.com dos sites de donghua) ----------
+    // O manifesto master (cdndirector.dailymotion.com) é barrado pra Node/ffmpeg
+    // (Cloudflare por TLS), mas abre no curl; as variantes/faixas em dmcdn.net
+    // abrem normalmente. Então buscamos o master pelo curl e servimos em
+    // /api/dm/<id>.m3u8 no próprio PC (o Castor e o ffmpeg leem do localhost).
+    static readonly ConcurrentDictionary<string, (string text, DateTime at)> DmPlaylists = new();
+    static readonly ConcurrentDictionary<string, (string url, DateTime at)> DmSubs = new();
+    public static string ProxyBase { get; set; } = "http://127.0.0.1:8090";
+
+    static async Task<string> CurlText(string url, string? referer)
+    {
+        var psi = new ProcessStartInfo("curl") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        psi.ArgumentList.Add("-sS"); psi.ArgumentList.Add("--max-time"); psi.ArgumentList.Add("20");
+        psi.ArgumentList.Add("-A"); psi.ArgumentList.Add(BrowserUa);
+        if (referer != null) { psi.ArgumentList.Add("-e"); psi.ArgumentList.Add(referer); }
+        psi.ArgumentList.Add(url);
+        using var p = Process.Start(psi) ?? throw new Exception("curl não iniciou.");
+        var stdout = p.StandardOutput.ReadToEndAsync();
+        var stderr = p.StandardError.ReadToEndAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        try { await p.WaitForExitAsync(cts.Token); }
+        catch { try { p.Kill(true); } catch { } throw new Exception("curl demorou demais."); }
+        var text = await stdout;
+        if (p.ExitCode != 0)
+        {
+            var e = (await stderr).Trim();
+            throw new Exception(e.Length > 0 ? e : $"curl saiu com {p.ExitCode}.");
+        }
+        return text;
+    }
+
+    static async Task<string?> DailymotionMeta(string id)
+    {
+        if (!Regex.IsMatch(id, @"^[A-Za-z0-9]+\z")) return null;
+        try { return await FetchHtml($"https://www.dailymotion.com/player/metadata/video/{id}", null, "O Dailymotion", "application/json", 15_000); }
+        catch { return null; }
+    }
+
+    static string? DailymotionMaster(string metaText)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(metaText);
+            if (!doc.RootElement.TryGetProperty("qualities", out var q) || !q.TryGetProperty("auto", out var auto)) return null;
+            var master = auto.ValueKind == JsonValueKind.Array && auto.GetArrayLength() > 0
+                ? (auto[0].TryGetProperty("url", out var u) ? u.GetString() : null)
+                : auto.ValueKind == JsonValueKind.Object && auto.TryGetProperty("url", out var u2) ? u2.GetString() : null;
+            return master != null && Regex.IsMatch(master, @"^https?://", RegexOptions.IgnoreCase) ? master : null;
+        }
+        catch { return null; }
+    }
+
+    public static async Task<string?> DailymotionPlaylist(string id)
+    {
+        if (!Regex.IsMatch(id, @"^[A-Za-z0-9]+\z")) return null;
+        if (DmPlaylists.TryGetValue(id, out var hit) && DateTime.UtcNow - hit.at < TimeSpan.FromMinutes(5)) return hit.text;
+        try
+        {
+            var metaText = await DailymotionMeta(id);
+            var master = metaText == null ? null : DailymotionMaster(metaText);
+            if (master == null) return null;
+            var text = await CurlText(master, "https://www.dailymotion.com/");
+            if (!text.StartsWith("#EXTM3U")) return null;
+            DmPlaylists[id] = (text, DateTime.UtcNow);
+            return text;
+        }
+        catch { return null; }
+    }
+
+    // As legendas do Dailymotion vêm em SRT; o Castor espera WebVTT.
+    public static string SrtToVtt(string srt)
+    {
+        var body = srt.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n');
+        body = Regex.Replace(body, @"(\d{2}:\d{2}:\d{2}),(\d{3})", "$1.$2").Trim();
+        return "WEBVTT\n\n" + body + "\n";
+    }
+
+    public static async Task<string?> DailymotionSubtitle(string token)
+    {
+        if (!DmSubs.TryGetValue(token, out var item) || DateTime.UtcNow - item.at > TimeSpan.FromMinutes(30)) return null;
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var req = new HttpRequestMessage(HttpMethod.Get, item.url);
+            req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
+            using var res = await Http.SendAsync(req, cts.Token);
+            if (!res.IsSuccessStatusCode) return null;
+            // O Dailymotion manda "charset=utf8" (sem hífen), que o .NET não reconhece.
+            var bytes = await res.Content.ReadAsByteArrayAsync(cts.Token);
+            var text = Encoding.UTF8.GetString(bytes);
+            return text.StartsWith("WEBVTT") ? text : SrtToVtt(text);
+        }
+        catch { return null; }
     }
 
     static bool IsMediaUrl(string s) => Regex.IsMatch(s, @"^https?://", RegexOptions.IgnoreCase)
@@ -983,6 +1150,24 @@ static class Resolvers
         var page = await FetchHtml(epUrl, null, "O site");
         var candidates = new List<(string url, string referer, int rank, bool hls, int order)>();
         var captions = new List<Caption>();
+        var dmIds = new List<string>();
+        var seenDm = new HashSet<string>();
+        void AddDmHtml(string text) { foreach (var id in DailymotionIds(text)) if (seenDm.Add(id)) dmIds.Add(id); }
+        AddDmHtml(page);
+        foreach (var cfgUrl in DailymotionConfigUrls(page, epUrl))
+        {
+            try
+            {
+                var cfg = await FetchHtml(cfgUrl, epUrl, "O player", "application/json", 12_000);
+                using var cdoc = JsonDocument.Parse(cfg);
+                var root = cdoc.RootElement;
+                var provider = root.TryGetProperty("provider", out var pv) && pv.ValueKind == JsonValueKind.String ? pv.GetString() ?? "" : "";
+                var lib = root.TryGetProperty("library_url", out var lu) && lu.ValueKind == JsonValueKind.String ? lu.GetString() ?? "" : "";
+                var vid = root.TryGetProperty("video_id", out var vv) && vv.ValueKind == JsonValueKind.String ? vv.GetString() : null;
+                if (vid != null && Regex.IsMatch(provider + " " + lib, "dailymotion", RegexOptions.IgnoreCase) && seenDm.Add(vid)) dmIds.Add(vid);
+            }
+            catch { }
+        }
         var order = 0;
         void Add(IEnumerable<(string url, string? label)> sources, string referer)
         {
@@ -996,6 +1181,7 @@ static class Resolvers
         static bool LooksLikeJson(string s) => s.TrimStart() is { Length: > 0 } t && (t[0] == '{' || t[0] == '[');
         async Task ConsumeHtml(string frame, string htmlReply, string referer, string httpReferer)
         {
+            AddDmHtml(htmlReply);
             if (LooksLikeJson(htmlReply))
             {
                 Add(PlayerSourcesFromJson(htmlReply), referer);
@@ -1009,6 +1195,7 @@ static class Resolvers
         }
         async Task ConsumeReply(string frame, string reply, string referer, string httpReferer)
         {
+            AddDmHtml(reply);
             if (!LooksLikeJson(reply)) { await ConsumeHtml(frame, reply, referer, httpReferer); return; }
             var sources = PlayerSourcesFromJson(reply);
             Add(sources, referer);
@@ -1041,23 +1228,70 @@ static class Resolvers
             }
         }
         var frames = IframeSrcs(page, epUrl);
-        if (frames.Count > 0) progress?.Invoke("Abrindo os players do site…");
+        if (frames.Count > 0 && dmIds.Count == 0) progress?.Invoke("Abrindo os players do site…");
         foreach (var frame in frames.Take(8))
         {
+            if (DailymotionIds(frame).Count > 0) { AddDmHtml(frame); continue; }
             string? reply = null;
             try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { }
             if (reply != null) await ConsumeReply(frame, reply, frame, epUrl);
         }
+        var dmPreverified = new HashSet<string>();
+        var dmCaps = new Dictionary<string, List<Caption>>();
+        async Task<(string url, List<Caption> caps)?> DailymotionCandidate(string id)
+        {
+            var metaText = await DailymotionMeta(id);
+            if (metaText == null) return null;
+            var master = DailymotionMaster(metaText);
+            if (master == null) return null;
+            if (verify && await DailymotionPlaylist(id) == null) return null;
+            var caps = new List<Caption>();
+            try
+            {
+                using var doc = JsonDocument.Parse(metaText);
+                if (doc.RootElement.TryGetProperty("subtitles", out var subs) && subs.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var p in data.EnumerateObject())
+                    {
+                        var code = p.Name;
+                        string? src = null, label = null;
+                        if (p.Value.ValueKind == JsonValueKind.Object)
+                        {
+                            if (p.Value.TryGetProperty("label", out var lb) && lb.ValueKind == JsonValueKind.String) label = lb.GetString();
+                            if (p.Value.TryGetProperty("urls", out var urls) && urls.ValueKind == JsonValueKind.Array && urls.GetArrayLength() > 0 && urls[0].ValueKind == JsonValueKind.String) src = urls[0].GetString();
+                        }
+                        if (src == null || !Regex.IsMatch(src, @"^https?://", RegexOptions.IgnoreCase)) continue;
+                        var language = Regex.IsMatch(code, @"^[a-z]{2,3}\z", RegexOptions.IgnoreCase) ? code.ToLowerInvariant() : TopanimesLang(label ?? code);
+                        if (language == null) continue;
+                        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+                        DmSubs[token] = (src, DateTime.UtcNow);
+                        caps.Add(new Caption { Url = $"{ProxyBase}/api/dm/subtitle/{token}", Language = language, Name = string.IsNullOrEmpty(label) ? code : label! });
+                    }
+                }
+            }
+            catch { }
+            return ($"{ProxyBase}/api/dm/playlist/{id}", caps);
+        }
+        foreach (var id in dmIds)
+        {
+            var dm = await DailymotionCandidate(id);
+            if (dm == null || candidates.Any(c => c.url == dm.Value.url)) continue;
+            candidates.Add((dm.Value.url, "https://www.dailymotion.com/", 0, true, order++));
+            dmPreverified.Add(dm.Value.url);
+            dmCaps[dm.Value.url] = dm.Value.caps;
+        }
         Add(PlayerSourcesFromHtml(page), epUrl);
         foreach (var c in candidates.OrderByDescending(c => c.rank).ThenBy(c => c.hls).ThenBy(c => c.order))
         {
-            if (verify && !await SiteAgents.StreamOk(c.url, c.referer)) continue;
-            var caps = captions.GroupBy(cp => cp.Url).Select(g => g.First()).ToList();
+            var isDm = dmPreverified.Contains(c.url);
+            if (verify && !isDm && !await SiteAgents.StreamOk(c.url, c.referer)) continue;
+            var rawCaps = isDm && dmCaps.TryGetValue(c.url, out var dmC) ? dmC : captions;
+            var caps = rawCaps.GroupBy(cp => cp.Url).Select(g => g.First()).ToList();
             var pt = caps.FirstOrDefault(cp => cp.Language == "pt");
             return new EmbeddedStream
             {
                 Url = c.url, Referer = c.referer,
-                NeedsReferer = verify && !await SiteAgents.StreamOk(c.url, null),
+                NeedsReferer = verify && !isDm && !await SiteAgents.StreamOk(c.url, null),
                 Captions = caps.Count > 0 ? caps : null, Subtitle = pt?.Url,
             };
         }

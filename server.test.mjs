@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes, dailymotionIds, dailymotionConfigUrls, srtToVtt } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1714,6 +1714,19 @@ test('idiomas: detectLangs lê lang/og:locale e palavras típicas', () => {
   assert.deepEqual(detectLangs('<html><body>Animes legendados e dublados</body></html>'), ['pt-BR']);
   assert.deepEqual(detectLangs('<html lang="pt-BR"><body>legendado e subbed</body></html>'), ['pt-BR', 'en']);
   assert.deepEqual(detectLangs('<html><body>nada aqui</body></html>'), []);
+});
+
+test('Dailymotion: acha o id em iframe lazy/script/csg, config URL e converte SRT em WebVTT', () => {
+  const html = `<iframe src="about:blank" data-litespeed-src="https://geo.dailymotion.com/player/x1.html?video=AbC123"></iframe>
+    <script src="https://geo.dailymotion.com/player/xd.js" data-video="XyZ789"></script>
+    <iframe src="https://www.dailymotion.com/embed/video/Emb456"></iframe>`;
+  assert.deepEqual(dailymotionIds(html), ['AbC123', 'Emb456', 'XyZ789']);
+  const csg = Buffer.from('<iframe src="https://geo.dailymotion.com/player/y.html?video=Csg123"></iframe>').toString('base64');
+  assert.deepEqual(dailymotionIds(`<iframe data-csg="${csg}"></iframe>`), ['Csg123']);
+  assert.deepEqual(iframeSrcs(html, 'https://site.example/'), ['https://geo.dailymotion.com/player/x1.html?video=AbC123', 'https://www.dailymotion.com/embed/video/Emb456']);
+  assert.deepEqual(dailymotionConfigUrls('<iframe data-player-config-url="/api/player-config?episode_id=821&amp;server_id=4791"></iframe>', 'https://site.example/watch/x'), ['https://site.example/api/player-config?episode_id=821&server_id=4791']);
+  assert.equal(srtToVtt('\uFEFF1\r\n00:00:00,000 --> 00:00:06,200\r\nOlá\r\n'), 'WEBVTT\n\n1\n00:00:00.000 --> 00:00:06.200\nOlá\n');
+  assert.equal(srtToVtt('1\n00:00:01,500 --> 00:00:02,000\nx'), 'WEBVTT\n\n1\n00:00:01.500 --> 00:00:02.000\nx\n');
 });
 
 test('catálogo: sites pré-aprovados entram na loja e removidos não ressuscitam', () => {
