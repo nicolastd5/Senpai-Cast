@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1104,7 +1104,7 @@ test('agentes: SiteStore persiste, normaliza www e remove', () => {
   const s2 = new SiteStore(file);
   assert.equal(s2.forHost('exemplo.to').name, 'Exemplo');
   assert.ok(s2.forHost('www.exemplo.to'));
-  assert.equal(s2.publicList().filter((s) => s.builtin).length, 4);
+  assert.equal(s2.publicList().filter((s) => s.builtin).length, 5);
   s2.remove('exemplo.to');
   assert.equal(new SiteStore(file).forHost('exemplo.to'), null);
 });
@@ -1178,6 +1178,65 @@ test('agentes: avaliam links diretos e o episódio escolhido vira stream', async
   global.fetch = async (url) => String(url).startsWith('https://od.lk/') ? { status: 403, headers: new Headers(), body: null } : htmlRes(pages[String(url)]);
   const blocked = await probeSite('https://direto.to/anime/show', new SiteStore());
   assert.ok(!blocked.ok && blocked.report.some((v) => v.agent === 'direct' && !v.ok));
+});
+
+test('TopAnimes: lista de episódios, players e stream pelo JSON do Vidstreaming', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const EP = 'https://topanimes.org/episodio/kyoufu-collector-episodio-12/';
+  const animeHtml = `<html><head><title>Assistir Kyoufu Collector Online em PT-BR - TOPANIMES.ORG</title></head><body><ul class='episodios'>
+    <li class='mark-2' data-id='2'><div class='numerando'>1 - 2</div><div class='episodiotitle'><a href='https://topanimes.org/episodio/kyoufu-collector-episodio-2/'>Episódio 2</a> <span class='date'>10/10/26</span></div></li>
+    <li class='mark-1' data-id='1'><div class='numerando'>1 - 1</div><div class='episodiotitle'><a href='https://topanimes.org/episodio/kyoufu-collector-episodio-1/'>Episódio 1</a></div></li></ul></body></html>`;
+  const epHtml = `<html><body><div id='dooplay_player_content'>
+    <div id='source-player-trailer' class='source-box'><div class='pframe'></div></div>
+    <div id='source-player-1' class='source-box'><div class='pframe'><iframe class='metaframe' src='https://ru-boyceta.booonceivu.shop/?id=video/x.aaa.mp4'></iframe></div></div>
+    <div id='source-player-2' class='source-box'><div class='pframe'><iframe class='metaframe' src='https://lara151wqe5113115das.booonceivu.shop/?id=l2t&img=a.jpg'></iframe></div></div>
+    <div id='source-player-3' class='source-box'><div class='pframe'><iframe src='https://topanimes.org/aviso/?url=https%3A%2F%2Ffsst.online%2Fembed%2F1112229'></iframe></div></div>
+  </div></body></html>`;
+  const seen = [];
+  global.fetch = async (url, opts = {}) => {
+    const h = opts.headers ?? {};
+    seen.push([String(url), h.Referer ?? null, h.Accept ?? null]);
+    if (String(url) === 'https://topanimes.org/animes/kyoufu-collector/') return htmlRes(animeHtml);
+    if (String(url) === EP) return htmlRes(epHtml);
+    if (String(url).startsWith('https://lara151wqe5113115das.booonceivu.shop/')) {
+      assert.equal(h.Referer, EP, 'o JSON do player exige o Referer do episódio');
+      assert.equal(h.Accept, 'application/json');
+      return { ok: true, status: 200, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify({ status: 'success', midias: [
+        { qualidade: 'FD', url: 'https://cdn.example/fd.m3u8' },
+        { qualidade: 'SD', url: 'https://cdn.example/sd.m3u8' },
+        { qualidade: 'LD', url: 'https://cdn.example/ld.m3u8' },
+      ] }) };
+    }
+    if (String(url).startsWith('https://ru-boyceta.booonceivu.shop/')) return htmlRes('<html>jwplayer</html>');
+    return htmlRes(null);
+  };
+
+  assert.equal(topanimesKind('https://topanimes.org/animes/kyoufu-collector/'), 'anime');
+  assert.equal(topanimesKind(EP), 'episode');
+  assert.equal(topanimesKind('https://topanimes.org/'), null);
+  assert.equal(topanimesKind('https://evil.com/animes/x/'), null);
+  assert.deepEqual(topanimesPlayerFrames(epHtml).map((u) => new URL(u).hostname), ['ru-boyceta.booonceivu.shop', 'lara151wqe5113115das.booonceivu.shop', 'topanimes.org']);
+  assert.equal(topanimesParseEpisodes(animeHtml, 'https://topanimes.org').length, 2);
+
+  const choose = await resolveLink('https://topanimes.org/animes/kyoufu-collector/', undefined, undefined, null);
+  assert.equal(choose.choose.title, 'Kyoufu Collector');
+  assert.deepEqual(choose.choose.episodes.map((e) => [e.number, e.id]), [
+    [1, 'https://topanimes.org/episodio/kyoufu-collector-episodio-1/'],
+    [2, 'https://topanimes.org/episodio/kyoufu-collector-episodio-2/'],
+  ]);
+  assert.equal(choose.choose.episodes[0].title, null); // "Episódio 1" é rótulo
+
+  const one = await resolveLink('https://topanimes.org/animes/kyoufu-collector/', EP, undefined, null);
+  assert.equal(one.streamUrl, 'https://cdn.example/sd.m3u8'); // SD = 720p, a melhor
+  assert.equal(one.format, 'hls');
+  assert.equal(one.referer, EP);
+  const direct = await resolveLink(EP, undefined, undefined, null);
+  assert.equal(direct.streamUrl, 'https://cdn.example/sd.m3u8');
+
+  await assert.rejects(resolveLink('https://topanimes.org/animes/kyoufu-collector/', 'https://evil.com/x', undefined, null), /Episódio inválido/);
+  await assert.rejects(resolveLink('https://topanimes.org/', undefined, undefined, null), /No TopAnimes/);
+  assert.equal(wpSite('https://topanimes.org/animes/x/', null), null);
 });
 
 test('rota /api/sites: avaliar, conferir, remover e listar no estado', async (t) => {

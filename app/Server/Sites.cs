@@ -29,6 +29,7 @@ sealed class SiteStore
         ("animesonlinecc.to", "AnimesOnline", "wp"),
         ("animesonline.cloud", "AnimesOnline.cloud", "wp"),
         ("infinitefansub.com", "Infinite Fansub", "direct"),
+        ("topanimes.org", "TopAnimes", "tap"),
     };
 
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never, WriteIndented = true };

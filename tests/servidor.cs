@@ -38,6 +38,14 @@ async Task Answer(HttpListenerContext c)
     // Site falso para os agentes de avaliação: página com links diretos de vídeo.
     if (url == "/site/anime/z") { c.Response.ContentType = "text/html"; reply = """<html><head><meta property="og:site_name" content="Fansub Teste"></head><body><a href="http://localhost:18091/site/ep1.mp4">Episódio 1</a><a href="http://localhost:18091/site/ep2.mp4">Episódio 2</a></body></html>"""; }
     if (url.StartsWith("/site/ep")) { c.Response.StatusCode = 206; reply = "video"; }
+    // Site falso do TopAnimes: página do anime, episódio com 2 players, JSON do 2º e HTML do 1º.
+    if (url == "/ta/anime/x/") { c.Response.ContentType = "text/html"; reply = """<title>Assistir Teste Online em PT-BR - TOPANIMES.ORG</title><ul class='episodios'><li class='mark-1' data-id='1'><div class='episodiotitle'><a href='http://localhost:18091/ta/episodio/teste-episodio-1/'>Episódio 1</a></div></li></ul>"""; }
+    if (url == "/ta/episodio/teste-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/ta/player?id=zu'></iframe></div></div><div id='source-player-2' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/ta/player?id=json'></iframe></div></div>"""; }
+    if (url.StartsWith("/ta/player"))
+    {
+        if (url.Contains("id=json")) { c.Response.ContentType = "application/json"; reply = """{"status":"success","midias":[{"qualidade":"FD","url":"http://localhost:18091/ta/fd.m3u8"},{"qualidade":"SD","url":"http://localhost:18091/ta/sd.m3u8"},{"qualidade":"LD","url":"http://localhost:18091/ta/ld.m3u8"}]}"""; }
+        else { c.Response.ContentType = "text/html"; reply = "<html>zuplay</html>"; }
+    }
     if (url.EndsWith("Watch")) { await watch.Task; reply = ""; }
     if (url.EndsWith("Seek")) lock (seeks) seeks.Add(body);
     if (url.EndsWith("/Cast")) { lock (casts) casts.Add(body); reply = """{"castId":"c1"}"""; }
@@ -213,6 +221,14 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(new SiteStore(Path.Combine(root, "sites.json")).ForHost("localhost") == null, "remover persiste");
     var auto = await Resolvers.ResolveLink(Api + "/site/anime/z", null, null);
     Check(auto.Choose != null && store.ForHost("localhost") != null, "link desconhecido passa pelos agentes e cadastra na hora");
+
+    // TopAnimes: lista do anime, players do episódio e JSON do 2º player (o 1º é HTML e é pulado).
+    var tapAnime = """<title>Assistir Teste Online em PT-BR - TOPANIMES.ORG</title><ul class='episodios'><li class='mark-1' data-id='1'><div class='episodiotitle'><a href='https://topanimes.org/episodio/teste-episodio-1/'>Episódio 1</a></div></li></ul>""";
+    Check(Resolvers.TopanimesParseEpisodes(tapAnime, "https://topanimes.org").Count == 1 && Resolvers.TopanimesKind("https://topanimes.org/episodio/x/") == "episode" && Resolvers.TopanimesKind("https://evil.com/animes/x/") == null, "TopAnimes lê a lista do layout com atributos");
+    var tapChoose = await Resolvers.TopanimesEpisodes(Api + "/ta/anime/x/");
+    Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
+    var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
+    Check(tapStream == Api + "/ta/sd.m3u8", "TopAnimes pega o HLS (SD=720p) no JSON do 2º player");
 }
 
 // Usa a internet: instala o Castor como a tela Dependências, com o npm que já está no PC.

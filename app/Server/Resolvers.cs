@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -154,11 +155,11 @@ static class Resolvers
         return null;
     }
 
-    internal static async Task<string> FetchHtml(string url, string? referer, string name)
+    internal static async Task<string> FetchHtml(string url, string? referer, string name, string accept = "text/html")
     {
         try
         {
-            var headers = new Dictionary<string, string> { ["Accept"] = "text/html" };
+            var headers = new Dictionary<string, string> { ["Accept"] = accept };
             if (referer != null) headers["Referer"] = referer;
             return await FetchString(url, headers, 20_000);
         }
@@ -284,6 +285,77 @@ static class Resolvers
         return new { title, episodes };
     }
 
+    // ---------- TopAnimes ----------
+    // DooPlay com os players já renderizados no HTML do episódio (source-player-N).
+    // O 2º player (domínio booonceivu.shop) devolve JSON com as faixas HLS quando
+    // chamado com Accept: application/json e o Referer da página do episódio.
+    // A CDN do HLS (e os segmentos) abre sem Referer, então ffmpeg/Castor tocam direto.
+    // O 1º player (Zuplay) mostra um MP4 assinado, mas a CDN dele nega acesso (403).
+    public static string? TopanimesKind(string url)
+    {
+        var u = new Uri(url);
+        if (!Regex.IsMatch(u.Host, @"^(www\.)?topanimes\.org$")) return null;
+        if (Regex.IsMatch(u.AbsolutePath, @"^/animes/[A-Za-z0-9_-]+/?$", RegexOptions.IgnoreCase)) return "anime";
+        if (Regex.IsMatch(u.AbsolutePath, @"^/episodio/[A-Za-z0-9_-]+/?$", RegexOptions.IgnoreCase)) return "episode";
+        return null;
+    }
+
+    public static List<Episode> TopanimesParseEpisodes(string html, string origin)
+    {
+        var found = new List<(int? num, string url, string? title)>();
+        var seen = new HashSet<string>();
+        foreach (Match m in Regex.Matches(html, @"<div class=[""']episodiotitle[""']><a href=[""']([^""']+)[""'][^>]*>([^<]*)<", RegexOptions.IgnoreCase))
+        {
+            string href;
+            try { href = new Uri(new Uri(origin), WebUtility.HtmlDecode(m.Groups[1].Value)).AbsoluteUri; } catch { continue; }
+            if (!seen.Add(href)) continue;
+            var n = Regex.Match(href, @"-episodio-(\d+)", RegexOptions.IgnoreCase);
+            var title = Regex.Replace(m.Groups[2].Value.Trim(), @"^epis[oó]dio\s+\d+\s*[-–:]?\s*", "", RegexOptions.IgnoreCase).Trim();
+            found.Add((n.Success ? int.Parse(n.Groups[1].Value) : null, href, title.Length > 0 ? title : null));
+        }
+        found = found.OrderBy(e => e.num ?? int.MaxValue).ToList();
+        return found.Select((e, i) => new Episode { Id = e.url, Season = 1, Number = e.num ?? i + 1, Title = e.title }).ToList();
+    }
+
+    public static List<string> TopanimesPlayerFrames(string html) =>
+        Regex.Matches(html, @"<div[^>]*id=[""']source-player-\d+[""'][^>]*>[\s\S]{0,600}?<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)
+            .Select(m => WebUtility.HtmlDecode(m.Groups[1].Value)).ToList();
+
+    internal static async Task<object> TopanimesEpisodes(string animeUrl)
+    {
+        var html = await FetchHtml(animeUrl, null, "O TopAnimes");
+        var episodes = TopanimesParseEpisodes(html, new Uri(animeUrl).GetLeftPart(UriPartial.Authority));
+        if (episodes.Count == 0) throw new Exception("Não achei episódios nesse anime no TopAnimes.");
+        var t = Regex.Match(html, @"<title>\s*Assistir\s+(.+?)\s+Online\s+em", RegexOptions.IgnoreCase);
+        return new { title = t.Success ? t.Groups[1].Value.Trim() : "Anime", episodes };
+    }
+
+    internal static async Task<string> TopanimesStream(string epUrl)
+    {
+        var html = await FetchHtml(epUrl, null, "O TopAnimes");
+        foreach (var frame in TopanimesPlayerFrames(html))
+        {
+            string url;
+            try { url = new Uri(new Uri(epUrl), frame).AbsoluteUri; } catch { continue; }
+            if (Regex.IsMatch(new Uri(url).Host, @"^(www\.)?topanimes\.org$")) continue; // aviso: leva a players externos bloqueados
+            string reply;
+            try { reply = await FetchHtml(url, epUrl, "O player", "application/json"); } catch { continue; }
+            try
+            {
+                using var doc = JsonDocument.Parse(reply);
+                if (!doc.RootElement.TryGetProperty("midias", out var midias) || midias.ValueKind != JsonValueKind.Array) continue;
+                var best = midias.EnumerateArray()
+                    .Where(m => m.ValueKind == JsonValueKind.Object && m.TryGetProperty("url", out var uu) && uu.ValueKind == JsonValueKind.String && Regex.IsMatch(uu.GetString()!, @"^https?://", RegexOptions.IgnoreCase))
+                    .Select(m => (url: m.GetProperty("url").GetString()!, q: ((m.TryGetProperty("qualidade", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : "") ?? "").ToUpperInvariant()))
+                    .OrderByDescending(x => x.q switch { "SD" => 3, "LD" => 2, "FD" => 1, _ => 0 })
+                    .ToList();
+                if (best.Count > 0) return best[0].url;
+            }
+            catch (JsonException) { }
+        }
+        throw new Exception("Não achei um vídeo tocável neste episódio no TopAnimes.");
+    }
+
     // ---------- Links diretos (sites aprovados pelo agente) ----------
     public static bool IsDirectVideo(string url)
     {
@@ -347,6 +419,16 @@ static class Resolvers
             if (odUrl == null || !Regex.IsMatch(new Uri(odUrl).Host, @"^(www\.)?od\.lk$")) throw new HttpErr(400, "Episódio inválido.");
             return new Resolved { StreamUrl = odUrl, Referer = "https://infinitefansub.com/" };
         }
+        var tap = TopanimesKind(link);
+        if (tap == "anime")
+        {
+            if (episode == null) return new Resolved { Choose = await TopanimesEpisodes(link) };
+            var tapEp = ParseLink(episode);
+            if (tapEp == null || TopanimesKind(tapEp) != "episode") throw new HttpErr(400, "Episódio inválido.");
+            return new Resolved { StreamUrl = await TopanimesStream(tapEp), Referer = tapEp, Format = "hls" };
+        }
+        if (tap == "episode")
+            return new Resolved { StreamUrl = await TopanimesStream(link), Referer = link, Format = "hls" };
         var learned = Sites?.ForHost(new Uri(link).Host);
         if (learned is { Kind: "direct" })
         {
@@ -359,6 +441,7 @@ static class Resolvers
         if (Regex.IsMatch(host, @"^(www\.)?animefire\.one$")) throw new HttpErr(400, "No AnimeFire, cole o link de um anime (a página com a lista de episódios).");
         if (WpSites.Any(s => s.host.IsMatch(host))) throw new HttpErr(400, "Cole o link de um anime ou de um episódio desse site.");
         if (Regex.IsMatch(host, @"^(www\.)?infinitefansub\.com$")) throw new HttpErr(400, "No Infinite Fansub, cole o link de um projeto (a página com os episódios).");
+        if (Regex.IsMatch(host, @"^(www\.)?topanimes\.org$")) throw new HttpErr(400, "No TopAnimes, cole o link de um anime (a página com a lista de episódios) ou de um episódio.");
         var sf = SourceFor(link);
         var streamUrl = sf.GetType().GetProperty("stream") != null ? link : null;
         if (streamUrl == null && Sites != null)

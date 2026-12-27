@@ -344,11 +344,11 @@ function wpEpisodeUrl(value, sites) {
   return u && wpSite(u, sites)?.type === 'episode' ? u : null;
 }
 
-async function fetchHtml(url, { referer, name = 'O site' } = {}) {
+async function fetchHtml(url, { referer, name = 'O site', accept = 'text/html' } = {}) {
   let res;
   try {
     res = await fetch(url, {
-      headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html', ...(referer ? { Referer: referer } : {}) },
+      headers: { 'User-Agent': BROWSER_UA, Accept: accept, ...(referer ? { Referer: referer } : {}) },
       signal: AbortSignal.timeout(20_000),
     });
   } catch {
@@ -477,6 +477,70 @@ async function ifEpisodes(projectUrl) {
   return { title, episodes };
 }
 
+// ---------- TopAnimes ----------
+// DooPlay com os players já renderizados no HTML do episódio (source-player-N).
+// O 2º player (domínio booonceivu.shop) devolve JSON com as faixas HLS quando
+// chamado com Accept: application/json e o Referer da página do episódio.
+// A CDN do HLS (e os segmentos) abre sem Referer, então ffmpeg/Castor tocam direto.
+// O 1º player (Zuplay) mostra um MP4 assinado, mas a CDN dele nega acesso (403).
+export function topanimesKind(url) {
+  const u = new URL(url);
+  if (!/^(www\.)?topanimes\.org$/.test(u.hostname)) return null;
+  if (/^\/animes\/[a-z0-9_-]+\/?$/i.test(u.pathname)) return 'anime';
+  if (/^\/episodio\/[a-z0-9_-]+\/?$/i.test(u.pathname)) return 'episode';
+  return null;
+}
+
+export function topanimesParseEpisodes(html, origin) {
+  const found = [];
+  const seen = new Set();
+  for (const m of html.matchAll(/<div class=['"]episodiotitle['"]><a href=['"]([^'"]+)['"][^>]*>([^<]*)</gi)) {
+    let href;
+    try { href = new URL(m[1].replace(/&amp;/g, '&'), origin).href; } catch { continue; }
+    if (seen.has(href)) continue;
+    seen.add(href);
+    const n = /-episodio-(\d+)/i.exec(href);
+    const title = m[2].trim().replace(/^epis[oó]dio\s+\d+\s*[-–:]?\s*/i, '').trim() || null;
+    found.push({ num: n ? +n[1] : null, url: href, title });
+  }
+  found.sort((a, b) => (a.num ?? Infinity) - (b.num ?? Infinity));
+  return found.map((e, i) => ({ id: e.url, season: 1, number: e.num ?? i + 1, title: e.title }));
+}
+
+export function topanimesPlayerFrames(html) {
+  return [...html.matchAll(/<div[^>]*id=['"]source-player-\d+['"][^>]*>[\s\S]{0,600}?<iframe[^>]*src=['"]([^'"]+)['"]/gi)]
+    .map((m) => m[1].replace(/&amp;/g, '&'));
+}
+
+// O rótulo do site engana: SD é 720p, LD é 540p e FD é 360p (ffprobe).
+const TAP_QUALITY = { SD: 3, LD: 2, FD: 1 };
+
+async function topanimesEpisodes(animeUrl) {
+  const html = await fetchHtml(animeUrl, { name: 'O TopAnimes' });
+  const episodes = topanimesParseEpisodes(html, new URL(animeUrl).origin);
+  if (!episodes.length) throw new Error('Não achei episódios nesse anime no TopAnimes.');
+  const t = /<title>\s*Assistir\s+(.+?)\s+Online\s+em/i.exec(html);
+  return { title: t ? t[1].trim() : 'Anime', episodes };
+}
+
+async function topanimesStream(epUrl) {
+  const html = await fetchHtml(epUrl, { name: 'O TopAnimes' });
+  for (const frame of topanimesPlayerFrames(html)) {
+    let url;
+    try { url = new URL(frame, epUrl).href; } catch { continue; }
+    if (/^(www\.)?topanimes\.org$/.test(new URL(url).hostname)) continue; // aviso: leva a players externos bloqueados
+    let reply;
+    try { reply = await fetchHtml(url, { referer: epUrl, name: 'O player', accept: 'application/json' }); } catch { continue; }
+    let data;
+    try { data = JSON.parse(reply); } catch { continue; }
+    const best = (Array.isArray(data.midias) ? data.midias : [])
+      .filter((m) => typeof m?.url === 'string' && /^https?:\/\//i.test(m.url))
+      .sort((a, b) => (TAP_QUALITY[(b.qualidade ?? '').toUpperCase()] ?? 0) - (TAP_QUALITY[(a.qualidade ?? '').toUpperCase()] ?? 0));
+    if (best.length) return best[0].url;
+  }
+  throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
+}
+
 // ---------- Sites suportados: agentes de avaliação ----------
 // Cada agente tenta um caminho conhecido até o vídeo (lista WordPress + Blogger,
 // links diretos de arquivo, ou o próprio link). Confirmou o acesso aos episódios?
@@ -487,6 +551,7 @@ const BUILTIN_SITES = [
   { host: 'animesonlinecc.to', name: 'AnimesOnline', kind: 'wp' },
   { host: 'animesonline.cloud', name: 'AnimesOnline.cloud', kind: 'wp' },
   { host: 'infinitefansub.com', name: 'Infinite Fansub', kind: 'direct' },
+  { host: 'topanimes.org', name: 'TopAnimes', kind: 'tap' },
 ];
 
 export const normalHost = (host) => host.toLowerCase().replace(/^www\./, '');
@@ -1283,6 +1348,14 @@ export async function resolveLink(link, episode, audio, sites = null) {
     if (!odUrl) throw new HttpError(400, 'Episódio inválido.');
     return { streamUrl: odUrl, referer: 'https://infinitefansub.com/' };
   }
+  const tap = topanimesKind(link);
+  if (tap === 'anime') {
+    if (episode === undefined) return { choose: await topanimesEpisodes(link) };
+    const tapEp = parseLink(episode);
+    if (!tapEp || topanimesKind(tapEp) !== 'episode') throw new HttpError(400, 'Episódio inválido.');
+    return { streamUrl: await topanimesStream(tapEp), referer: tapEp, format: 'hls' };
+  }
+  if (tap === 'episode') return { streamUrl: await topanimesStream(link), referer: link, format: 'hls' };
   const learned = sites?.forHost(new URL(link).hostname);
   if (learned?.kind === 'direct') {
     if (episode === undefined) return { choose: await directEpisodes(learned.name, link) };
@@ -1294,6 +1367,7 @@ export async function resolveLink(link, episode, audio, sites = null) {
   if (/^(www\.)?animefire\.one$/.test(host)) throw new HttpError(400, 'No AnimeFire, cole o link de um anime (a página com a lista de episódios).');
   if (WP_SITES.some((s) => s.host.test(host))) throw new HttpError(400, 'Cole o link de um anime ou de um episódio desse site.');
   if (/^(www\.)?infinitefansub\.com$/.test(host)) throw new HttpError(400, 'No Infinite Fansub, cole o link de um projeto (a página com os episódios).');
+  if (/^(www\.)?topanimes\.org$/.test(host)) throw new HttpError(400, 'No TopAnimes, cole o link de um anime (a página com a lista de episódios) ou de um episódio.');
   const streamUrl = sourceFor(link).stream?.url ?? null;
   if (!streamUrl && sites) {
     // Site desconhecido: os agentes avaliam na hora. Aprovando o acesso aos
