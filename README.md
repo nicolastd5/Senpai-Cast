@@ -50,7 +50,7 @@ Se o Windows perguntar sobre o firewall, libere só para **redes privadas**.
 
 ### Atualizações
 
-O aplicativo procura versões novas uma vez por dia e baixa em segundo plano. A troca acontece quando você sai, ou na hora se você clicar no aviso (isso para o que estiver passando). Senha, histórico, cache e `config.yaml` são mantidos. Se algo falhar, a versão anterior volta.
+O aplicativo procura versões novas a cada 30 minutos (a primeira vez, um minuto depois de abrir) e baixa em segundo plano. A troca acontece quando você sai, ou na hora se você clicar no aviso (isso para o que estiver passando). Senha, histórico, cache e `config.yaml` são mantidos. Se algo falhar, a versão anterior volta.
 
 ### Compilar
 

@@ -21,6 +21,11 @@ sealed class MidiContext : ApplicationContext
     readonly Updater _updater;
     readonly ToolStripMenuItem _updateItem;
     readonly System.Windows.Forms.Timer _updateTimer = new() { Interval = 60_000 };
+    // De quanto em quanto tempo procura atualização; 30 min fica bem dentro do limite
+    // de consultas por hora da API do GitHub (60 por IP).
+    const int UpdateEveryMinutes = 30;
+    const int UpdateEveryMs = UpdateEveryMinutes * 60_000;
+    Version? _notified;
 
     public MidiContext(Updater updater)
     {
@@ -54,8 +59,8 @@ sealed class MidiContext : ApplicationContext
         _tray.DoubleClick += (_, _) => ShowWindow();
         _tray.BalloonTipClicked += (_, _) => { if (_updater.Ready != null) Exit(reopen: true); };
         UpdateModeItem();
-        // Um minuto depois de abrir, para não disputar a rede com o início; depois, uma vez por dia.
-        _updateTimer.Tick += (_, _) => { _updateTimer.Interval = 24 * 60 * 60 * 1000; _ = CheckUpdate(manual: false); };
+        // Um minuto depois de abrir, para não disputar a rede com o início; depois, a cada 30 min.
+        _updateTimer.Tick += (_, _) => { _updateTimer.Interval = UpdateEveryMs; _ = CheckUpdate(manual: false); };
         if (_updater.Enabled) _updateTimer.Start();
 
         if (ReadyForMode()) { StartServices(); ShowWindow(); }
@@ -112,13 +117,21 @@ sealed class MidiContext : ApplicationContext
         string? message = null;
         try
         {
-            message = await _updater.CheckAsync() is { } v ? $"A versão {v} está pronta. Clique para reiniciar agora ou continue usando: ela entra quando você sair."
-                : manual ? $"Você já tem a versão mais nova ({_updater.Current.ToString(3)})." : null;
+            if (await _updater.CheckAsync() is { } v)
+            {
+                if (manual || _notified != v) message = $"A versão {v} está pronta. Clique para reiniciar agora ou continue usando: ela entra quando você sair.";
+                _notified = v;
+            }
+            else if (manual) message = $"Você já tem a versão mais nova ({_updater.Current.ToString(3)}).";
         }
-        catch (Exception e) { if (manual) message = "Não consegui atualizar: " + e.Message; }
+        catch (Exception e) { if (manual) message = "Não consegui atualizar: " + e.Message; } // falha na automática tenta de novo no próximo ciclo
         _updateItem.Text = _updater.Ready is { } ready ? $"Reiniciar e atualizar para {ready}" : "Procurar atualização";
         _updateItem.Enabled = true;
         if (message != null) _tray.ShowBalloonTip(10_000, "Senpai Cast", message, ToolTipIcon.Info);
+        // A próxima automática conta a partir desta checagem (feita agora, manual ou não).
+        _updateTimer.Stop();
+        _updateTimer.Interval = UpdateEveryMs;
+        _updateTimer.Start();
     }
 
     void OpenPlayerDialog()
