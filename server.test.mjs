@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, topanimesEpisodeAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1233,7 +1233,7 @@ test('TopAnimes: lista de episódios, players e stream pelo JSON do Vidstreaming
   assert.equal(one.referer, 'https://lara151wqe5113115das.booonceivu.shop/?id=l2t&img=a.jpg');
   assert.equal(one.headers.Referer, one.referer);
   assert.equal(one.delivery, undefined); // HLS abre sem Referer; o Castor decide se serve
-  assert.equal(one.cacheTag, 'tap2');
+  assert.equal(one.cacheTag, 'tap3');
   const direct = await resolveLink(EP, undefined, undefined, null);
   assert.equal(direct.streamUrl, 'https://cdn.example/sd.m3u8');
 
@@ -1270,6 +1270,7 @@ test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t
     if (String(url) === MP4) {
       assert.equal(h.Referer, PLAYER, 'a CDN do 1080p só abre com o Referer da página do player');
       assert.equal(h['Sec-Fetch-Dest'], 'video', 'e com Sec-Fetch-Dest: video (Akamai do ep 13)');
+      assert.equal(h['Sec-Fetch-Mode'], 'no-cors', 'e Sec-Fetch-Mode (a Akamai recusa sem ele)');
       assert.equal(h.Range, 'bytes=0-0');
       if (mp4Blocked) return { ok: false, status: 403, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'Access Denied' };
       return { ok: true, status: 206, headers: new Headers({ 'content-type': 'video/mp4' }), body: new ReadableStream({ start(c) { c.close(); } }), text: async () => '' };
@@ -1291,12 +1292,13 @@ test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t
   assert.equal(one.headers.Referer, PLAYER);
   assert.equal(typeof one.headers['User-Agent'], 'string');
   assert.equal(one.headers['Sec-Fetch-Dest'], 'video'); // o Castor repete o header exigido pela CDN
+  assert.equal(one.headers['Sec-Fetch-Mode'], 'no-cors');
   assert.deepEqual(one.captions, [
     { url: VTT_EN, language: 'en', name: 'English' },
     { url: VTT_PT, language: 'pt', name: 'Português' },
   ]);
   assert.equal(one.subtitle, VTT_PT); // legenda PT-BR pra queimar no transcode
-  assert.equal(one.cacheTag, 'tap2');
+  assert.equal(one.cacheTag, 'tap3');
 
   // O stream vai pro Castor com headers (Referer) e legendas (WebVTT).
   const k = new Castor('');
@@ -1315,6 +1317,119 @@ test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t
   assert.equal(fb.format, 'hls');
   assert.equal(fb.referer, JSON_PLAYER);
   assert.equal(fb.headers.Referer, JSON_PLAYER);
+  assert.equal(fb.subtitle, VTT_PT);
+});
+
+test('TopAnimes: protetor (tap_secure_issue → player.php) libera MP4 1080p e legendas', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const EP = 'https://topanimes.org/episodio/black-clover-2-episodio-13/';
+  const MP4 = 'https://cdn1-img.png.booonceivu.shop/video/x.aaa.mp4?X-Amz-Signature=1';
+  const HLS = 'https://cdn.example/sd.m3u8';
+  const VTT_PT = 'https://lara151.example/legenda.vtt?url=x_pt.srt';
+  const VTT_EN = 'https://lara151.example/legenda.vtt?url=x_en.srt';
+  const P1 = 'https://topanimes.org/player.php?id=p1';
+  const P2 = 'https://topanimes.org/player.php?id=p2';
+  const F1 = 'https://ru-boyceta.booonceivu.shop/?id=video/x.aaa.mp4&img=a.jpg';
+  const F2 = 'https://lara151.example/?id=Black-Clover/13';
+  const EP_ID = '722881';
+  const NONCE = 'n0nce';
+  const epHtml = `<div class="tap-episode-player" id="tap-episode-player"><div id="playcontainer" class="play"></div>
+    <div class="tap-episode-servers"><span class="tap-episode-servers-label">SERVIDORES</span>
+    <button type="button" class="tap-open" data-num="1">Zuplay</button><button type="button" class="tap-open" data-num="2">Vidstreaming</button></div></div>
+    <script>(function(){let d=new URLSearchParams({action:"tap_secure_issue",episode:"${EP_ID}",num:selected.dataset.num,nonce:"${NONCE}"});fetch("https://topanimes.org/wp-admin/admin-ajax.php",{method:"POST",body:d});})();</script>`;
+  const jsonRes = (obj, status = 200, extraHeaders = {}) => ({
+    ok: status >= 200 && status < 300, status, headers: new Headers({ 'content-type': 'application/json', ...extraHeaders }),
+    text: async () => JSON.stringify(obj), json: async () => obj,
+  });
+  const pageRes = (body, status = 200, extraHeaders = {}, location = null) => ({
+    ok: status >= 200 && status < 300, status,
+    headers: new Headers({ 'content-type': 'text/html', ...(location ? { location } : {}), ...extraHeaders }),
+    text: async () => body,
+  });
+  let mp4Blocked = false;
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const h = opts.headers ?? {};
+    const form = opts.body instanceof URLSearchParams ? opts.body : null;
+    if (u === EP) return pageRes(epHtml);
+    if (u === 'https://topanimes.org/wp-admin/admin-ajax.php') {
+      assert.equal(opts.method, 'POST');
+      assert.equal(h.Referer, EP);
+      assert.equal(h.Origin, 'https://topanimes.org');
+      assert.equal(form.get('action'), 'tap_secure_issue');
+      assert.equal(form.get('episode'), EP_ID);
+      assert.equal(form.get('nonce'), NONCE);
+      const num = form.get('num');
+      return jsonRes({ success: true, data: { url: `https://www.metilinksemvoce.site/topanimes.php?go=${num}` } });
+    }
+    if (u.startsWith('https://www.metilinksemvoce.site/topanimes.php?go=')) {
+      const num = u.split('go=')[1];
+      assert.equal(h.Referer, EP);
+      assert.equal(opts.redirect, 'manual');
+      return pageRes(`<script>var destination="/bridge.php?u=${encodeURIComponent(`https://formadeganhardinheiro.net/topanimeshd.php?token=tok${num}`)}";</script>`, 200, { 'set-cookie': `xbr_mp_sid_v1=abc${num}; path=/` });
+    }
+    if (u.startsWith('https://www.metilinksemvoce.site/bridge.php?')) {
+      const num = new URL(u).searchParams.get('u').match(/token=tok(\d)/)[1];
+      assert.ok(h.Cookie?.includes(`xbr_mp_sid_v1=abc${num}`), 'leva o cookie do protetor pro bridge');
+      return pageRes('', 302, {}, `https://formadeganhardinheiro.net/topanimeshd.php?token=tok${num}`);
+    }
+    if (u.startsWith('https://formadeganhardinheiro.net/topanimeshd.php?')) {
+      const num = /token=tok(\d)/.exec(u)[1];
+      if (u.includes('unlock=1')) {
+        assert.equal(h.Accept, 'application/json');
+        assert.ok(h.Cookie?.includes(`PHPSESSID=s${num}`), 'o unlock usa a sessão (PHPSESSID) da página do timer');
+        return jsonRes({ ok: true, proplayer: num === '1' ? P1 : P2 });
+      }
+      return pageRes('<title>Preparando player...</title>', 200, { 'set-cookie': `PHPSESSID=s${num}; path=/` });
+    }
+    if (u === P1) return pageRes(`<iframe src="${F1.replace(/&/g, '&amp;')}"></iframe>`);
+    if (u === P2) return pageRes(`<iframe src="${F2}"></iframe>`);
+    if (u === F1) return pageRes(`<script>jwplayer("p").setup({sources:[{"file":"${MP4}","type":"video/mp4","label":"1080p"}]});</script>`);
+    if (u === F2) {
+      assert.equal(h.Referer, P2);
+      assert.equal(h.Accept, 'application/json');
+      return jsonRes({
+        status: 'success',
+        midias: [{ qualidade: 'SD', url: HLS }, { qualidade: 'FD', url: 'https://cdn.example/fd.m3u8' }],
+        legendas: [{ label: 'English', url: VTT_EN }, { label: 'Português', url: VTT_PT }, { label: 'Outro', url: 'https://x.example/o.srt' }],
+      });
+    }
+    if (u === MP4) {
+      assert.equal(h.Referer, P1, 'a CDN do 1080p só abre com o Referer do player.php');
+      assert.equal(h['Sec-Fetch-Dest'], 'video');
+      assert.equal(h['Sec-Fetch-Mode'], 'no-cors');
+      assert.equal(h.Range, 'bytes=0-0');
+      if (mp4Blocked) return { ok: false, status: 403, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'Access Denied' };
+      return { ok: true, status: 206, headers: new Headers({ 'content-type': 'video/mp4' }), text: async () => '' };
+    }
+    return pageRes('', 404);
+  };
+
+  assert.deepEqual(topanimesEpisodeAccess(epHtml), { episode: EP_ID, nonce: NONCE, nums: ['1', '2'] });
+  assert.equal(topanimesEpisodeAccess('<html><body>sem protetor</body></html>'), null);
+
+  const one = await resolveLink(EP, undefined, undefined, null);
+  assert.equal(one.streamUrl, MP4); // MP4 1080p do 1º servidor vence o HLS 720p
+  assert.equal(one.delivery, 'DELIVERY_SERVE');
+  assert.equal(one.referer, P1);
+  assert.equal(one.headers.Referer, P1);
+  assert.equal(one.headers['Sec-Fetch-Dest'], 'video');
+  assert.equal(one.headers['Sec-Fetch-Mode'], 'no-cors');
+  assert.deepEqual(one.captions, [
+    { url: VTT_EN, language: 'en', name: 'English' },
+    { url: VTT_PT, language: 'pt', name: 'Português' },
+  ]);
+  assert.equal(one.subtitle, VTT_PT); // legendas vêm do 2º servidor (JSON)
+  assert.equal(one.cacheTag, 'tap3');
+
+  // CDN do MP4 bloqueada (403): cai pro HLS do JSON do 2º servidor, com legendas.
+  mp4Blocked = true;
+  const fb = await resolveLink(EP, undefined, undefined, null);
+  assert.equal(fb.streamUrl, HLS);
+  assert.equal(fb.format, 'hls');
+  assert.equal(fb.referer, F2);
+  assert.equal(fb.headers.Referer, F2);
   assert.equal(fb.subtitle, VTT_PT);
 });
 
@@ -1403,7 +1518,7 @@ test('agentes: player com HLS no JSON e MP4 1080p no HTML (Referer + legendas) c
     const u = String(url), h = opts.headers ?? {};
     seen.push([u, h.Referer ?? null, h.Accept ?? null, h['Sec-Fetch-Dest'] ?? null]);
     if (u === mp4) {
-      if (h.Referer === player && h['Sec-Fetch-Dest'] === 'video') return videoRes();
+      if (h.Referer === player && h['Sec-Fetch-Dest'] === 'video' && h['Sec-Fetch-Mode'] === 'no-cors') return videoRes();
       return { status: 403, headers: new Headers({ 'content-type': 'text/plain' }), body: null };
     }
     if (u === mp4b) return videoRes();
@@ -1441,6 +1556,7 @@ test('agentes: player com HLS no JSON e MP4 1080p no HTML (Referer + legendas) c
   assert.equal(one.referer, player);
   assert.equal(one.headers.Referer, player);
   assert.equal(one.headers['Sec-Fetch-Dest'], 'video');
+  assert.equal(one.headers['Sec-Fetch-Mode'], 'no-cors');
   assert.equal(one.subtitle, pt);
   assert.deepEqual(one.captions, [{ url: pt, language: 'pt', name: 'Português' }, { url: en, language: 'en', name: 'English' }]);
   assert.equal(one.cacheTag, 'pl2');

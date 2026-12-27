@@ -313,14 +313,19 @@ static class Resolvers
     }
 
     // ---------- TopAnimes ----------
-    // DooPlay com os players já renderizados no HTML do episódio (source-player-N).
-    // O 1º player (domínio booonceivu.shop) é HTML com jwplayer: um MP4 progressivo
-    // do episódio INTEIRO em 1080p; a CDN dele só abre com o Referer da página do
-    // player, então o stream vai com esses headers pro Castor (que serve a TV).
-    // Outro player (domínio booonceivu.shop) devolve JSON com as faixas HLS (SD=720p,
-    // LD=540p, FD=360p) e as legendas WebVTT em vários idiomas quando chamado com
-    // Accept: application/json e o Referer da página do episódio. É o plano B quando
-    // o MP4 não abre. Os demais (aviso/?url=) levam a players externos bloqueados.
+    // DooPlay. Antes os players vinham prontos no HTML do episódio (source-player-N);
+    // desde dez/2026 o site os esconde atrás de um "protetor": botões .tap-open
+    // (servidores) + nonce no script; admin-ajax (action=tap_secure_issue) emite um
+    // link que leva a metilinksemvoce.site → bridge.php → topanimeshd.php?token=...
+    // (página com timer de ~30s); o unlock devolve topanimes.org/player.php?id=...,
+    // que tem o iframe do player de verdade. O 1º servidor (Zuplay) é HTML com
+    // jwplayer: MP4 progressivo do episódio INTEIRO em 1080p; a CDN dele (Akamai)
+    // só abre com Referer + Sec-Fetch-Dest: video, então o stream vai com esses
+    // headers pro Castor (que serve a TV). O 2º (Vidstreaming) devolve JSON com as
+    // faixas HLS (SD=720p, LD=540p, FD=360p) e as legendas WebVTT em vários idiomas
+    // quando chamado com Accept: application/json e o Referer da página do player.
+    // É o plano B quando o MP4 não abre. Os demais (aviso/?url=) levam a players
+    // externos bloqueados. O layout antigo (iframes direto no HTML) segue aceito.
     public static string? TopanimesKind(string url)
     {
         var u = new Uri(url);
@@ -350,6 +355,149 @@ static class Resolvers
     public static List<string> TopanimesPlayerFrames(string html) =>
         Regex.Matches(html, @"<div[^>]*id=[""']source-player-\d+[""'][^>]*>[\s\S]{0,600}?<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)
             .Select(m => WebUtility.HtmlDecode(m.Groups[1].Value)).ToList();
+
+    // Dados do "protetor" no HTML do episódio: id do episódio, nonce do
+    // tap_secure_issue e os números dos servidores (.tap-open data-num).
+    public static (string episode, string nonce, List<string> nums)? TopanimesEpisodeAccess(string html)
+    {
+        var block = Regex.Match(html, @"\{[^{}]{0,400}\baction\s*:\s*[""']tap_secure_issue[""'][^{}]{0,400}\}");
+        if (!block.Success) return null;
+        var ep = Regex.Match(block.Value, @"\bepisode\s*:\s*[""'](\d+)[""']");
+        var nonce = Regex.Match(block.Value, @"\bnonce\s*:\s*[""']([^""']+)[""']");
+        if (!ep.Success || !nonce.Success) return null;
+        var nums = new List<string>();
+        foreach (Match b in Regex.Matches(html, @"<button\b[^>]*>", RegexOptions.IgnoreCase))
+        {
+            if (!Regex.IsMatch(b.Value, @"\btap-open\b")) continue;
+            var n = Regex.Match(b.Value, @"\bdata-num=[""'](\d+)[""']", RegexOptions.IgnoreCase);
+            if (n.Success && !nums.Contains(n.Groups[1].Value)) nums.Add(n.Groups[1].Value);
+        }
+        if (nums.Count == 0) nums.Add("1");
+        return (ep.Groups[1].Value, nonce.Groups[1].Value, nums);
+    }
+
+    static async Task<(HttpStatusCode status, string? location, string body)> TapHttp(HttpClient http, string url, string? referer, string accept = "text/html", HttpMethod? method = null, string? form = null, int timeoutMs = 20_000)
+    {
+        using var req = new HttpRequestMessage(method ?? HttpMethod.Get, url);
+        req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
+        req.Headers.TryAddWithoutValidation("Accept", accept);
+        if (referer != null) req.Headers.TryAddWithoutValidation("Referer", referer);
+        if (form != null)
+        {
+            req.Content = new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded");
+            req.Headers.TryAddWithoutValidation("Origin", "https://topanimes.org");
+        }
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(timeoutMs));
+        using var res = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+        var location = res.Headers.Location?.ToString();
+        var body = await res.Content.ReadAsStringAsync(cts.Token);
+        return (res.StatusCode, location, body);
+    }
+
+    // Passa pelo "protetor" de um servidor: emite o link (admin-ajax), segue a
+    // página "Preparando player..." (destination/bridge.php), espera o timer do
+    // topanimeshd.php (425 + wait) e devolve a URL do player.php.
+    static async Task<string?> TopanimesProtect(string epUrl, string episode, string nonce, string num)
+    {
+        try
+        {
+            // Cookies por fluxo (o PHPSESSID do timer fica no domínio do protetor).
+            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+            var form = $"action=tap_secure_issue&episode={Uri.EscapeDataString(episode)}&num={Uri.EscapeDataString(num)}&nonce={Uri.EscapeDataString(nonce)}";
+            var issued = await TapHttp(http, "https://topanimes.org/wp-admin/admin-ajax.php", epUrl, "application/json", HttpMethod.Post, form);
+            if ((int)issued.status < 200 || (int)issued.status >= 300) return null;
+            string? prot = null;
+            try
+            {
+                using var doc = JsonDocument.Parse(issued.body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("success", out var ok) && ok.ValueKind == JsonValueKind.True &&
+                    doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object &&
+                    data.TryGetProperty("url", out var uu) && uu.ValueKind == JsonValueKind.String)
+                    prot = uu.GetString();
+            }
+            catch (JsonException) { }
+            if (prot == null || !Regex.IsMatch(prot, @"^https?://", RegexOptions.IgnoreCase)) return null;
+
+            var page = await TapHttp(http, prot, epUrl);
+            var dest = Regex.Match(page.body, @"var\s+destination\s*=\s*[""']([^""']+)[""']");
+            if (!dest.Success) return null;
+            var bridge = new Uri(new Uri(prot), WebUtility.HtmlDecode(dest.Groups[1].Value)).AbsoluteUri;
+
+            var hop = await TapHttp(http, bridge, prot);
+            string? finalUrl = null;
+            if ((int)hop.status is >= 300 and < 400 && hop.location != null)
+                finalUrl = new Uri(new Uri(bridge), hop.location).AbsoluteUri;
+            else
+            {
+                var meta = Regex.Match(hop.body, @"http-equiv=[""']refresh[""'][^>]*content=[""'][^""']*url=([^""';]+)", RegexOptions.IgnoreCase);
+                if (meta.Success) finalUrl = new Uri(new Uri(bridge), WebUtility.HtmlDecode(meta.Groups[1].Value)).AbsoluteUri;
+            }
+            if (finalUrl == null || !Regex.IsMatch(finalUrl, @"^https?://", RegexOptions.IgnoreCase)) return null;
+
+            await TapHttp(http, finalUrl, bridge);
+
+            var unlockUrl = finalUrl + (finalUrl.Contains('?') ? "&" : "?") + "unlock=1";
+            var deadline = DateTime.UtcNow.AddSeconds(45);
+            while (DateTime.UtcNow < deadline)
+            {
+                var r = await TapHttp(http, unlockUrl, finalUrl, "application/json");
+                if ((int)r.status is >= 200 and < 300)
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(r.body);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                            doc.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True &&
+                            doc.RootElement.TryGetProperty("proplayer", out var pp) && pp.ValueKind == JsonValueKind.String)
+                        {
+                            var pl = pp.GetString();
+                            if (pl != null && Regex.IsMatch(pl, @"^https?://", RegexOptions.IgnoreCase)) return pl;
+                        }
+                    }
+                    catch (JsonException) { }
+                    return null;
+                }
+                if ((int)r.status == 425)
+                {
+                    var wait = 3;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(r.body);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                            doc.RootElement.TryGetProperty("wait", out var w) && w.ValueKind == JsonValueKind.Number)
+                            wait = Math.Clamp((int)Math.Ceiling(w.GetDouble()), 1, 5);
+                    }
+                    catch (JsonException) { }
+                    await Task.Delay(wait * 1000);
+                    continue;
+                }
+                return null;
+            }
+            return null;
+        }
+        catch { return null; }
+    }
+
+    // player.php?id=... tem o iframe do player de verdade; busca a resposta do
+    // player (JSON com mídias/legendas ou HTML com jwplayer).
+    static async Task<(string playerUrl, string referer, string reply)?> TopanimesPlayerReply(string proplayer)
+    {
+        try
+        {
+            var page = await FetchHtml(proplayer, null, "O player");
+            var fm = Regex.Match(page, @"<iframe[^>]*src=[""']([^""']+)[""']", RegexOptions.IgnoreCase);
+            if (!fm.Success) return null;
+            var frame = WebUtility.HtmlDecode(fm.Groups[1].Value);
+            if (!Uri.TryCreate(new Uri(proplayer), frame, out var pu)) return null;
+            var playerUrl = pu.AbsoluteUri;
+            if (Regex.IsMatch(pu.Host, @"^(www\.)?topanimes\.org$", RegexOptions.IgnoreCase)) return null;
+            var reply = await FetchHtml(playerUrl, proplayer, "O player", "application/json");
+            return (playerUrl, proplayer, reply);
+        }
+        catch { return null; }
+    }
 
     // Vídeos do jwplayer no HTML do player: a fonte em variáveis (var V="...")
     // ou em JSON ({"file":"...","label":"1080p"}).
@@ -406,7 +554,7 @@ static class Resolvers
     }
 
     // Confere se a CDN do MP4 aceita o link com o Referer da página do player.
-    // A Akamai (cdn1-img.png.booonceivu.shop) também exige Sec-Fetch-Dest: video — sem ele, 403.
+    // A Akamai (cdn1-img.png.booonceivu.shop) também exige Sec-Fetch-Dest: video + Sec-Fetch-Mode — sem eles, 403.
     static async Task<bool> TopanimesReachable(string url, string playerPage)
     {
         try
@@ -416,6 +564,7 @@ static class Resolvers
             req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
             req.Headers.TryAddWithoutValidation("Referer", playerPage);
             req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "video");
+            req.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "no-cors");
             req.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
             using var res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             var ct = res.Content.Headers.ContentType?.MediaType ?? "";
@@ -440,20 +589,43 @@ static class Resolvers
         (string? url, string? page) mp4 = default;
         var captions = new List<Caption>();
         var capSeen = new HashSet<string>();
-        foreach (var frame in TopanimesPlayerFrames(html))
+
+        var players = new List<(string playerUrl, string referer, string reply)>();
+        var access = TopanimesEpisodeAccess(html);
+        if (access != null)
         {
-            string url;
-            try { url = new Uri(new Uri(epUrl), frame).AbsoluteUri; } catch { continue; }
-            if (Regex.IsMatch(new Uri(url).Host, @"^(www\.)?topanimes\.org$")) continue; // aviso: leva a players externos bloqueados
-            string reply;
-            try { reply = await FetchHtml(url, epUrl, "O player", "application/json"); } catch { continue; }
-            Resolved? found = null;
+            var a = access.Value;
+            // O timer do protetor é ~30s por servidor: emite e espera todos em paralelo.
+            var unlocked = await Task.WhenAll(a.nums.Select(num => TopanimesProtect(epUrl, a.episode, a.nonce, num)));
+            var replies = await Task.WhenAll(unlocked.Where(p => p != null).Select(p => TopanimesPlayerReply(p!)));
+            foreach (var r in replies) if (r != null) players.Add(r.Value);
+        }
+        else
+        {
+            foreach (var frame in TopanimesPlayerFrames(html))
+            {
+                if (!Uri.TryCreate(new Uri(epUrl), frame, out var pu)) continue;
+                var url = pu.AbsoluteUri;
+                if (Regex.IsMatch(pu.Host, @"^(www\.)?topanimes\.org$", RegexOptions.IgnoreCase)) continue; // aviso: leva a players externos bloqueados
+                try
+                {
+                    var reply = await FetchHtml(url, epUrl, "O player", "application/json");
+                    players.Add((url, url, reply));
+                }
+                catch { }
+            }
+        }
+
+        foreach (var (url, referer, reply) in players)
+        {
+            var treated = false;
             try
             {
                 using var doc = JsonDocument.Parse(reply);
                 var root = doc.RootElement;
                 if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("midias", out var midias) && midias.ValueKind == JsonValueKind.Array)
                 {
+                    treated = true;
                     if (root.TryGetProperty("legendas", out var legs) && legs.ValueKind == JsonValueKind.Array)
                         foreach (var l in legs.EnumerateArray())
                         {
@@ -469,29 +641,29 @@ static class Resolvers
                         .Select(m => (url: m.GetProperty("url").GetString()!, q: ((m.TryGetProperty("qualidade", out var q) && q.ValueKind == JsonValueKind.String ? q.GetString() : "") ?? "").ToUpperInvariant()))
                         .OrderByDescending(x => x.q switch { "SD" => 3, "LD" => 2, "FD" => 1, _ => 0 })
                         .ToList();
-                    if (best.Count > 0) found = new Resolved { StreamUrl = best[0].url, Referer = url, Format = "hls" };
+                    if (hls == null && best.Count > 0) hls = new Resolved { StreamUrl = best[0].url, Referer = url, Format = "hls" };
                 }
             }
             catch (JsonException) { }
-            if (found != null) { hls ??= found; continue; }
+            if (treated) continue;
             if (mp4.url != null) continue;
             foreach (var v in TopanimesPlayerVideos(reply))
-                if (await TopanimesReachable(v.url, url)) { mp4 = (v.url, url); break; }
+                if (await TopanimesReachable(v.url, referer)) { mp4 = (v.url, referer); break; }
         }
         var pt = captions.FirstOrDefault(c => c.Language == "pt");
         if (mp4.url != null)
             return new Resolved
             {
                 StreamUrl = mp4.url, Referer = mp4.page, Delivery = "DELIVERY_SERVE",
-                Headers = new() { ["Referer"] = mp4.page!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video" },
-                Captions = captions.Count > 0 ? captions : null, Subtitle = pt?.Url, CacheTag = "tap2",
+                Headers = new() { ["Referer"] = mp4.page!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video", ["Sec-Fetch-Mode"] = "no-cors" },
+                Captions = captions.Count > 0 ? captions : null, Subtitle = pt?.Url, CacheTag = "tap3",
             };
         if (hls != null)
         {
-            hls.Headers = new() { ["Referer"] = hls.Referer!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video" };
+            hls.Headers = new() { ["Referer"] = hls.Referer!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video", ["Sec-Fetch-Mode"] = "no-cors" };
             hls.Captions = captions.Count > 0 ? captions : null;
             hls.Subtitle = pt?.Url;
-            hls.CacheTag = "tap2";
+            hls.CacheTag = "tap3";
             return hls;
         }
         throw new Exception("Não achei um vídeo tocável neste episódio no TopAnimes.");
@@ -978,7 +1150,7 @@ static class Resolvers
                 StreamUrl = found.Url, Referer = found.Referer,
                 Format = Regex.IsMatch(found.Url, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase) ? "hls" : null,
                 Delivery = serve ? "DELIVERY_SERVE" : null,
-                Headers = new() { ["Referer"] = found.Referer, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video" },
+                Headers = new() { ["Referer"] = found.Referer, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video", ["Sec-Fetch-Mode"] = "no-cors" },
                 Captions = found.Captions, Subtitle = found.Subtitle, CacheTag = "pl2",
             };
         }

@@ -481,14 +481,19 @@ async function ifEpisodes(projectUrl) {
 }
 
 // ---------- TopAnimes ----------
-// DooPlay com os players já renderizados no HTML do episódio (source-player-N).
-// O 1º player (domínio booonceivu.shop) é HTML com jwplayer: um MP4 progressivo
-// do episódio INTEIRO em 1080p; a CDN dele só abre com o Referer da página do
-// player, então o stream vai com esses headers pro Castor (que serve a TV).
-// Outro player (domínio booonceivu.shop) devolve JSON com as faixas HLS (SD=720p,
-// LD=540p, FD=360p) e as legendas WebVTT em vários idiomas quando chamado com
-// Accept: application/json e o Referer da página do episódio. É o plano B quando
-// o MP4 não abre. Os demais (aviso/?url=) levam a players externos bloqueados.
+// DooPlay. Antes os players vinham prontos no HTML do episódio (source-player-N);
+// desde dez/2026 o site os esconde atrás de um "protetor": botões .tap-open
+// (servidores) + nonce no script; admin-ajax (action=tap_secure_issue) emite um
+// link que leva a metilinksemvoce.site → bridge.php → topanimeshd.php?token=...
+// (página com timer de ~30s); o unlock devolve topanimes.org/player.php?id=...,
+// que tem o iframe do player de verdade. O 1º servidor (Zuplay) é HTML com
+// jwplayer: MP4 progressivo do episódio INTEIRO em 1080p; a CDN dele (Akamai)
+// só abre com Referer + Sec-Fetch-Dest: video, então o stream vai com esses
+// headers pro Castor (que serve a TV). O 2º (Vidstreaming) devolve JSON com as
+// faixas HLS (SD=720p, LD=540p, FD=360p) e as legendas WebVTT em vários idiomas
+// quando chamado com Accept: application/json e o Referer da página do player.
+// É o plano B quando o MP4 não abre. Os demais (aviso/?url=) levam a players
+// externos bloqueados. O layout antigo (iframes direto no HTML) segue aceito.
 export function topanimesKind(url) {
   const u = new URL(url);
   if (!/^(www\.)?topanimes\.org$/.test(u.hostname)) return null;
@@ -516,6 +521,119 @@ export function topanimesParseEpisodes(html, origin) {
 export function topanimesPlayerFrames(html) {
   return [...html.matchAll(/<div[^>]*id=['"]source-player-\d+['"][^>]*>[\s\S]{0,600}?<iframe[^>]*src=['"]([^'"]+)['"]/gi)]
     .map((m) => m[1].replace(/&amp;/g, '&'));
+}
+
+// Dados do "protetor" no HTML do episódio: id do episódio, nonce do
+// tap_secure_issue e os números dos servidores (.tap-open data-num).
+export function topanimesEpisodeAccess(html) {
+  const block = /\{[^{}]{0,400}\baction\s*:\s*["']tap_secure_issue["'][^{}]{0,400}\}/.exec(html)?.[0];
+  if (!block) return null;
+  const episode = /\bepisode\s*:\s*["'](\d+)["']/.exec(block)?.[1];
+  const nonce = /\bnonce\s*:\s*["']([^"']+)["']/.exec(block)?.[1];
+  if (!episode || !nonce) return null;
+  const nums = [];
+  for (const m of html.matchAll(/<button\b[^>]*>/gi)) {
+    if (!/\btap-open\b/.test(m[0])) continue;
+    const n = /\bdata-num=["'](\d+)["']/i.exec(m[0])?.[1];
+    if (n && !nums.includes(n)) nums.push(n);
+  }
+  return { episode, nonce, nums: nums.length ? nums : ['1'] };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function topanimesCookieJar() {
+  const jar = new Map();
+  return {
+    header: () => [...jar].map(([k, v]) => `${k}=${v}`).join('; '),
+    save: (res) => {
+      for (const c of res.headers?.getSetCookie?.() ?? []) {
+        const p = c.split(';')[0], i = p.indexOf('=');
+        if (i > 0) jar.set(p.slice(0, i), p.slice(i + 1));
+      }
+    },
+  };
+}
+
+// Passa pelo "protetor" de um servidor: emite o link (admin-ajax), segue a
+// página "Preparando player..." (destination/bridge.php), espera o timer do
+// topanimeshd.php (425 + wait) e devolve a URL do player.php.
+async function topanimesProtect(epUrl, access, num) {
+  const jar = topanimesCookieJar();
+  try {
+    const go = async (url, { referer, accept = 'text/html', method, body } = {}) => {
+      const res = await fetch(url, {
+        method,
+        body,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': BROWSER_UA, Accept: accept,
+          ...(referer ? { Referer: referer } : {}),
+          ...(body ? { Origin: 'https://topanimes.org', 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
+          ...(jar.header() ? { Cookie: jar.header() } : {}),
+        },
+        signal: AbortSignal.timeout(20_000),
+      });
+      jar.save(res);
+      return res;
+    };
+    let res = await go('https://topanimes.org/wp-admin/admin-ajax.php', {
+      referer: epUrl, accept: 'application/json', method: 'POST',
+      body: new URLSearchParams({ action: 'tap_secure_issue', episode: access.episode, num, nonce: access.nonce }),
+    });
+    const issued = await res.json().catch(() => null);
+    const prot = issued?.success && typeof issued?.data?.url === 'string' ? issued.data.url : null;
+    if (!res.ok || !prot || !/^https?:\/\//i.test(prot)) return null;
+
+    res = await go(prot, { referer: epUrl });
+    const protPage = await res.text();
+    const dest = /var\s+destination\s*=\s*["']([^"']+)["']/.exec(protPage)?.[1];
+    if (!dest) return null;
+    const bridge = new URL(dest.replace(/&amp;/g, '&'), prot).href;
+
+    res = await go(bridge, { referer: prot });
+    let finalUrl = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (finalUrl) finalUrl = new URL(finalUrl, bridge).href;
+    else {
+      const html = await res.text();
+      const meta = /http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"';]+)/i.exec(html)?.[1];
+      if (!meta) return null;
+      finalUrl = new URL(meta.replace(/&amp;/g, '&'), bridge).href;
+    }
+    if (!/^https?:\/\//i.test(finalUrl)) return null;
+
+    res = await go(finalUrl, { referer: bridge });
+    await res.text().catch(() => '');
+
+    const unlockUrl = new URL(finalUrl);
+    unlockUrl.searchParams.set('unlock', '1');
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
+      res = await go(unlockUrl.href, { referer: finalUrl, accept: 'application/json' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && typeof data?.proplayer === 'string' && /^https?:\/\//i.test(data.proplayer)) return data.proplayer;
+      const wait = Number(data?.wait);
+      if (res.status === 425 && wait > 0) await sleep(Math.min(wait, 5) * 1000);
+      else return null;
+    }
+    return null;
+  } catch { return null; }
+}
+
+// player.php?id=... tem o iframe do player de verdade; busca a resposta do
+// player (JSON com mídias/legendas ou HTML com jwplayer).
+async function topanimesPlayerReply(proplayer) {
+  let page;
+  try { page = await fetchHtml(proplayer, { name: 'O player' }); } catch { return null; }
+  const frame = /<iframe[^>]*src=["']([^"']+)["']/i.exec(page)?.[1]?.replace(/&amp;/g, '&');
+  if (!frame) return null;
+  let url;
+  try { url = new URL(frame, proplayer).href; } catch { return null; }
+  if (/^(www\.)?topanimes\.org$/i.test(new URL(url).hostname)) return null;
+  try {
+    const reply = await fetchHtml(url, { referer: proplayer, name: 'O player', accept: 'application/json' });
+    return { url, referer: proplayer, reply };
+  } catch { return null; }
 }
 
 // O rótulo do site engana: SD é 720p, LD é 540p e FD é 360p (ffprobe).
@@ -582,10 +700,10 @@ export function topanimesLang(label) {
 }
 
 // Confere se a CDN do MP4 aceita o link com o Referer da página do player.
-// A Akamai (cdn1-img.png.booonceivu.shop) também exige Sec-Fetch-Dest: video — sem ele, 403.
+// A Akamai (cdn1-img.png.booonceivu.shop) também exige Sec-Fetch-Dest: video + Sec-Fetch-Mode — sem eles, 403.
 async function topanimesReachable(url, playerPage) {
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA, Referer: playerPage, 'Sec-Fetch-Dest': 'video', Range: 'bytes=0-0' }, signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA, Referer: playerPage, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors', Range: 'bytes=0-0' }, signal: AbortSignal.timeout(10_000) });
     try { await res.body?.cancel?.(); } catch {}
     const ct = res.headers?.get?.('content-type') ?? '';
     return (res.status === 200 || res.status === 206) && /^video\//i.test(ct);
@@ -596,36 +714,54 @@ async function topanimesStream(epUrl) {
   const html = await fetchHtml(epUrl, { name: 'O TopAnimes' });
   let hls = null, mp4 = null;
   const captions = [], capSeen = new Set();
-  for (const frame of topanimesPlayerFrames(html)) {
-    let url;
-    try { url = new URL(frame, epUrl).href; } catch { continue; }
-    if (/^(www\.)?topanimes\.org$/.test(new URL(url).hostname)) continue; // aviso: leva a players externos bloqueados
-    let reply;
-    try { reply = await fetchHtml(url, { referer: epUrl, name: 'O player', accept: 'application/json' }); } catch { continue; }
+
+  // Resposta JSON do player (Vidstreaming): mídias HLS e legendas WebVTT.
+  const takeJson = (reply, playerUrl) => {
     let data = null;
     try { data = JSON.parse(reply); } catch {}
-    if (data && typeof data === 'object' && Array.isArray(data.midias)) {
-      for (const l of Array.isArray(data.legendas) ? data.legendas : []) {
-        if (typeof l?.url !== 'string' || !/^https?:\/\//i.test(l.url) || capSeen.has(l.url)) continue;
-        const label = typeof l.label === 'string' ? l.label : '', lang = topanimesLang(label);
-        if (!lang) continue;
-        capSeen.add(l.url);
-        captions.push({ url: l.url, language: lang, name: label });
-      }
-      const best = data.midias
-        .filter((m) => typeof m?.url === 'string' && /^https?:\/\//i.test(m.url))
-        .sort((a, b) => (TAP_QUALITY[(b.qualidade ?? '').toUpperCase()] ?? 0) - (TAP_QUALITY[(a.qualidade ?? '').toUpperCase()] ?? 0));
-      if (!hls && best.length) hls = { streamUrl: best[0].url, referer: url, format: 'hls' };
-      continue;
+    if (!data || typeof data !== 'object' || !Array.isArray(data.midias)) return false;
+    for (const l of Array.isArray(data.legendas) ? data.legendas : []) {
+      if (typeof l?.url !== 'string' || !/^https?:\/\//i.test(l.url) || capSeen.has(l.url)) continue;
+      const label = typeof l.label === 'string' ? l.label : '', lang = topanimesLang(label);
+      if (!lang) continue;
+      capSeen.add(l.url);
+      captions.push({ url: l.url, language: lang, name: label });
     }
+    const best = data.midias
+      .filter((m) => typeof m?.url === 'string' && /^https?:\/\//i.test(m.url))
+      .sort((a, b) => (TAP_QUALITY[(b.qualidade ?? '').toUpperCase()] ?? 0) - (TAP_QUALITY[(a.qualidade ?? '').toUpperCase()] ?? 0));
+    if (!hls && best.length) hls = { streamUrl: best[0].url, referer: playerUrl, format: 'hls' };
+    return true;
+  };
+
+  const players = [];
+  const access = topanimesEpisodeAccess(html);
+  if (access) {
+    // O timer do protetor é ~30s por servidor: emite e espera todos em paralelo.
+    const pages = await Promise.all(access.nums.map((num) => topanimesProtect(epUrl, access, num)));
+    const replies = await Promise.all(pages.filter(Boolean).map((p) => topanimesPlayerReply(p)));
+    for (const r of replies) if (r) players.push(r);
+  } else {
+    for (const frame of topanimesPlayerFrames(html)) {
+      let url;
+      try { url = new URL(frame, epUrl).href; } catch { continue; }
+      if (/^(www\.)?topanimes\.org$/.test(new URL(url).hostname)) continue; // aviso: leva a players externos bloqueados
+      try {
+        const reply = await fetchHtml(url, { referer: epUrl, name: 'O player', accept: 'application/json' });
+        players.push({ url, referer: url, reply });
+      } catch {}
+    }
+  }
+  for (const { url, referer, reply } of players) {
+    if (takeJson(reply, url)) continue;
     if (mp4) continue;
     for (const v of topanimesPlayerVideos(reply))
-      if (await topanimesReachable(v.url, url)) { mp4 = { streamUrl: v.url, referer: url }; break; }
+      if (await topanimesReachable(v.url, referer)) { mp4 = { streamUrl: v.url, referer }; break; }
   }
   const pt = captions.find((c) => c.language === 'pt');
-  const extra = { captions: captions.length ? captions : undefined, subtitle: pt?.url, cacheTag: 'tap2' };
-  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video' }, ...extra };
-  if (hls) return { ...hls, headers: { Referer: hls.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video' }, ...extra };
+  const extra = { captions: captions.length ? captions : undefined, subtitle: pt?.url, cacheTag: 'tap3' };
+  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors' }, ...extra };
+  if (hls) return { ...hls, headers: { Referer: hls.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors' }, ...extra };
   throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
 }
 
@@ -1048,7 +1184,7 @@ async function directEpisodes(name, pageUrl) {
 export async function streamOk(url, referer) {
   try {
     const res = await fetch(url, {
-      headers: { 'User-Agent': BROWSER_UA, Range: 'bytes=0-262143', 'Sec-Fetch-Dest': 'video', ...(referer ? { Referer: referer } : {}) },
+      headers: { 'User-Agent': BROWSER_UA, Range: 'bytes=0-262143', 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors', ...(referer ? { Referer: referer } : {}) },
       signal: AbortSignal.timeout(12_000),
     });
     if (res.status !== 200 && res.status !== 206) { res.body?.cancel().catch(() => {}); return false; }
@@ -1298,8 +1434,8 @@ export class Enhancer {
     if (!hls) return ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto'];
     return [
       '-user_agent', BROWSER_UA,
-      // CDNs de player (Akamai do TopAnimes) exigem Sec-Fetch-Dest: video além do Referer.
-      '-headers', `Sec-Fetch-Dest: video\r\n${referer ? `Referer: ${referer}\r\n` : ''}`,
+      // CDNs de player (Akamai do TopAnimes) exigem Sec-Fetch-Dest + Sec-Fetch-Mode além do Referer.
+      '-headers', `Sec-Fetch-Dest: video\r\nSec-Fetch-Mode: no-cors\r\n${referer ? `Referer: ${referer}\r\n` : ''}`,
       '-protocol_whitelist', 'file,http,https,tcp,tls,crypto',
       // -reconnect_streamed reconecta no EOF normal da playlist; fontes que
       // ignoram Range (ex. akumast.net) devolvem tudo de novo → loop infinito.
@@ -1312,7 +1448,7 @@ export class Enhancer {
   // Baixamos o arquivo inteiro primeiro (rápido) e transcodificamos do local.
   async downloadSource(url, referer) {
     const local = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.bin`);
-    const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA, '-H', 'Sec-Fetch-Dest: video',
+    const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA, '-H', 'Sec-Fetch-Dest: video', '-H', 'Sec-Fetch-Mode: no-cors',
       ...(referer ? ['-e', referer] : []), '-o', local, url];
     const code = await new Promise((resolve) => {
       const p = spawn('curl', args, { windowsHide: true });
@@ -1327,7 +1463,7 @@ export class Enhancer {
   async bestVariant(masterUrl, referer) {
     let text;
     try {
-      const res = await fetch(masterUrl, { headers: { 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', ...(referer ? { Referer: referer } : {}) }, signal: AbortSignal.timeout(15_000) });
+      const res = await fetch(masterUrl, { headers: { 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors', ...(referer ? { Referer: referer } : {}) }, signal: AbortSignal.timeout(15_000) });
       text = await res.text();
     } catch { return masterUrl; }
     if (!text.includes('#EXT-X-STREAM-INF')) return masterUrl;
@@ -1851,7 +1987,7 @@ export async function resolveLink(link, episode, audio, sites = null) {
       streamUrl: found.url, referer: found.referer,
       format: /\.m3u8(\?|$)/i.test(found.url) ? 'hls' : undefined,
       delivery: serve ? 'DELIVERY_SERVE' : undefined,
-      headers: { Referer: found.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video' },
+      headers: { Referer: found.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', 'Sec-Fetch-Mode': 'no-cors' },
       captions: found.captions ?? undefined, subtitle: found.subtitle ?? undefined,
       cacheTag: 'pl2',
     };
