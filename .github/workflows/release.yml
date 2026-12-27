@@ -8,6 +8,8 @@ permissions:
   contents: write
 jobs:
   publicar:
+    # Só o dono do repositório pode disparar uma publicação (tag enviada por outra conta é ignorada).
+    if: github.actor == github.repository_owner
     runs-on: windows-latest
     defaults:
       run:
