@@ -552,6 +552,19 @@ export function topanimesPlayerVideos(html) {
 export function topanimesLang(label) {
   const raw = String(label ?? '');
   const l = raw.toLowerCase();
+  if (/^(?:pt|por)\b/.test(l)) return 'pt';
+  if (/^(?:en|eng)\b/.test(l)) return 'en';
+  if (/^(?:es|spa)\b/.test(l)) return 'es';
+  if (/^(?:fr|fre|fra)\b/.test(l)) return 'fr';
+  if (/^(?:id|ind)\b/.test(l)) return 'id';
+  if (/^(?:fil|tl)\b/.test(l)) return 'fil';
+  if (/^(?:zh|chi|zho)\b/.test(l)) return 'zh';
+  if (/^(?:ar|ara)\b/.test(l)) return 'ar';
+  if (/^(?:ru|rus)\b/.test(l)) return 'ru';
+  if (/^(?:tr|tur)\b/.test(l)) return 'tr';
+  if (/^(?:vi|vie)\b/.test(l)) return 'vi';
+  if (/^(?:th|tha)\b/.test(l)) return 'th';
+  if (/^(?:ms|may)\b/.test(l)) return 'ms';
   if (l.includes('portug')) return 'pt';
   if (l.includes('english')) return 'en';
   if (l.includes('espa')) return 'es';
@@ -569,9 +582,10 @@ export function topanimesLang(label) {
 }
 
 // Confere se a CDN do MP4 aceita o link com o Referer da página do player.
+// A Akamai (cdn1-img.png.booonceivu.shop) também exige Sec-Fetch-Dest: video — sem ele, 403.
 async function topanimesReachable(url, playerPage) {
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA, Referer: playerPage, Range: 'bytes=0-0' }, signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(url, { headers: { 'User-Agent': BROWSER_UA, Referer: playerPage, 'Sec-Fetch-Dest': 'video', Range: 'bytes=0-0' }, signal: AbortSignal.timeout(10_000) });
     try { await res.body?.cancel?.(); } catch {}
     const ct = res.headers?.get?.('content-type') ?? '';
     return (res.status === 200 || res.status === 206) && /^video\//i.test(ct);
@@ -610,8 +624,8 @@ async function topanimesStream(epUrl) {
   }
   const pt = captions.find((c) => c.language === 'pt');
   const extra = { captions: captions.length ? captions : undefined, subtitle: pt?.url, cacheTag: 'tap2' };
-  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, 'User-Agent': BROWSER_UA }, ...extra };
-  if (hls) return { ...hls, headers: { Referer: hls.referer, 'User-Agent': BROWSER_UA }, ...extra };
+  if (mp4) return { ...mp4, delivery: 'DELIVERY_SERVE', headers: { Referer: mp4.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video' }, ...extra };
+  if (hls) return { ...hls, headers: { Referer: hls.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video' }, ...extra };
   throw new Error('Não achei um vídeo tocável neste episódio no TopAnimes.');
 }
 
@@ -741,55 +755,168 @@ const isMediaUrl = (s) => /^https?:\/\//i.test(s) && (/\.(m3u8|mp4)(\?|$)/i.test
 const GOOGLEVIDEO_HEIGHT = { 18: 360, 22: 720, 37: 1080, 38: 2160, 59: 480, 78: 480 };
 const googleVideoRank = (u) => /googlevideo\.com\/videoplayback/i.test(u) ? (GOOGLEVIDEO_HEIGHT[+new URL(u).searchParams.get('itag')] ?? 0) : 0;
 
-export function mediaUrlsFromJson(json) {
+// Fontes rotuladas de um player (HTML): jwplayer com file+label (o rótulo
+// "1080p" vem aqui), var V="..." (a fonte que o TopAnimes usava), fileUrl=,
+// <video src> e URLs .mp4/.m3u8/googlevideo soltas.
+export function playerSourcesFromHtml(html) {
+  const decoded = html.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/\\u003d/g, '=');
   const found = [];
   const seen = new Set();
+  const add = (raw, label) => {
+    const u = String(raw).replace(/\\+$/, '').trim();
+    if (!isMediaUrl(u) || seen.has(u)) return;
+    seen.add(u);
+    found.push([u, String(label ?? '').trim() || null]);
+  };
+  for (const m of decoded.matchAll(/\{[^{}]{0,4000}?\bfile\b["']?\s*:\s*(?:"([^"]+)"|'([^']+)')[^{}]{0,400}?\}/gi)) {
+    const lb = /\blabel\b["']?\s*:\s*(?:"([^"]*)"|'([^']*)')/i.exec(m[0]);
+    add(m[1] ?? m[2], lb ? (lb[1] ?? lb[2]) : null);
+  }
+  for (const m of decoded.matchAll(/\bvar\s+V\s*=\s*"([^"]+)"/gi)) add(m[1], null);
+  for (const m of decoded.matchAll(/["']file["']\s*:\s*["']([^"']+)["']/gi)) add(m[1], null);
+  for (const m of decoded.matchAll(/["']?fileUrl["']?\s*[:=]\s*["']([^"']+)["']/gi)) add(m[1], null);
+  for (const m of decoded.matchAll(/<(?:source|video)[^>]+src=["']([^"']+)["']/gi)) add(m[1], null);
+  for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/g)) add(m[0], null);
+  for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]*googlevideo\.com\/videoplayback[^\s"'<>\\]*/g)) add(m[0], null);
+  return found;
+}
+
+// Fontes do JSON do player com o rótulo do objeto (label/qualidade/quality)
+// — ex.: {"qualidade":"SD","url":"..."} ou {"file":"...","label":"1080p"}.
+export function playerSourcesFromJson(json) {
+  const found = [];
+  const seen = new Set();
+  const add = (raw, label) => {
+    const u = String(raw).replace(/\\+$/, '').trim();
+    if (!isMediaUrl(u) || seen.has(u)) return;
+    seen.add(u);
+    found.push([u, String(label ?? '').trim() || null]);
+  };
   const walk = (v) => {
-    if (typeof v === 'string') {
-      if (isMediaUrl(v) && !seen.has(v)) { seen.add(v); found.push(v); }
-    } else if (Array.isArray(v)) v.forEach(walk);
-    else if (v && typeof v === 'object') for (const k of Object.keys(v)) walk(v[k]);
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (!v || typeof v !== 'object') return;
+    let label = null;
+    for (const k of Object.keys(v)) {
+      if (!/^(?:label|qualidade|quality|resolution|resolucao)$/i.test(k)) continue;
+      if (typeof v[k] === 'string' || typeof v[k] === 'number') label = String(v[k]);
+    }
+    for (const k of Object.keys(v)) {
+      if (typeof v[k] === 'string') { if (isMediaUrl(v[k])) add(v[k], label); }
+      else walk(v[k]);
+    }
   };
   try { walk(JSON.parse(json)); } catch {}
   return found;
 }
 
-export function mediaUrlsFromHtml(html) {
-  const decoded = html.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/\\u003d/g, '=');
-  const found = [];
+export function mediaUrlsFromJson(json) { return playerSourcesFromJson(json).map((s) => s[0]); }
+
+export function mediaUrlsFromHtml(html) { return playerSourcesFromHtml(html).map((s) => s[0]); }
+
+// Legendas WebVTT que os players trazem no JSON (legendas[]/subtitles[]/
+// captions[]/tracks[]) com o código de idioma que o Castor aceita.
+export function playerCaptionsFromJson(json) {
+  const caps = [];
   const seen = new Set();
-  const add = (u) => {
-    u = u.replace(/\\+$/, '').trim();
-    if (isMediaUrl(u) && !seen.has(u)) { seen.add(u); found.push(u); }
+  const walk = (v) => {
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    if (!v || typeof v !== 'object') return;
+    for (const key of Object.keys(v)) {
+      const val = v[key];
+      if (Array.isArray(val) && /^(?:legendas|subtitles|captions|tracks|subs)$/i.test(key)) {
+        for (const item of val) {
+          if (!item || typeof item !== 'object') continue;
+          let url = null, label = null;
+          for (const k of Object.keys(item)) {
+            if (typeof item[k] !== 'string') continue;
+            if (/^(?:url|file|src|link)$/i.test(k)) url ??= item[k];
+            else if (/^(?:label|name|lang|language)$/i.test(k)) label ??= item[k];
+          }
+          if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) continue;
+          const lang = topanimesLang(label ?? '');
+          if (!lang) continue;
+          seen.add(url);
+          caps.push({ url, language: lang, name: label ?? lang });
+        }
+      }
+      walk(val);
+    }
   };
-  for (const m of decoded.matchAll(/["']file["']\s*:\s*["']([^"']+)["']/gi)) add(m[1]);
-  for (const m of decoded.matchAll(/["']?fileUrl["']?\s*[:=]\s*["']([^"']+)["']/gi)) add(m[1]);
-  for (const m of decoded.matchAll(/<(?:source|video)[^>]+src=["']([^"']+)["']/gi)) add(m[1]);
-  for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s"'<>\\]*)?/g)) add(m[0]);
-  for (const m of decoded.matchAll(/https?:\/\/[^\s"'<>\\]*googlevideo\.com\/videoplayback[^\s"'<>\\]*/g)) add(m[0]);
-  return found;
+  try { walk(JSON.parse(json)); } catch {}
+  return caps;
+}
+
+// Qualidade pela altura no rótulo (1080p/720p/4K) ou pelo itag do googlevideo.
+// Rótulos de HLS às vezes mentem (SD=720p no TopAnimes): só números contam
+// e o stream ainda é conferido com Range antes de valer.
+export function qualityRank(label, url) {
+  let rank = googleVideoRank(url);
+  if (!label) return rank;
+  const l = String(label).toLowerCase();
+  if (l.includes('4k') || l.includes('2160')) rank = Math.max(rank, 2160);
+  const m = /(\d{3,4})p?\b/.exec(l);
+  if (m && +m[1] >= 240 && +m[1] <= 4320) rank = Math.max(rank, +m[1]);
+  return rank;
+}
+
+// Stream de um player de site aprovado. Lição do TopAnimes: o mesmo player
+// devolve HLS 720p no JSON (Accept: application/json) e um jwplayer com MP4
+// 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
+// rotulada (MP4 na frente em empate) e conferimos com Range + Referer da
+// página do player (a CDN pode exigi-lo; sem ele a TV precisa do relay).
+export async function embedStream(epUrl, verify) {
+  const page = await fetchHtml(epUrl, { name: 'O site' });
+  const candidates = [];
+  const captions = [];
+  let order = 0;
+  const add = (sources, referer) => {
+    for (const [url, label] of sources) {
+      if (candidates.some((c) => c.url === url)) continue;
+      candidates.push({ url, referer, rank: qualityRank(label, url), hls: /\.m3u8(\?|$)/i.test(url), order: order++ });
+    }
+  };
+  const looksJson = (s) => /^\s*[\[{]/.test(s);
+  for (const frame of iframeSrcs(page, epUrl).slice(0, 8)) {
+    let reply = null, htmlReply = null;
+    try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch {}
+    if (reply != null) {
+      if (looksJson(reply)) {
+        const sources = playerSourcesFromJson(reply);
+        add(sources, frame);
+        captions.push(...playerCaptionsFromJson(reply));
+        // O JSON traz só faixas HLS? A página HTML do player pode ter o MP4 1080p.
+        if (!sources.some((s) => /\.mp4(\?|$)/i.test(s[0])))
+          try { htmlReply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'text/html', timeoutMs: 12_000 }); } catch {}
+      } else htmlReply = reply;
+    }
+    if (htmlReply == null) continue;
+    if (looksJson(htmlReply)) {
+      add(playerSourcesFromJson(htmlReply), frame);
+      captions.push(...playerCaptionsFromJson(htmlReply));
+      continue;
+    }
+    add(playerSourcesFromHtml(htmlReply), frame);
+    // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
+    const vg = /https:\/\/www\.blogger\.com\/video\.g\?token=[^"'\s]+/i.exec(htmlReply)?.[0];
+    if (vg) { try { add([[await bloggerStream(vg, epUrl), null]], frame); } catch {} }
+  }
+  add(playerSourcesFromHtml(page), epUrl);
+  candidates.sort((a, b) => b.rank - a.rank || (a.hls - b.hls) || a.order - b.order);
+  for (const c of candidates) {
+    if (verify && !(await streamOk(c.url, c.referer))) continue;
+    const caps = [...new Map(captions.map((x) => [x.url, x])).values()];
+    const pt = caps.find((x) => x.language === 'pt');
+    return {
+      url: c.url, referer: c.referer,
+      needsReferer: verify && !(await streamOk(c.url, null)),
+      captions: caps.length ? caps : null, subtitle: pt?.url ?? null,
+    };
+  }
+  return null;
 }
 
 export async function embedStreamFromPage(epUrl, verify) {
-  const html = await fetchHtml(epUrl, { name: 'O site' });
-  const candidates = [];
-  for (const frame of iframeSrcs(html, epUrl).slice(0, 8)) {
-    let reply;
-    try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch { continue; }
-    const trimmed = reply.trimStart();
-    const fromPlayer = trimmed.startsWith('{') || trimmed.startsWith('[') ? mediaUrlsFromJson(reply) : mediaUrlsFromHtml(reply);
-    // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
-    const vg = /https:\/\/www\.blogger\.com\/video\.g\?token=[^"'\s]+/i.exec(reply)?.[0];
-    if (vg) { try { fromPlayer.unshift(await bloggerStream(vg, epUrl)); } catch {} }
-    fromPlayer.sort((a, b) => googleVideoRank(b) - googleVideoRank(a)); // melhor itag primeiro
-    for (const c of fromPlayer.slice(0, 4)) candidates.push([c, frame]);
-  }
-  const fromPage = mediaUrlsFromHtml(html).sort((a, b) => googleVideoRank(b) - googleVideoRank(a));
-  for (const c of fromPage.slice(0, 4)) candidates.push([c, epUrl]);
-  for (const [url, referer] of candidates) {
-    if (!verify || await streamOk(url, referer)) return url;
-  }
-  return null;
+  return (await embedStream(epUrl, verify))?.url ?? null;
 }
 
 async function embedEpisodes(pageUrl) {
@@ -921,7 +1048,7 @@ async function directEpisodes(name, pageUrl) {
 export async function streamOk(url, referer) {
   try {
     const res = await fetch(url, {
-      headers: { 'User-Agent': BROWSER_UA, Range: 'bytes=0-262143', ...(referer ? { Referer: referer } : {}) },
+      headers: { 'User-Agent': BROWSER_UA, Range: 'bytes=0-262143', 'Sec-Fetch-Dest': 'video', ...(referer ? { Referer: referer } : {}) },
       signal: AbortSignal.timeout(12_000),
     });
     if (res.status !== 200 && res.status !== 206) { res.body?.cancel().catch(() => {}); return false; }
@@ -1171,7 +1298,8 @@ export class Enhancer {
     if (!hls) return ['-protocol_whitelist', 'file,http,https,tcp,tls,crypto'];
     return [
       '-user_agent', BROWSER_UA,
-      ...(referer ? ['-headers', `Referer: ${referer}\r\n`] : []),
+      // CDNs de player (Akamai do TopAnimes) exigem Sec-Fetch-Dest: video além do Referer.
+      '-headers', `Sec-Fetch-Dest: video\r\n${referer ? `Referer: ${referer}\r\n` : ''}`,
       '-protocol_whitelist', 'file,http,https,tcp,tls,crypto',
       // -reconnect_streamed reconecta no EOF normal da playlist; fontes que
       // ignoram Range (ex. akumast.net) devolvem tudo de novo → loop infinito.
@@ -1184,7 +1312,7 @@ export class Enhancer {
   // Baixamos o arquivo inteiro primeiro (rápido) e transcodificamos do local.
   async downloadSource(url, referer) {
     const local = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.bin`);
-    const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA,
+    const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA, '-H', 'Sec-Fetch-Dest: video',
       ...(referer ? ['-e', referer] : []), '-o', local, url];
     const code = await new Promise((resolve) => {
       const p = spawn('curl', args, { windowsHide: true });
@@ -1199,7 +1327,7 @@ export class Enhancer {
   async bestVariant(masterUrl, referer) {
     let text;
     try {
-      const res = await fetch(masterUrl, { headers: { 'User-Agent': BROWSER_UA, ...(referer ? { Referer: referer } : {}) }, signal: AbortSignal.timeout(15_000) });
+      const res = await fetch(masterUrl, { headers: { 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video', ...(referer ? { Referer: referer } : {}) }, signal: AbortSignal.timeout(15_000) });
       text = await res.text();
     } catch { return masterUrl; }
     if (!text.includes('#EXT-X-STREAM-INF')) return masterUrl;
@@ -1714,10 +1842,19 @@ export async function resolveLink(link, episode, audio, sites = null) {
     if (episode !== undefined && (!epLink || normalHost(new URL(epLink).hostname) !== learned.host)) throw new HttpError(400, 'Episódio inválido.');
     if (!epLink && !isEpisodeLikeUrl(link)) return { choose: await embedEpisodes(link) };
     const page = epLink ?? link;
-    const stream = await embedStreamFromPage(page, true);
-    if (!stream) throw new Error('Não achei um vídeo tocável neste episódio.');
-    // googlevideo prende o link ao IP de quem buscou: o Castor precisa do relay.
-    return { streamUrl: stream, referer: page, format: /\.m3u8(\?|$)/i.test(stream) ? 'hls' : undefined, delivery: /googlevideo\.com\//i.test(stream) ? 'DELIVERY_SERVE' : undefined };
+    const found = await embedStream(page, true);
+    if (!found) throw new Error('Não achei um vídeo tocável neste episódio.');
+    // CDN que exige o Referer da página do player ou googlevideo preso ao IP:
+    // o Castor serve a TV com os headers, e as legendas vão junto.
+    const serve = found.needsReferer || /googlevideo\.com\//i.test(found.url);
+    return {
+      streamUrl: found.url, referer: found.referer,
+      format: /\.m3u8(\?|$)/i.test(found.url) ? 'hls' : undefined,
+      delivery: serve ? 'DELIVERY_SERVE' : undefined,
+      headers: { Referer: found.referer, 'User-Agent': BROWSER_UA, 'Sec-Fetch-Dest': 'video' },
+      captions: found.captions ?? undefined, subtitle: found.subtitle ?? undefined,
+      cacheTag: 'pl2',
+    };
   }
   if (learned?.kind === 'direct') {
     if (episode === undefined) return { choose: await directEpisodes(learned.name, link) };

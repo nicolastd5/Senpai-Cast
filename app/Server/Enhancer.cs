@@ -143,7 +143,8 @@ sealed partial class Enhancer
     {
         if (!hls) return new() { "-protocol_whitelist", "file,http,https,tcp,tls,crypto" };
         var opts = new List<string> { "-user_agent", Resolvers.BrowserUa };
-        if (referer != null) opts.AddRange(new[] { "-headers", $"Referer: {referer}\r\n" });
+        // CDNs de player (Akamai do TopAnimes) exigem Sec-Fetch-Dest: video além do Referer.
+        opts.AddRange(new[] { "-headers", $"Sec-Fetch-Dest: video\r\n{(referer != null ? $"Referer: {referer}\r\n" : "")}" });
         opts.AddRange(new[] { "-protocol_whitelist", "file,http,https,tcp,tls,crypto", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-f", "hls", "-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0" });
         return opts;
     }
@@ -168,7 +169,7 @@ sealed partial class Enhancer
     public async Task<string?> DownloadSource(string url, string? referer)
     {
         var local = Path.Combine(Path.GetTempPath(), $"senpaicast-src-{Guid.NewGuid():N}.bin");
-        var args = new List<string> { "-sL", "--fail", "--retry", "3", "--retry-delay", "2", "-A", Resolvers.BrowserUa };
+        var args = new List<string> { "-sL", "--fail", "--retry", "3", "--retry-delay", "2", "-A", Resolvers.BrowserUa, "-H", "Sec-Fetch-Dest: video" };
         if (referer != null) args.AddRange(new[] { "-e", referer });
         args.AddRange(new[] { "-o", local, url });
         var (code, _, _) = await RunCapture("curl", args);
@@ -184,6 +185,7 @@ sealed partial class Enhancer
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             using var req = new HttpRequestMessage(HttpMethod.Get, masterUrl);
             req.Headers.TryAddWithoutValidation("User-Agent", Resolvers.BrowserUa);
+            req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "video");
             if (referer != null) req.Headers.TryAddWithoutValidation("Referer", referer);
             using var http = new HttpClient();
             using var res = await http.SendAsync(req, cts.Token);

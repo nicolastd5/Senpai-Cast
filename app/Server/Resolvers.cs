@@ -40,6 +40,18 @@ sealed class Caption
     public string Name { get; set; } = "";
 }
 
+// O que um player de site aprovado pelos agentes entrega: a URL do vídeo, a
+// página que a CDN exige no Referer (a do player, não a do episódio), se sem
+// Referer não abre (a TV precisa do relay do Castor) e as legendas do player.
+sealed class EmbeddedStream
+{
+    public string Url { get; set; } = "";
+    public string Referer { get; set; } = "";
+    public bool NeedsReferer { get; set; }
+    public List<Caption>? Captions { get; set; }
+    public string? Subtitle { get; set; }
+}
+
 // Porte dos resolvedores do server.mjs: AnimeFire (API), AnimesOnline (WordPress
 // + Blogger/googlevideo), Infinite Fansub (od.lk/OpenDrive) e link de arquivo.
 static class Resolvers
@@ -364,6 +376,19 @@ static class Resolvers
     static string? TopanimesLang(string label)
     {
         var l = label.ToLowerInvariant();
+        if (Regex.IsMatch(l, @"^(pt|por)\b")) return "pt";
+        if (Regex.IsMatch(l, @"^(en|eng)\b")) return "en";
+        if (Regex.IsMatch(l, @"^(es|spa)\b")) return "es";
+        if (Regex.IsMatch(l, @"^(fr|fre|fra)\b")) return "fr";
+        if (Regex.IsMatch(l, @"^(id|ind)\b")) return "id";
+        if (Regex.IsMatch(l, @"^(fil|tl)\b")) return "fil";
+        if (Regex.IsMatch(l, @"^(zh|chi|zho)\b")) return "zh";
+        if (Regex.IsMatch(l, @"^(ar|ara)\b")) return "ar";
+        if (Regex.IsMatch(l, @"^(ru|rus)\b")) return "ru";
+        if (Regex.IsMatch(l, @"^(tr|tur)\b")) return "tr";
+        if (Regex.IsMatch(l, @"^(vi|vie)\b")) return "vi";
+        if (Regex.IsMatch(l, @"^(th|tha)\b")) return "th";
+        if (Regex.IsMatch(l, @"^(ms|may)\b")) return "ms";
         if (l.Contains("portug")) return "pt";
         if (l.Contains("english")) return "en";
         if (l.Contains("espa")) return "es";
@@ -381,6 +406,7 @@ static class Resolvers
     }
 
     // Confere se a CDN do MP4 aceita o link com o Referer da página do player.
+    // A Akamai (cdn1-img.png.booonceivu.shop) também exige Sec-Fetch-Dest: video — sem ele, 403.
     static async Task<bool> TopanimesReachable(string url, string playerPage)
     {
         try
@@ -389,6 +415,7 @@ static class Resolvers
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", BrowserUa);
             req.Headers.TryAddWithoutValidation("Referer", playerPage);
+            req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "video");
             req.Headers.TryAddWithoutValidation("Range", "bytes=0-0");
             using var res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             var ct = res.Content.Headers.ContentType?.MediaType ?? "";
@@ -456,12 +483,12 @@ static class Resolvers
             return new Resolved
             {
                 StreamUrl = mp4.url, Referer = mp4.page, Delivery = "DELIVERY_SERVE",
-                Headers = new() { ["Referer"] = mp4.page!, ["User-Agent"] = BrowserUa },
+                Headers = new() { ["Referer"] = mp4.page!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video" },
                 Captions = captions.Count > 0 ? captions : null, Subtitle = pt?.Url, CacheTag = "tap2",
             };
         if (hls != null)
         {
-            hls.Headers = new() { ["Referer"] = hls.Referer!, ["User-Agent"] = BrowserUa };
+            hls.Headers = new() { ["Referer"] = hls.Referer!, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video" };
             hls.Captions = captions.Count > 0 ? captions : null;
             hls.Subtitle = pt?.Url;
             hls.CacheTag = "tap2";
@@ -625,58 +652,201 @@ static class Resolvers
         return itag.Success && GoogleVideoHeight.TryGetValue(int.Parse(itag.Groups[1].Value), out var h) ? h : 0;
     }
 
-    public static List<string> MediaUrlsFromJson(string json)
+    // Fontes rotuladas de um player (HTML): jwplayer com file+label (o rótulo
+    // "1080p" vem aqui), var V="..." (a fonte que o TopAnimes usava), fileUrl=,
+    // <video src> e URLs .mp4/.m3u8/googlevideo soltas.
+    public static List<(string url, string? label)> PlayerSourcesFromHtml(string html)
     {
-        var found = new List<string>();
+        var decoded = WebUtility.HtmlDecode(html).Replace("\\/", "/").Replace("\\u0026", "&").Replace("\\u003d", "=");
+        var found = new List<(string url, string? label)>();
         var seen = new HashSet<string>();
+        void Add(string raw, string? label)
+        {
+            var u = Regex.Replace(raw, @"\\+$", "").Trim();
+            if (!IsMediaUrl(u) || !seen.Add(u)) return;
+            found.Add((u, string.IsNullOrWhiteSpace(label) ? null : label.Trim()));
+        }
+        foreach (Match m in Regex.Matches(decoded, @"\{[^{}]{0,4000}?\bfile\b[""']?\s*:\s*(?:""([^""]+)""|'([^']+)')[^{}]{0,400}?\}", RegexOptions.IgnoreCase))
+        {
+            var lb = Regex.Match(m.Value, @"\blabel\b[""']?\s*:\s*(?:""([^""]*)""|'([^']*)')", RegexOptions.IgnoreCase);
+            Add(m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value, lb.Success ? (lb.Groups[1].Success ? lb.Groups[1].Value : lb.Groups[2].Value) : null);
+        }
+        foreach (Match m in Regex.Matches(decoded, @"\bvar\s+V\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value, null);
+        foreach (Match m in Regex.Matches(decoded, @"[""']file[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value, null);
+        foreach (Match m in Regex.Matches(decoded, @"[""']?fileUrl[""']?\s*[:=]\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value, null);
+        foreach (Match m in Regex.Matches(decoded, @"<(?:source|video)[^>]+src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value, null);
+        foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s""'<>\\]*)?")) Add(m.Value, null);
+        foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]*googlevideo\.com/videoplayback[^\s""'<>\\]*")) Add(m.Value, null);
+        return found;
+    }
+
+    // Fontes do JSON do player com o rótulo do objeto (label/qualidade/quality)
+    // — ex.: {"qualidade":"SD","url":"..."} ou {"file":"...","label":"1080p"}.
+    public static List<(string url, string? label)> PlayerSourcesFromJson(string json)
+    {
+        var found = new List<(string url, string? label)>();
+        var seen = new HashSet<string>();
+        void Add(string raw, string? label)
+        {
+            var u = Regex.Replace(raw, @"\\+$", "").Trim();
+            if (!IsMediaUrl(u) || !seen.Add(u)) return;
+            found.Add((u, string.IsNullOrWhiteSpace(label) ? null : label.Trim()));
+        }
         void Walk(JsonElement e)
         {
-            if (e.ValueKind == JsonValueKind.Object) { foreach (var p in e.EnumerateObject()) Walk(p.Value); }
-            else if (e.ValueKind == JsonValueKind.Array) { foreach (var x in e.EnumerateArray()) Walk(x); }
-            else if (e.ValueKind == JsonValueKind.String && e.GetString() is { } s && IsMediaUrl(s) && seen.Add(s)) found.Add(s);
+            if (e.ValueKind == JsonValueKind.Object)
+            {
+                string? label = null;
+                foreach (var p in e.EnumerateObject())
+                {
+                    var key = p.Name.ToLowerInvariant();
+                    if (key is not ("label" or "qualidade" or "quality" or "resolution" or "resolucao")) continue;
+                    label = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() : p.Value.ValueKind == JsonValueKind.Number ? p.Value.GetRawText() : null;
+                }
+                foreach (var p in e.EnumerateObject())
+                {
+                    if (p.Value.ValueKind == JsonValueKind.String)
+                    {
+                        if (p.Value.GetString() is { } s && IsMediaUrl(s)) Add(s, label);
+                    }
+                    else Walk(p.Value);
+                }
+            }
+            else if (e.ValueKind == JsonValueKind.Array) foreach (var x in e.EnumerateArray()) Walk(x);
         }
         try { using var doc = JsonDocument.Parse(json); Walk(doc.RootElement); } catch { }
         return found;
     }
 
-    public static List<string> MediaUrlsFromHtml(string html)
+    public static List<string> MediaUrlsFromJson(string json) => PlayerSourcesFromJson(json).Select(s => s.url).ToList();
+
+    public static List<string> MediaUrlsFromHtml(string html) => PlayerSourcesFromHtml(html).Select(s => s.url).ToList();
+
+    // Legendas WebVTT que os players trazem no JSON (legendas[]/subtitles[]/
+    // captions[]/tracks[]) com o código de idioma que o Castor aceita.
+    public static List<Caption> PlayerCaptionsFromJson(string json)
     {
-        var decoded = WebUtility.HtmlDecode(html).Replace("\\/", "/").Replace("\\u0026", "&").Replace("\\u003d", "=");
-        var found = new List<string>();
+        var caps = new List<Caption>();
         var seen = new HashSet<string>();
-        void Add(string u)
+        try
         {
-            u = Regex.Replace(u, @"\\+$", "").Trim();
-            if (IsMediaUrl(u) && seen.Add(u)) found.Add(u);
+            using var doc = JsonDocument.Parse(json);
+            void Walk(JsonElement e)
+            {
+                if (e.ValueKind == JsonValueKind.Array) { foreach (var x in e.EnumerateArray()) Walk(x); return; }
+                if (e.ValueKind != JsonValueKind.Object) return;
+                foreach (var p in e.EnumerateObject())
+                {
+                    var key = p.Name.ToLowerInvariant();
+                    if (p.Value.ValueKind == JsonValueKind.Array && key is "legendas" or "subtitles" or "captions" or "tracks" or "subs")
+                    {
+                        foreach (var item in p.Value.EnumerateArray())
+                        {
+                            if (item.ValueKind != JsonValueKind.Object) continue;
+                            string? url = null, label = null;
+                            foreach (var q in item.EnumerateObject())
+                            {
+                                if (q.Value.ValueKind != JsonValueKind.String) continue;
+                                var k = q.Name.ToLowerInvariant();
+                                if (k is "url" or "file" or "src" or "link") url ??= q.Value.GetString();
+                                else if (k is "label" or "name" or "lang" or "language") label ??= q.Value.GetString();
+                            }
+                            if (url == null || !Regex.IsMatch(url, @"^https?://", RegexOptions.IgnoreCase) || !seen.Add(url)) continue;
+                            var lang = TopanimesLang(label ?? "");
+                            if (lang == null) continue;
+                            caps.Add(new Caption { Url = url, Language = lang, Name = label ?? lang });
+                        }
+                    }
+                    Walk(p.Value);
+                }
+            }
+            Walk(doc.RootElement);
         }
-        foreach (Match m in Regex.Matches(decoded, @"[""']file[""']\s*:\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
-        foreach (Match m in Regex.Matches(decoded, @"[""']?fileUrl[""']?\s*[:=]\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
-        foreach (Match m in Regex.Matches(decoded, @"<(?:source|video)[^>]+src=[""']([^""']+)[""']", RegexOptions.IgnoreCase)) Add(m.Groups[1].Value);
-        foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]+?\.(?:m3u8|mp4)(?:\?[^\s""'<>\\]*)?")) Add(m.Value);
-        foreach (Match m in Regex.Matches(decoded, @"https?://[^\s""'<>\\]*googlevideo\.com/videoplayback[^\s""'<>\\]*")) Add(m.Value);
-        return found;
+        catch (JsonException) { }
+        return caps;
     }
 
-    public static async Task<string?> EmbedStreamFromPage(string epUrl, bool verify)
+    // Qualidade pela altura no rótulo (1080p/720p/4K) ou pelo itag do googlevideo.
+    // Rótulos de HLS às vezes mentem (SD=720p no TopAnimes): só números contam
+    // e o stream ainda é conferido com Range antes de valer.
+    public static int QualityRank(string? label, string url)
     {
-        var html = await FetchHtml(epUrl, null, "O site");
-        var candidates = new List<(string url, string referer)>();
-        foreach (var frame in IframeSrcs(html, epUrl).Take(8))
+        var rank = GoogleVideoRank(url);
+        if (string.IsNullOrEmpty(label)) return rank;
+        var l = label.ToLowerInvariant();
+        if (l.Contains("4k") || l.Contains("2160")) rank = Math.Max(rank, 2160);
+        var m = Regex.Match(l, @"(\d{3,4})p?\b");
+        if (m.Success && int.TryParse(m.Groups[1].Value, out var h) && h is >= 240 and <= 4320) rank = Math.Max(rank, h);
+        return rank;
+    }
+
+    // Stream de um player de site aprovado. Lição do TopAnimes: o mesmo player
+    // devolve HLS 720p no JSON (Accept: application/json) e um jwplayer com MP4
+    // 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
+    // rotulada (MP4 na frente em empate) e conferimos com Range + Referer da
+    // página do player (a CDN pode exigi-lo; sem ele a TV precisa do relay).
+    public static async Task<EmbeddedStream?> EmbedStream(string epUrl, bool verify)
+    {
+        var page = await FetchHtml(epUrl, null, "O site");
+        var candidates = new List<(string url, string referer, int rank, bool hls, int order)>();
+        var captions = new List<Caption>();
+        var order = 0;
+        void Add(IEnumerable<(string url, string? label)> sources, string referer)
         {
-            string reply;
-            try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { continue; }
-            var trimmed = reply.TrimStart();
-            var fromPlayer = trimmed.StartsWith("{") || trimmed.StartsWith("[") ? MediaUrlsFromJson(reply) : MediaUrlsFromHtml(reply);
-            // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
-            var vg = Regex.Match(reply, @"https://www\.blogger\.com/video\.g\?token=[^""'\s]+", RegexOptions.IgnoreCase);
-            if (vg.Success) { try { fromPlayer.Insert(0, await BloggerStream(vg.Value, epUrl)); } catch { } }
-            foreach (var c in fromPlayer.OrderByDescending(GoogleVideoRank).Take(4)) candidates.Add((c, frame)); // melhor itag primeiro
+            foreach (var s in sources)
+            {
+                if (candidates.Any(c => c.url == s.url)) continue;
+                var hls = Regex.IsMatch(s.url, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase);
+                candidates.Add((s.url, referer, QualityRank(s.label, s.url), hls, order++));
+            }
         }
-        foreach (var c in MediaUrlsFromHtml(html).OrderByDescending(GoogleVideoRank).Take(4)) candidates.Add((c, epUrl));
-        foreach (var (url, referer) in candidates.DistinctBy(c => c.url))
-            if (!verify || await SiteAgents.StreamOk(url, referer)) return url;
+        static bool LooksLikeJson(string s) => s.TrimStart() is { Length: > 0 } t && (t[0] == '{' || t[0] == '[');
+        foreach (var frame in IframeSrcs(page, epUrl).Take(8))
+        {
+            string? reply = null, htmlReply = null;
+            try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { }
+            if (reply != null)
+            {
+                if (LooksLikeJson(reply))
+                {
+                    var sources = PlayerSourcesFromJson(reply);
+                    Add(sources, frame);
+                    captions.AddRange(PlayerCaptionsFromJson(reply));
+                    // O JSON traz só faixas HLS? A página HTML do player pode ter o MP4 1080p.
+                    if (!sources.Any(s => Regex.IsMatch(s.url, @"\.mp4(\?|$)", RegexOptions.IgnoreCase)))
+                        try { htmlReply = await FetchHtml(frame, epUrl, "O player", "text/html", 12_000); } catch { }
+                }
+                else htmlReply = reply;
+            }
+            if (htmlReply == null) continue;
+            if (LooksLikeJson(htmlReply))
+            {
+                Add(PlayerSourcesFromJson(htmlReply), frame);
+                captions.AddRange(PlayerCaptionsFromJson(htmlReply));
+                continue;
+            }
+            Add(PlayerSourcesFromHtml(htmlReply), frame);
+            // Página do Blogger (artigo blogspot): o vídeo vem do token video.g.
+            var vg = Regex.Match(htmlReply, @"https://www\.blogger\.com/video\.g\?token=[^""'\s]+", RegexOptions.IgnoreCase);
+            if (vg.Success) { try { Add(new[] { (await BloggerStream(vg.Value, epUrl), (string?)null) }, frame); } catch { } }
+        }
+        Add(PlayerSourcesFromHtml(page), epUrl);
+        foreach (var c in candidates.OrderByDescending(c => c.rank).ThenBy(c => c.hls).ThenBy(c => c.order))
+        {
+            if (verify && !await SiteAgents.StreamOk(c.url, c.referer)) continue;
+            var caps = captions.GroupBy(cp => cp.Url).Select(g => g.First()).ToList();
+            var pt = caps.FirstOrDefault(cp => cp.Language == "pt");
+            return new EmbeddedStream
+            {
+                Url = c.url, Referer = c.referer,
+                NeedsReferer = verify && !await SiteAgents.StreamOk(c.url, null),
+                Captions = caps.Count > 0 ? caps : null, Subtitle = pt?.Url,
+            };
+        }
         return null;
     }
+
+    public static async Task<string?> EmbedStreamFromPage(string epUrl, bool verify) => (await EmbedStream(epUrl, verify))?.Url;
 
     internal static async Task<object> EmbedEpisodes(string pageUrl)
     {
@@ -799,9 +969,18 @@ static class Resolvers
             if (episode != null && (epLink == null || SiteStore.NormalHost(new Uri(epLink).Host) != learned.Host)) throw new HttpErr(400, "Episódio inválido.");
             if (epLink == null && !IsEpisodeLikeUrl(link)) return new Resolved { Choose = await EmbedEpisodes(link) };
             var page = epLink ?? link;
-            var stream = await EmbedStreamFromPage(page, verify: true) ?? throw new Exception("Não achei um vídeo tocável neste episódio.");
-            // googlevideo prende o link ao IP de quem buscou: o Castor precisa do relay.
-            return new Resolved { StreamUrl = stream, Referer = page, Format = Regex.IsMatch(stream, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase) ? "hls" : null, Delivery = Regex.IsMatch(stream, @"googlevideo\.com/", RegexOptions.IgnoreCase) ? "DELIVERY_SERVE" : null };
+            var found = await EmbedStream(page, verify: true) ?? throw new Exception("Não achei um vídeo tocável neste episódio.");
+            // CDN que exige o Referer da página do player ou googlevideo preso ao
+            // IP: o Castor serve a TV com os headers, e as legendas vão junto.
+            var serve = found.NeedsReferer || Regex.IsMatch(found.Url, @"googlevideo\.com/", RegexOptions.IgnoreCase);
+            return new Resolved
+            {
+                StreamUrl = found.Url, Referer = found.Referer,
+                Format = Regex.IsMatch(found.Url, @"\.m3u8(\?|$)", RegexOptions.IgnoreCase) ? "hls" : null,
+                Delivery = serve ? "DELIVERY_SERVE" : null,
+                Headers = new() { ["Referer"] = found.Referer, ["User-Agent"] = BrowserUa, ["Sec-Fetch-Dest"] = "video" },
+                Captions = found.Captions, Subtitle = found.Subtitle, CacheTag = "pl2",
+            };
         }
         if (learned is { Kind: "direct" })
         {

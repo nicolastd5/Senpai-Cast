@@ -277,6 +277,7 @@ static class SiteAgents
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", Resolvers.BrowserUa);
             req.Headers.TryAddWithoutValidation("Range", "bytes=0-262143");
+            req.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "video"); // CDNs como a Akamai do TopAnimes exigem
             if (referer != null) req.Headers.TryAddWithoutValidation("Referer", referer);
             using var res = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             if ((int)res.StatusCode is not (200 or 206)) return false;

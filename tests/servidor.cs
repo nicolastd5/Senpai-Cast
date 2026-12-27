@@ -52,7 +52,8 @@ async Task Answer(HttpListenerContext c)
     }
     if (url == "/ta/1080.mp4")
     {
-        if (c.Request.Headers["Referer"] == Api + "/ta/player?id=zu") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; }
+        // A Akamai do ep 13 exige Referer + Sec-Fetch-Dest: video; sem um deles, 403.
+        if (c.Request.Headers["Referer"] == Api + "/ta/player?id=zu" && c.Request.Headers["Sec-Fetch-Dest"] == "video") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; }
         else { c.Response.StatusCode = 403; reply = "403"; }
     }
     if (url == "/ta/bad.mp4") { c.Response.StatusCode = 403; c.Response.ContentType = "text/plain"; reply = "403"; }
@@ -66,6 +67,31 @@ async Task Answer(HttpListenerContext c)
     }
     if (url == "/gen/bad.mp4") c.Response.StatusCode = 403;
     if (url == "/gen/sd.m3u8") { c.Response.ContentType = "application/vnd.apple.mpegurl"; reply = "#EXTM3U\n#EXT-X-VERSION:3\n"; }
+    // Site falso para os agentes no estilo TopAnimes: o JSON do player só tem o
+    // HLS SD e as legendas; o HTML do mesmo player tem o MP4 1080p rotulado, que
+    // exige Referer da página do player + Sec-Fetch-Dest: video.
+    if (url == "/pl/animes/show/") { c.Response.ContentType = "text/html"; reply = """<title>Assistir Player Show Online em PT-BR - PLAYER.TO</title><ul class='episodios'><li class='mark-1'><div class='episodiotitle'><a href='http://localhost:18091/pl/episodio/show-episodio-1/'>Episódio 1</a></div></li></ul>"""; }
+    if (url == "/pl/episodio/show-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='source-player-1' class='source-box'><div class='pframe'><iframe src='http://localhost:18091/pl/player?id=1'></iframe></div></div>"""; }
+    if (url == "/pl/player?id=1")
+    {
+        if ((c.Request.Headers["Accept"] ?? "").Contains("application/json"))
+        {
+            c.Response.ContentType = "application/json";
+            reply = """{"status":"success","midias":[{"qualidade":"SD","url":"http://localhost:18091/pl/sd.m3u8"}],"legendas":[{"label":"Português","url":"http://localhost:18091/pl/pt.vtt"},{"label":"English","url":"http://localhost:18091/pl/en.vtt"}]}""";
+        }
+        else
+        {
+            c.Response.ContentType = "text/html";
+            reply = """<script>jwplayer("p").setup({sources:[{"file":"http://localhost:18091/pl/720.mp4","label":"720p"},{"file":"http://localhost:18091/pl/1080.mp4","label":"1080p"}]});</script>""";
+        }
+    }
+    if (url == "/pl/1080.mp4")
+    {
+        if (c.Request.Headers["Referer"] == Api + "/pl/player?id=1" && c.Request.Headers["Sec-Fetch-Dest"] == "video") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; }
+        else { c.Response.StatusCode = 403; reply = "403"; }
+    }
+    if (url == "/pl/720.mp4") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; }
+    if (url == "/pl/sd.m3u8") { c.Response.ContentType = "application/vnd.apple.mpegurl"; reply = "#EXTM3U\n#EXT-X-VERSION:3\n"; }
     // Site falso do Gogoanime (tema WordPress): episódio no slug e player em data-src.
     if (url == "/gg/category/show/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><head><meta property="og:site_name" content="Gogoanime"><meta property="og:title" content="Show Archives - Gogoanime"></head><body><a href="http://localhost:18091/gg/show-episode-1-english-subbed/">Show Episode 1 English Subbed</a><a href="http://localhost:18091/gg/show-episode-2-english-subbed/">Show Episode 2 English Subbed</a><a href="http://localhost:18091/gg/category/show/page/2/">2</a><div id="sidebar"><a href="http://localhost:18091/gg/other-episode-9-english-subbed/">Other Episode 9</a></div></body></html>"""; }
     if (url == "/gg/category/show/page/2/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><body><a href="http://localhost:18091/gg/show-episode-3-english-subbed/">Show Episode 3 English Subbed</a></body></html>"""; }
@@ -264,7 +290,7 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
     var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
     Check(tapStream.StreamUrl == Api + "/ta/1080.mp4" && tapStream.Format == null && tapStream.Delivery == "DELIVERY_SERVE", "TopAnimes pega o MP4 1080p do jwplayer (a CDN exige Referer: Castor serve a TV)");
-    Check(tapStream.Referer == Api + "/ta/player?id=zu" && tapStream.Headers?["Referer"] == Api + "/ta/player?id=zu" && tapStream.Subtitle == Api + "/ta/pt.vtt", "TopAnimes manda o Referer exigido pela CDN e a legenda PT-BR");
+    Check(tapStream.Referer == Api + "/ta/player?id=zu" && tapStream.Headers?["Referer"] == Api + "/ta/player?id=zu" && tapStream.Headers?["Sec-Fetch-Dest"] == "video" && tapStream.Subtitle == Api + "/ta/pt.vtt", "TopAnimes manda o Referer e o Sec-Fetch-Dest exigidos pela CDN, e a legenda PT-BR");
     Check(tapStream.Captions?.Any(c => c.Language == "pt" && c.Name == "Português") == true && tapStream.Captions?.Any(c => c.Language == "en") == true, "TopAnimes traduz as legendas do JSON em códigos de idioma");
     var tapFallback = await Resolvers.TopanimesStream(Api + "/ta/episodio/fallback-episodio-1/");
     Check(tapFallback.StreamUrl == Api + "/ta/sd.m3u8" && tapFallback.Format == "hls" && tapFallback.Delivery == null && tapFallback.Headers?["Referer"] == Api + "/ta/player?id=json" && tapFallback.Subtitle == Api + "/ta/pt.vtt", "MP4 bloqueado (403) cai pro HLS do JSON, mantendo header e legenda");
@@ -283,6 +309,20 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(genOne.StreamUrl == Api + "/gen/sd.m3u8" && genOne.Format == "hls", "site players resolve o episódio pulando o player bloqueado (403)");
     try { await Resolvers.ResolveLink(Api + "/gen/animes/show/", "https://outro.example/episodio/x/", null); Check(false, "episódio de outro site é recusado no players"); }
     catch (HttpErr e) { Check(e.Message.Contains("Episódio inválido"), "episódio de outro site é recusado no players"); }
+
+    // Lição do TopAnimes no agente players: JSON só tem HLS SD + legendas; o HTML
+    // do mesmo player tem o MP4 1080p rotulado, que exige Referer + Sec-Fetch-Dest.
+    Check(Resolvers.PlayerSourcesFromHtml("""<script>var V="https://x.example/1080.mp4",T="mp4";</script>""")[0].url == "https://x.example/1080.mp4", "player HTML: var V vira fonte de vídeo");
+    Check(Resolvers.QualityRank("1080p", "https://x.example/a.mp4") > Resolvers.QualityRank("720p", "https://x.example/b.mp4") && Resolvers.QualityRank("SD", "https://x.example/sd.m3u8") == 0, "qualidade pelo rótulo numérico, ignorando rótulos SD/LD/FD");
+    Check(Resolvers.PlayerSourcesFromJson("""{"sources":[{"file":"https://x.example/1080.mp4","label":"1080p"}]}""")[0] is ("https://x.example/1080.mp4", "1080p"), "fontes do JSON vêm com o rótulo do objeto");
+    Check(Resolvers.PlayerCaptionsFromJson("""{"legendas":[{"label":"en-US","url":"https://x.example/e.vtt"}]}""")[0] is { Language: "en" }, "legendas do JSON viram códigos de idioma");
+    var plStore = new SiteStore();
+    var plProbe = await SiteAgents.Probe(Api + "/pl/animes/show/", plStore);
+    Check(plProbe.Ok && plProbe.Site!.Kind == "players", "agente players lê o HTML e o JSON do player e aprova o site");
+    Resolvers.Sites = plStore;
+    var plOne = await Resolvers.ResolveLink(Api + "/pl/animes/show/", Api + "/pl/episodio/show-episodio-1/", null);
+    Check(plOne.StreamUrl == Api + "/pl/1080.mp4" && plOne.Format == null && plOne.Delivery == "DELIVERY_SERVE", "site players pega o MP4 1080p do HTML (não o HLS SD do JSON) e manda o Castor servir com Referer");
+    Check(plOne.Referer == Api + "/pl/player?id=1" && plOne.Headers?["Referer"] == Api + "/pl/player?id=1" && plOne.Headers?["Sec-Fetch-Dest"] == "video" && plOne.Subtitle == Api + "/pl/pt.vtt" && plOne.Captions?.Any(c => c.Language == "en") == true && plOne.CacheTag == "pl2", "stream genérico leva o Referer do player, Sec-Fetch-Dest e as legendas do JSON");
 
     // Tema WordPress com episódio no slug (Gogoanime): player em data-src e idiomas.
     Check(Resolvers.IsEpisodeLikeUrl("https://x.to/show-episode-12-english-subbed/") && !Resolvers.IsEpisodeLikeUrl("https://x.to/category/show/"), "reconhece episódio no slug");

@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStreamFromPage, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1269,6 +1269,7 @@ test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t
     }
     if (String(url) === MP4) {
       assert.equal(h.Referer, PLAYER, 'a CDN do 1080p só abre com o Referer da página do player');
+      assert.equal(h['Sec-Fetch-Dest'], 'video', 'e com Sec-Fetch-Dest: video (Akamai do ep 13)');
       assert.equal(h.Range, 'bytes=0-0');
       if (mp4Blocked) return { ok: false, status: 403, headers: new Headers({ 'content-type': 'text/plain' }), text: async () => 'Access Denied' };
       return { ok: true, status: 206, headers: new Headers({ 'content-type': 'video/mp4' }), body: new ReadableStream({ start(c) { c.close(); } }), text: async () => '' };
@@ -1289,6 +1290,7 @@ test('TopAnimes: MP4 1080p do jwplayer com Referer e legendas do JSON', async (t
   assert.equal(one.referer, PLAYER);
   assert.equal(one.headers.Referer, PLAYER);
   assert.equal(typeof one.headers['User-Agent'], 'string');
+  assert.equal(one.headers['Sec-Fetch-Dest'], 'video'); // o Castor repete o header exigido pela CDN
   assert.deepEqual(one.captions, [
     { url: VTT_EN, language: 'en', name: 'English' },
     { url: VTT_PT, language: 'pt', name: 'Português' },
@@ -1378,6 +1380,73 @@ test('agentes: players do site (lista DooPlay + iframe JSON/jwplayer) cadastram 
   // Página de episódio colada direto também é avaliada e cadastra.
   const epProbe = await probeSite(ep1, new SiteStore());
   assert.ok(epProbe.ok && epProbe.site.kind === 'players' && epProbe.site.episodes === 1);
+});
+
+test('agentes: player com HLS no JSON e MP4 1080p no HTML (Referer + legendas) cadastra e resolve assim', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const store = new SiteStore();
+  const site = 'https://duplo.example';
+  const ep1 = site + '/episodio/show-episodio-1/';
+  const player = site + '/player/?id=1';
+  const mp4 = 'https://cdn.duplo.example/1080.mp4';
+  const mp4b = 'https://cdn.duplo.example/720.mp4';
+  const sd = 'https://cdn.duplo.example/sd.m3u8';
+  const pt = 'https://cdn.duplo.example/pt.vtt';
+  const en = 'https://cdn.duplo.example/en.vtt';
+  const seen = [];
+  const pages = {
+    [site + '/animes/show/']: `<html><head><title>Assistir Show Online em PT-BR - DUPLO</title></head><body><ul class='episodios'><li class='mark-1'><div class='episodiotitle'><a href='${ep1}'>Episódio 1</a></div></li></ul></body></html>`,
+    [ep1]: `<html><body><div id='source-player-1'><div class='pframe'><iframe src='${player}'></iframe></div></div></body></html>`,
+  };
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url), h = opts.headers ?? {};
+    seen.push([u, h.Referer ?? null, h.Accept ?? null, h['Sec-Fetch-Dest'] ?? null]);
+    if (u === mp4) {
+      if (h.Referer === player && h['Sec-Fetch-Dest'] === 'video') return videoRes();
+      return { status: 403, headers: new Headers({ 'content-type': 'text/plain' }), body: null };
+    }
+    if (u === mp4b) return videoRes();
+    if (u === sd) return { status: 200, headers: new Headers({ 'content-type': 'application/vnd.apple.mpegurl' }),
+      body: { getReader: () => ({ read: async () => ({ value: Buffer.from('#EXTM3U\n'), done: false }), cancel: async () => {} }) } };
+    if (u === player) {
+      const isJson = h.Accept === 'application/json';
+      return htmlRes(isJson
+        ? JSON.stringify({ status: 'success', midias: [{ qualidade: 'SD', url: sd }],
+          legendas: [{ label: 'Português', url: pt }, { label: 'English', url: en }, { label: 'Outro', url: 'https://cdn.duplo.example/x.srt' }] })
+        : `<script>jwplayer("p").setup({sources:[{"file":"${mp4b}","label":"720p"},{"file":"${mp4}","label":"1080p"}]});</script>`);
+    }
+    return htmlRes(pages[u]);
+  };
+
+  // Lições do TopAnimes aplicadas ao agente: var V, rótulo numérico, código de idioma.
+  assert.deepEqual(playerSourcesFromHtml('<script>var V="https://x.example/1080.mp4",T="mp4";</script>'), [['https://x.example/1080.mp4', null]]);
+  assert.equal(qualityRank('1080p', 'https://x.example/a.mp4') > qualityRank('720p', 'https://x.example/b.mp4'), true);
+  assert.equal(qualityRank('SD', 'https://x.example/sd.m3u8'), 0); // rótulo de HLS sem número não vale
+  assert.deepEqual(playerCaptionsFromJson(JSON.stringify({ legendas: [{ label: 'en-US', url: 'https://x.example/e.vtt' }] })), [{ url: 'https://x.example/e.vtt', language: 'en', name: 'en-US' }]);
+  assert.equal(topanimesLang('pt-BR'), 'pt');
+  assert.deepEqual(playerSourcesFromJson(JSON.stringify({ sources: [{ file: 'https://x.example/1080.mp4', label: '1080p' }] })), [['https://x.example/1080.mp4', '1080p']]);
+
+  const r = await probeSite(site + '/animes/show/', store);
+  assert.ok(r.ok, JSON.stringify(r.report));
+  assert.equal(r.site.kind, 'players');
+  // O mesmo player foi consultado no JSON e no HTML, com o Referer do episódio.
+  assert.ok(seen.some(([u, ref, acc]) => u === player && ref === ep1 && acc === 'application/json'));
+  assert.ok(seen.some(([u, ref, acc]) => u === player && ref === ep1 && acc === 'text/html'));
+
+  const one = await resolveLink(site + '/animes/show/', ep1, undefined, store);
+  assert.equal(one.streamUrl, mp4); // MP4 1080p do HTML vence o HLS SD do JSON e o 720p rotulado
+  assert.equal(one.format, undefined);
+  assert.equal(one.delivery, 'DELIVERY_SERVE'); // a CDN exige o Referer da página do player
+  assert.equal(one.referer, player);
+  assert.equal(one.headers.Referer, player);
+  assert.equal(one.headers['Sec-Fetch-Dest'], 'video');
+  assert.equal(one.subtitle, pt);
+  assert.deepEqual(one.captions, [{ url: pt, language: 'pt', name: 'Português' }, { url: en, language: 'en', name: 'English' }]);
+  assert.equal(one.cacheTag, 'pl2');
+  const found = await embedStream(ep1, true);
+  assert.equal(found.url, mp4);
+  assert.equal(found.needsReferer, true);
 });
 
 test('rota /api/sites: avaliar, conferir, remover e listar no estado', async (t) => {
