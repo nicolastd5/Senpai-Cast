@@ -103,22 +103,6 @@ celular ou PC ──> servidor (8090) ──> Castor (API 8091, vídeo 8410) ─
 | `anime4k/` | Filtros do Anime4K |
 | `config.yaml` | Portas do Castor |
 
-## Contribuir
-
-Problemas e ideias são bem-vindos nas [issues](https://github.com/nicolastd5/Senpai-Cast/issues). Se um site parou de funcionar, inclua o link que falhou e a mensagem que apareceu.
-
-Os dois servidores seguem a mesma API, então uma mudança em `app/Server/` normalmente precisa ir também para `server.mjs`. Os testes cobrem os dois servidores e o atualizador:
-
-```powershell
-node --test server.test.mjs
-```
-```powershell
-dotnet run tests/updater.cs
-```
-```powershell
-dotnet run tests/servidor.cs
-```
-
 ## Sobre o conteúdo
 
 O Senpai Cast não hospeda nem distribui vídeos e não tem ligação com os sites citados. Use com conteúdo que você tem direito de assistir. Serviços com proteção DRM, como Netflix e Crunchyroll, não funcionam.
