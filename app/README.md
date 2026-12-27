@@ -43,11 +43,11 @@ histórico, etc.) estão no servidor C# (`Server/`), portadas fielmente do `serv
 Execute `dist\SenpaiCast.exe` (ou o atalho **Senpai Cast** na área de trabalho).
 Requer o runtime **.NET 10 Desktop** e o **WebView2 Runtime**.
 
-## Compilar / publicar
+## Compilar
 ```cmd
 dotnet publish app\SenpaiCast.csproj -c Release -r win-x64 --self-contained false -o dist
 ```
-Publica em **pasta** (`dist\SenpaiCast.exe` + DLLs + `libvlc\win-x64`). O player usa LibVLC,
+Gera em **pasta** (`dist\SenpaiCast.exe` + DLLs + `libvlc\win-x64`). O player usa LibVLC,
 que precisa da pasta `libvlc/` ao lado do exe — por isso não é single-file. O target
 `RemoveLibVLCx86` descarta o libvlc win-x86 (só usamos x64). Para rodar sem .NET instalado,
 troque `--self-contained false` por `true`.

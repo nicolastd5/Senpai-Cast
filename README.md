@@ -119,8 +119,6 @@ dotnet run tests/updater.cs
 dotnet run tests/servidor.cs
 ```
 
-Para publicar uma versão, envie uma tag como `v1.2.0`. O GitHub testa, compila e publica o instalador e o pacote que os aplicativos baixam.
-
 ## Sobre o conteúdo
 
 O Senpai Cast não hospeda nem distribui vídeos e não tem ligação com os sites citados. Use com conteúdo que você tem direito de assistir. Serviços com proteção DRM, como Netflix e Crunchyroll, não funcionam.
