@@ -765,9 +765,13 @@ static class Resolvers
         // A sidebar ("Ongoing Anime" &c.) lista episódios de OUTRAS séries: fica de fora.
         var side = Regex.Match(html, @"<div[^>]*id=[""']sidebar[""']", RegexOptions.IgnoreCase);
         if (side.Success) html = html[..side.Index];
-        var found = new List<(double? num, string url, string? title)>();
+        // Temporadas (tema meusanimes/DooPlay): cada bloco tem <span class="se-t...">N</span>.
+        var seasons = Regex.Matches(html, @"<span[^>]*class=[""'][^""']*\bse-t\b[^""']*[""'][^>]*>\s*(\d+)\s*</span>", RegexOptions.IgnoreCase)
+            .Select(m => (pos: m.Index, n: int.Parse(m.Groups[1].Value))).ToList();
+        int SeasonAt(int pos) { var s = 1; foreach (var x in seasons) { if (x.pos <= pos) s = x.n; else break; } return s; }
+        var found = new List<(int season, double? num, string url, string? title)>();
         var seen = new HashSet<string>();
-        void Add(string hrefRaw, string? text)
+        void Add(int pos, string hrefRaw, string? text)
         {
             string href;
             try { href = new Uri(new Uri(origin), WebUtility.HtmlDecode(hrefRaw)).AbsoluteUri; } catch { return; }
@@ -781,16 +785,16 @@ static class Resolvers
             if (nm.Success) num = double.Parse(nm.Groups[1].Value);
             else if (text != null) { var nt = Regex.Match(text, @"\d+"); if (nt.Success) num = double.Parse(nt.Value); }
             var title = text == null ? null : Regex.Replace(text.Trim(), @"^epis[oó]dio\s+\d+\s*[-–:]?\s*", "", RegexOptions.IgnoreCase).Trim();
-            found.Add((num, href, title is { Length: > 0 } ? title : null));
+            found.Add((SeasonAt(pos), num, href, title is { Length: > 0 } ? title : null));
         }
         // Layout DooPlay com episodiotitle (inclui <li class=...> com atributos).
         foreach (Match m in Regex.Matches(html, @"<div[^>]*class=[""'][^""']*episodiotitle[^""']*[""'][^>]*>\s*<a[^>]*href=[""']([^""']+)[""'][^>]*>([^<]*)<", RegexOptions.IgnoreCase))
-            Add(m.Groups[1].Value, m.Groups[2].Value);
+            Add(m.Index, m.Groups[1].Value, m.Groups[2].Value);
         if (found.Count == 0)
             foreach (Match m in Regex.Matches(html, @"<a[^>]*href=[""']([^""']+)[""'][^>]*>([^<]*)<", RegexOptions.IgnoreCase))
-                Add(m.Groups[1].Value, m.Groups[2].Value);
-        found = found.OrderBy(e => e.num ?? double.MaxValue).ToList();
-        return found.Select((e, i) => new Episode { Id = e.url, Season = 1, Number = e.num ?? i + 1, Title = e.title }).ToList();
+                Add(m.Index, m.Groups[1].Value, m.Groups[2].Value);
+        found = found.OrderBy(e => e.season).ThenBy(e => e.num ?? double.MaxValue).ToList();
+        return found.Select((e, i) => new Episode { Id = e.url, Season = e.season, Number = e.num ?? i + 1, Title = e.title }).ToList();
     }
 
     public static List<string> IframeSrcs(string html, string pageUrl)
@@ -1139,6 +1143,16 @@ static class Resolvers
         return rank;
     }
 
+    // Player dos sites "meus*" (serv01.meusdoramas.club/#/video/<tmdb>/<temporada>/<ep>/):
+    // é um SPA React que chama posts/get-video.php e devolve o token do Blogger (ou uma
+    // lista de arquivos rotulados). Chamamos a API direto, sem renderizar o JS.
+    public static (string origin, string tmdb, string season, string episode)? MeusPlayerVideo(string frame)
+    {
+        if (!Uri.TryCreate(frame, UriKind.Absolute, out var u)) return null;
+        var m = Regex.Match(u.Fragment, @"^#/video/(\d+)/(\d+)/(\d+)/?$");
+        return m.Success ? (u.GetLeftPart(UriPartial.Authority), m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value) : null;
+    }
+
     // Stream de um player de site aprovado. Lição do TopAnimes: o mesmo player
     // devolve HLS 720p no JSON (Accept: application/json) e um jwplayer com MP4
     // 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
@@ -1232,6 +1246,33 @@ static class Resolvers
         foreach (var frame in frames.Take(8))
         {
             if (DailymotionIds(frame).Count > 0) { AddDmHtml(frame); continue; }
+            var meus = MeusPlayerVideo(frame);
+            if (meus != null)
+            {
+                var got = false;
+                try
+                {
+                    var api = $"{meus.Value.origin}/posts/get-video.php?episode_number={meus.Value.episode}&season_number={meus.Value.season}&tmdb={meus.Value.tmdb}";
+                    var apiReply = await FetchHtml(api, frame, "O player", "application/json", 12_000);
+                    using var doc = JsonDocument.Parse(apiReply);
+                    if (doc.RootElement.TryGetProperty("videoUrl", out var vu))
+                    {
+                        if (vu.ValueKind == JsonValueKind.String)
+                        {
+                            var s = vu.GetString() ?? "";
+                            if (Regex.IsMatch(s, @"blogger\.com/video\.g", RegexOptions.IgnoreCase)) { Add(new[] { (await BloggerStream(s, epUrl), (string?)null) }, frame); got = true; }
+                            else if (IsMediaUrl(s)) { Add(new[] { (s, (string?)null) }, frame); got = true; }
+                        }
+                        else if (vu.ValueKind == JsonValueKind.Array)
+                        {
+                            Add(PlayerSourcesFromJson(vu.GetRawText()), frame);
+                            got = true;
+                        }
+                    }
+                }
+                catch { }
+                if (got) continue;
+            }
             string? reply = null;
             try { reply = await FetchHtml(frame, epUrl, "O player", "application/json", 12_000); } catch { }
             if (reply != null) await ConsumeReply(frame, reply, frame, epUrl);
@@ -1321,9 +1362,9 @@ static class Resolvers
             catch { return null; }
         }).Where(n => n > 1).Distinct().OrderBy(n => n).Take(25).ToList();
         foreach (var p in pages) { try { Add(await FetchHtml($"{origin}{basePath}page/{p}/", null, "O site")); } catch { } }
-        var episodes = byId.Values.OrderBy(e => e.Number).ToList();
+        var episodes = byId.Values.OrderBy(e => e.Season).ThenBy(e => e.Number).ToList();
         if (episodes.Count == 0) throw new Exception("Não achei episódios nessa página.");
-        var t = Regex.Match(html, @"<title>\s*Assistir\s+(.+?)\s+Online\s+em", RegexOptions.IgnoreCase);
+        var t = Regex.Match(html, @"<title>\s*Assistir\s+(.+?)(?:\s+Todos os Epis[oó]dios)?\s+Online\b", RegexOptions.IgnoreCase);
         var title = t.Success ? t.Groups[1].Value.Trim() : PageTitle(html, "Anime");
         var sn = Regex.Match(html, @"<meta property=""og:site_name"" content=""([^""]*)""").Groups[1].Value.Trim();
         if (sn.Length > 0) title = Regex.Replace(title, @"\s*[-–|]\s*" + Regex.Escape(sn) + @"\s*$", "", RegexOptions.IgnoreCase).Trim();

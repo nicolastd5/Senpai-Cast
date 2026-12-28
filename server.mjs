@@ -869,9 +869,12 @@ export function parseDooPlayEpisodes(html, origin) {
   // A sidebar ("Ongoing Anime" &c.) lista episódios de OUTRAS séries: fica de fora.
   const side = /<div[^>]*id=["']sidebar["']/i.exec(html);
   if (side) html = html.slice(0, side.index);
+  // Temporadas (tema meusanimes/DooPlay): cada bloco tem <span class="se-t...">N</span>.
+  const seasons = [...html.matchAll(/<span[^>]*class=["'][^"']*\bse-t\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/gi)].map((m) => ({ pos: m.index, n: +m[1] }));
+  const seasonAt = (pos) => { let s = 1; for (const x of seasons) { if (x.pos <= pos) s = x.n; else break; } return s; };
   const found = [];
   const seen = new Set();
-  const add = (hrefRaw, text) => {
+  const add = (pos, hrefRaw, text) => {
     let href;
     try { href = new URL(hrefRaw.replace(/&amp;/g, '&'), origin).href; } catch { return; }
     const path = new URL(href).pathname;
@@ -880,15 +883,15 @@ export function parseDooPlayEpisodes(html, origin) {
     seen.add(href);
     const nm = /(?:episodio|episode|ep)[-_. ]?(\d+)/i.exec(href) ?? /\d+/.exec(text ?? '');
     const title = (text ?? '').trim().replace(/^epis[oó]dio\s+\d+\s*[-–:]?\s*/i, '').trim() || null;
-    found.push({ num: nm ? +(nm[1] ?? nm[0]) : null, url: href, title });
+    found.push({ season: seasonAt(pos), num: nm ? +(nm[1] ?? nm[0]) : null, url: href, title });
   };
   // Layout DooPlay com episodiotitle (inclui <li class=...> com atributos).
   for (const m of html.matchAll(/<div[^>]*class=["'][^"']*episodiotitle[^"']*["'][^>]*>\s*<a[^>]*href=["']([^"']+)["'][^>]*>([^<]*)</gi))
-    add(m[1], m[2]);
+    add(m.index, m[1], m[2]);
   if (!found.length)
-    for (const m of html.matchAll(/<a[^>]*href=["']([^"']+)["'][^>]*>([^<]*)</gi)) add(m[1], m[2]);
-  found.sort((a, b) => (a.num ?? Infinity) - (b.num ?? Infinity));
-  return found.map((e, i) => ({ id: e.url, season: 1, number: e.num ?? i + 1, title: e.title }));
+    for (const m of html.matchAll(/<a[^>]*href=["']([^"']+)["'][^>]*>([^<]*)</gi)) add(m.index, m[1], m[2]);
+  found.sort((a, b) => a.season - b.season || (a.num ?? Infinity) - (b.num ?? Infinity));
+  return found.map((e, i) => ({ id: e.url, season: e.season, number: e.num ?? i + 1, title: e.title }));
 }
 
 export function iframeSrcs(html, pageUrl) {
@@ -1175,6 +1178,16 @@ async function dailymotionCandidate(id, verify) {
 // 1080p no HTML — então consultamos os dois, ficamos com a melhor qualidade
 // rotulada (MP4 na frente em empate) e conferimos com Range + Referer da
 // página do player (a CDN pode exigi-lo; sem ele a TV precisa do relay).
+// Player dos sites "meus*" (serv01.meusdoramas.club/#/video/<tmdb>/<temporada>/<ep>/):
+// é um SPA React que chama posts/get-video.php e devolve o token do Blogger (ou uma
+// lista de arquivos rotulados). Chamamos a API direto, sem renderizar o JS.
+export function meusPlayerVideo(frame) {
+  let u;
+  try { u = new URL(frame); } catch { return null; }
+  const m = /^#\/video\/(\d+)\/(\d+)\/(\d+)\/?$/.exec(u.hash);
+  return m ? { origin: u.origin, tmdb: m[1], season: m[2], episode: m[3] } : null;
+}
+
 export async function embedStream(epUrl, verify, progress = null) {
   progress?.('Abrindo a página do episódio…');
   const page = await fetchHtml(epUrl, { name: 'O site' });
@@ -1246,6 +1259,19 @@ export async function embedStream(epUrl, verify, progress = null) {
   if (frames.length && !dmIds.length) progress?.('Abrindo os players do site…');
   for (const frame of frames.slice(0, 8)) {
     if (dailymotionIds(frame, epUrl).length) { addDmHtml(frame); continue; }
+    const meus = meusPlayerVideo(frame);
+    if (meus) {
+      let got = false;
+      try {
+        const api = `${meus.origin}/posts/get-video.php?episode_number=${meus.episode}&season_number=${meus.season}&tmdb=${meus.tmdb}`;
+        const reply = await fetchHtml(api, { referer: frame, name: 'O player', accept: 'application/json', timeoutMs: 12_000 });
+        const vu = JSON.parse(reply)?.videoUrl;
+        if (typeof vu === 'string' && /blogger\.com\/video\.g/i.test(vu)) { add([[await bloggerStream(vu, epUrl), null]], frame); got = true; }
+        else if (typeof vu === 'string' && isMediaUrl(vu)) { add([[vu, null]], frame); got = true; }
+        else if (Array.isArray(vu)) { add(playerSourcesFromJson(JSON.stringify(vu)), frame); got = true; }
+      } catch {}
+      if (got) continue;
+    }
     let reply = null;
     try { reply = await fetchHtml(frame, { referer: epUrl, name: 'O player', accept: 'application/json', timeoutMs: 12_000 }); } catch {}
     if (reply != null) await consumeReply(frame, reply, frame, epUrl);
@@ -1290,9 +1316,9 @@ async function embedEpisodes(pageUrl) {
     } catch { return null; }
   }).filter((n) => n > 1))].sort((a, b) => a - b).slice(0, 25);
   for (const p of pages) { try { add(await fetchHtml(`${u.origin}${base}page/${p}/`, { name: 'O site' })); } catch {} }
-  const episodes = [...byId.values()].sort((a, b) => a.number - b.number);
+  const episodes = [...byId.values()].sort((a, b) => a.season - b.season || a.number - b.number);
   if (!episodes.length) throw new Error('Não achei episódios nessa página.');
-  const t = /<title>\s*Assistir\s+(.+?)\s+Online\s+em/i.exec(html);
+  const t = /<title>\s*Assistir\s+(.+?)(?:\s+Todos os Epis[oó]dios)?\s+Online\b/i.exec(html);
   let title = t ? t[1].trim() : pageTitle(html, 'Anime');
   const sn = siteName(html, '');
   if (sn) title = title.replace(new RegExp(`\\s*[-–|]\\s*${sn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'i'), '').trim();
@@ -1330,6 +1356,7 @@ const SEED_SITES = [
   { host: 'chikianimation.com', name: 'ChikiAnimation', kind: 'players', origin: 'https://chikianimation.com', sample: 'https://chikianimation.com/anime/protagonist-system-i-become-a-big-shot-in-ancient-times/', episodes: 55, langs: ['en'] },
   { host: 'anime4i.com', name: 'Anime4i', kind: 'players', origin: 'https://anime4i.com', sample: 'https://anime4i.com/anime/absolute-resonance', episodes: 4, langs: ['en'] },
   { host: 'lmanime.com', name: 'LMANIME', kind: 'players', origin: 'https://lmanime.com', sample: 'https://lmanime.com/soul-land-douluo-dalu-season-2-temporary/', episodes: 136, langs: ['en'] },
+  { host: 'meusanimes.blog', name: 'Meus Animes', kind: 'players', origin: 'https://meusanimes.blog', sample: 'https://meusanimes.blog/a/owari-no-seraph/', episodes: 24, langs: ['pt-BR'] },
 ];
 
 export const normalHost = (host) => host.toLowerCase().replace(/^www\./, '');

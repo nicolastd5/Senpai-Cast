@@ -52,6 +52,7 @@ sealed class SiteStore
         new() { Host = "chikianimation.com", Name = "ChikiAnimation", Kind = "players", Origin = "https://chikianimation.com", Sample = "https://chikianimation.com/anime/protagonist-system-i-become-a-big-shot-in-ancient-times/", Episodes = 55, Langs = new() { "en" } },
         new() { Host = "anime4i.com", Name = "Anime4i", Kind = "players", Origin = "https://anime4i.com", Sample = "https://anime4i.com/anime/absolute-resonance", Episodes = 4, Langs = new() { "en" } },
         new() { Host = "lmanime.com", Name = "LMANIME", Kind = "players", Origin = "https://lmanime.com", Sample = "https://lmanime.com/soul-land-douluo-dalu-season-2-temporary/", Episodes = 136, Langs = new() { "en" } },
+        new() { Host = "meusanimes.blog", Name = "Meus Animes", Kind = "players", Origin = "https://meusanimes.blog", Sample = "https://meusanimes.blog/a/owari-no-seraph/", Episodes = 24, Langs = new() { "pt-BR" } },
     };
 
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never, WriteIndented = true };

@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes, dailymotionIds, dailymotionConfigUrls, srtToVtt } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, meusPlayerVideo, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes, dailymotionIds, dailymotionConfigUrls, srtToVtt } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -1786,6 +1786,72 @@ test('agentes: site com episódio no slug e player data-src (Gogoanime) cadastra
   const one = await resolveLink(site + '/category/show/', ep1, undefined, store);
   assert.equal(one.streamUrl, gv22); // melhor itag (720p) primeiro
   assert.equal(one.delivery, 'DELIVERY_SERVE'); // googlevideo é preso ao IP
+});
+
+test('meus animes: temporadas + player meusdoramas (get-video.php → Blogger) aprova e resolve', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  const store = new SiteStore();
+  const site = 'https://meusanimes.blog';
+  const animPage = site + '/a/show/';
+  const ep11 = site + '/e/show-1-episodio-1/';
+  const ep12 = site + '/e/show-1-episodio-2/';
+  const ep21 = site + '/e/show-2-episodio-1/';
+  const serv = 'https://serv01.meusdoramas.club';
+  const gv18 = 'https://rr1.googlevideo.com/videoplayback?itag=18&id=x';
+  const gv22 = 'https://rr2.googlevideo.com/videoplayback?itag=22&id=x';
+  const mp4 = 'https://cdn.meus.example/720.mp4';
+  const vg = 'https://www.blogger.com/video.g?token=abc';
+  const esc = (u) => u.replace(/&/g, '\\u0026').replace(/=/g, '\\u003d');
+  const pages = {
+    [animPage]: `<html lang="pt-BR"><head><title>Assistir Show Todos os Episodios Online - Meus Animes</title></head><body>
+      <div class='se-c'><div class='se-q'><span class='se-t se-o'>1</span><span class='title'>Temporada 1</span></div>
+        <ul class='episodios'>
+          <li class='mark-1'><div class='numerando'>1 - 1</div><div class='episodiotitle'><a href='${ep11}'>Episódio 1</a></div></li>
+          <li class='mark-2'><div class='numerando'>1 - 2</div><div class='episodiotitle'><a href='${ep12}'>Episódio 2</a></div></li>
+        </ul></div>
+      <div class='se-c'><div class='se-q'><span class='se-t'>2</span><span class='title'>Temporada 2</span></div>
+        <ul class='episodios'>
+          <li class='mark-1'><div class='numerando'>2 - 1</div><div class='episodiotitle'><a href='${ep21}'>Episódio 1</a></div></li>
+        </ul></div></body></html>`,
+    [ep11]: `<html><body><div id='option-2'><iframe src='${serv}/#/video/62255/1/1/'></iframe></div></body></html>`,
+    [ep12]: `<html><body><div id='option-2'><iframe src='${serv}/#/video/62255/1/2/'></iframe></div></body></html>`,
+    [ep21]: `<html><body><div id='option-2'><iframe src='${serv}/#/video/62255/2/1/'></iframe></div></body></html>`,
+    [`${serv}/posts/get-video.php?episode_number=1&season_number=1&tmdb=62255`]: JSON.stringify({ success: true, videoUrl: vg }),
+    [`${serv}/posts/get-video.php?episode_number=2&season_number=1&tmdb=62255`]: JSON.stringify({ success: true, videoUrl: [{ label: '720p', file: mp4 }] }),
+    [`${serv}/posts/get-video.php?episode_number=1&season_number=2&tmdb=62255`]: JSON.stringify({ success: true, videoUrl: vg }),
+    [vg]: `<c-wiz data-p="&quot;${esc(gv18)}&quot;,&quot;${esc(gv22)}&quot;"></c-wiz>`,
+  };
+  const seen = [];
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url), h = opts.headers ?? {};
+    seen.push([u, h.Referer ?? null, h.Accept ?? null]);
+    if (u === gv22 || u === gv18 || u === mp4) return videoRes();
+    return htmlRes(pages[u]);
+  };
+
+  // Temporadas: mesma numeração repetida em blocos diferentes não se mistura.
+  assert.deepEqual(parseDooPlayEpisodes(pages[animPage], site).map((e) => `${e.season}x${e.number}`), ['1x1', '1x2', '2x1']);
+  assert.deepEqual(meusPlayerVideo(`${serv}/#/video/62255/2/1/`), { origin: serv, tmdb: '62255', season: '2', episode: '1' });
+  assert.equal(meusPlayerVideo('https://outro.example/embed/1'), null);
+
+  const r = await probeSite(animPage, store);
+  assert.ok(r.ok, JSON.stringify(r.report));
+  assert.equal(r.site.kind, 'players');
+  assert.equal(r.site.episodes, 3);
+  assert.deepEqual(r.site.langs, ['pt-BR']);
+  // A API do player recebeu o Referer do iframe e Accept JSON, sem abrir o SPA.
+  assert.ok(seen.some(([u, ref, acc]) => u === `${serv}/posts/get-video.php?episode_number=1&season_number=1&tmdb=62255` && ref === `${serv}/#/video/62255/1/1/` && acc === 'application/json'));
+  assert.ok(!seen.some(([u]) => u === `${serv}/#/video/62255/1/1/`));
+
+  const choose = await resolveLink(animPage, undefined, undefined, store);
+  assert.equal(choose.choose.title, 'Show'); // "Todos os Episodios Online - Meus Animes" fica de fora
+  assert.deepEqual(choose.choose.episodes.map((e) => `${e.season}x${e.number}`), ['1x1', '1x2', '2x1']);
+  const one = await resolveLink(animPage, ep11, undefined, store);
+  assert.equal(one.streamUrl, gv22); // melhor itag do Blogger (720p)
+  assert.equal(one.delivery, 'DELIVERY_SERVE'); // googlevideo é preso ao IP
+  const two = await resolveLink(animPage, ep12, undefined, store);
+  assert.equal(two.streamUrl, mp4); // lista de arquivos rotulados do player também vale
 });
 
 test('agentes: lista de episódios paginada junta as páginas da mesma categoria', async (t) => {
