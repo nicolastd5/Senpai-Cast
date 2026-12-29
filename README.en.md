@@ -17,7 +17,7 @@ It runs on Windows, works with DLNA and Chromecast TVs, and stays entirely insid
 - **Follows the TV.** Paused with the TV's own remote? The app shows the pause and the right position. If Castor crashes midway, it is reopened automatically.
 - **Plays on the PC itself.** In the app, **Watch on PC** upscales the episode from the site and opens it in the player, without the TV. The player has a true full screen that covers even the Windows taskbar.
 - **Prepares the next episode.** The queue processes the next one while the current one plays, and moves on by itself.
-- **Lets you pick dubbed or subtitled**, when the episode has both. On the Brazilian sites, dubbed means Brazilian Portuguese audio.
+- **Lets you pick dubbed or subtitled**, when the episode has both.
 - **Burns the subtitles into the video.** Subtitles embedded in MKV files show up on any TV.
 - **Upscales videos already on your PC.** It saves a 1080p, 1440p or 4K copy in a folder named `melhorados` (Portuguese for “upscaled”), next to the original.
 - **Compares before and after.** The app's player shows the original and the upscaled version side by side, in sync.
@@ -114,7 +114,7 @@ phone or PC ──> server (8090) ──> Castor (API 8091, video 8410) ──> 
 
 ## About the content
 
-Senpai Cast does not host or distribute videos and is not affiliated with the sites mentioned. Use it with content you have the right to watch. DRM-protected services, such as Netflix and Crunchyroll, do not work.
+Senpai Cast does not host or distribute videos and is not affiliated with any site. You choose the links: use it with content you have the right to watch. DRM-protected services, such as Netflix and Crunchyroll, do not work.
 
 ## Credits
 

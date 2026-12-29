@@ -114,7 +114,7 @@ celular ou PC ──> servidor (8090) ──> Castor (API 8091, vídeo 8410) ─
 
 ## Sobre o conteúdo
 
-O Senpai Cast não hospeda nem distribui vídeos e não tem ligação com os sites citados. Use com conteúdo que você tem direito de assistir. Serviços com proteção DRM, como Netflix e Crunchyroll, não funcionam.
+O Senpai Cast não hospeda nem distribui vídeos e não tem ligação com nenhum site. Quem escolhe os links é você: use com conteúdo que você tem direito de assistir. Serviços com proteção DRM, como Netflix e Crunchyroll, não funcionam.
 
 ## Créditos
 
