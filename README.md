@@ -18,6 +18,7 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 - **Melhora vídeos que já estão no PC.** Salva uma cópia em 1080p, 1440p ou 4K na pasta `melhorados`, ao lado do original.
 - **Compara antes e depois.** O player do aplicativo mostra o original e o melhorado lado a lado, sincronizados.
 - **Lembra o que você viu.** O histórico repete um episódio com um toque, e os já melhorados tocam na hora.
+- **Navega pelos sites no próprio aplicativo.** O botão **Navegar** abre um navegador dentro da janela com bloqueador de anúncios: listas de hosts, EasyList e AdGuard (baixadas e guardadas no PC, atualizadas a cada 7 dias), popups e redirects de anúncio bloqueados, overlays escondidos e a rolagem presa por anúncio destravada. O bloqueio pode ser desligado na própria barra (fica salvo). Achou o anime ou o episódio? **Usar este link** manda o endereço para o Senpai Cast como se você tivesse colado.
 
 ## Do que você precisa
 
@@ -75,6 +76,8 @@ Em **Na TV**, cole o link e escolha **Passar na TV** ou **Pôr na fila**. Se o l
 
 Em **Arquivos do PC**, escolha a resolução e clique em um vídeo para criar a cópia melhorada.
 
+No aplicativo, **Navegar** abre os sites dentro da janela (com bloqueador de anúncios, que pode ser desligado na barra). Na página do anime ou do episódio, **Usar este link** devolve o endereço ao campo de link e já segue como se você tivesse colado.
+
 Fechar a janela só a esconde perto do relógio. Para encerrar, use **Sair** no menu do ícone ou no botão **Menu** da janela.
 
 ## Segurança
@@ -121,6 +124,7 @@ O Senpai Cast junta o trabalho de outros projetos de código aberto. O essencial
 | [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) | BtbN | O FFmpeg pronto para Windows que o aplicativo baixa | MIT (scripts), GPL (versão baixada) |
 | [LibVLC](https://www.videolan.org/vlc/libvlc.html) e [LibVLCSharp](https://github.com/videolan/libvlcsharp) | VideoLAN | O player que assiste e compara | LGPL 2.1 |
 | [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) | Kazuhiko Arase | O QR code para abrir no celular | MIT |
+| Listas de filtros: [AdGuard DNS](https://github.com/AdguardTeam/AdGuardSDNSFilter), [EasyList](https://easylist.to/), [EasyPrivacy](https://easylist.to/), [StevenBlack hosts](https://github.com/StevenBlack/hosts) e [Peter Lowe](https://pgl.yoyo.org/adservers/) | AdGuard, EasyList, Steven Black, Peter Lowe e colaboradores | O bloqueio de anúncios do navegador embutido (baixadas no PC; cada lista segue a própria licença) | CC BY-SA / LGPL (conforme a lista) |
 
 O aplicativo também usa [.NET](https://dotnet.microsoft.com/) e [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/), da Microsoft, e [Node.js](https://nodejs.org/), da OpenJS Foundation.
 

@@ -42,6 +42,7 @@ sealed class MidiContext : ApplicationContext
         menu.Items.Add(new ToolStripLabel(_title) { ForeColor = Color.Silver });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Mostrar janela", null, (_, _) => ShowWindow());
+        menu.Items.Add("Navegar nos sites", null, (_, _) => { ShowWindow(); _form?.OpenBrowse(); });
         menu.Items.Add("Abrir no navegador", null, (_, _) => MidiForm.OpenBrowser());
         menu.Items.Add("Player…", null, (_, _) => OpenPlayerDialog());
         _modeItem = new ToolStripMenuItem();

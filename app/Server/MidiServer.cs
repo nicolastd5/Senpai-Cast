@@ -137,6 +137,12 @@ sealed class MidiServer
         app.MapGet("/index.html", (HttpContext ctx) => Page(ctx));
         app.MapGet("/qrcode.js", () => Results.File(Path.Combine(_root, "qrcode.js"), "application/javascript; charset=utf-8"));
         app.MapGet("/favicon.ico", () => Results.StatusCode(204));
+        // Página inicial do navegador embutido ("Navegar"): cartões dos sites suportados.
+        app.MapGet("/browse", (HttpContext ctx) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            return Results.Content(BrowseHome.Html(_sites.PublicList()), "text/html; charset=utf-8");
+        });
         app.MapGet("/hls/{id}/{name}", async (string id, string name, HttpContext ctx) =>
         {
             if (!Regex.IsMatch(id, @"^[a-f0-9]{16}\z") || !Regex.IsMatch(name, @"^(index\.m3u8|seg\d{5}\.ts|ready)\z")) return Results.NotFound();

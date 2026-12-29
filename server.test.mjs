@@ -1741,6 +1741,14 @@ test('catálogo: sites pré-aprovados entram na loja e removidos não ressuscita
   assert.ok(s2.publicList().some((s) => s.host === 'animesdigital.org' && s.builtin && s.langs.includes('pt-BR')));
 });
 
+test('página /browse lista os sites suportados para o navegador embutido', async () => {
+  const r = await send('/browse');
+  assert.equal(r.status, 200);
+  assert.match(r.body, /<h1>Navegar nos sites<\/h1>/);
+  assert.match(r.body, /href="https:\/\/meusanimes\.blog\/"/);
+  assert.match(r.body, /Meus Animes/);
+});
+
 test('agentes: episódio no slug (-episode-N), player data-src e base64 no iframe', () => {
   assert.ok(isEpisodeLikeUrl('https://gogo.example/show-episode-12-english-subbed/'));
   assert.ok(!isEpisodeLikeUrl('https://gogo.example/category/show/'));

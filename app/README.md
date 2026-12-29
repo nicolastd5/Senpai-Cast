@@ -65,7 +65,8 @@ bandeja, pelos botões "Assistir"/"Comparar com o original" nos jobs prontos (vi
 - `Program.cs` — entry point + instância única.
 - `MidiContext.cs` — bandeja + janela + acha a raiz do projeto (sobe a partir do exe até `server.mjs`).
 - `Services.cs` — sobe/supervisiona Castor e o modo Node (portas, auto-restart, git restore, kill da árvore; prefere node/ffmpeg de `tools/`).
-- `MidiForm.cs` — janela WebView2 (fecha → esconde na bandeja; ponte pra abrir o player).
+- `MidiForm.cs` — janela WebView2 (fecha → esconde na bandeja; ponte pra abrir o player) e o painel **Navegar**: segundo WebView2 com barra própria (endereço, voltar/avançar, recarregar, "Usar este link", "Fechar" e o toggle "Bloquear anúncios" salvo em `%LOCALAPPDATA%\SenpaiCast\adblock.txt`), bloqueio de popups/redirects/permissões/downloads e injeção do CSS cosmético + script anti-overlay.
+- `AdBlock.cs` — motor do bloqueador do painel Navegar: parser de listas (hosts `0.0.0.0 dominio`, `||dominio^`, exceções `@@`, `$third-party`, tipos de recurso, `domain=` e cosméticos `##seletor`) e o cache das listas (AdGuard DNS, StevenBlack, Peter Lowe, EasyList, EasyPrivacy) em `%LOCALAPPDATA%\SenpaiCast\adblock` (atualiza a cada 7 dias; há uma lista mínima embutida pros primeiros segundos/sem internet).
 - `Updater.cs` — baixa versões novas do GitHub para `.update/` e troca os arquivos com o app fechado (desfaz se falhar). Teste: `dotnet run tests/updater.cs`.
 - `PlayerForm.cs` — player nativo LibVLC (assistir + comparar original × melhorado).
 - `Setup.cs` — checa dependências e baixa/instala portátil (ffmpeg, Castor, Node) em `tools/`.

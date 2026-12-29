@@ -1462,6 +1462,38 @@ function siteName(html, host) {
   return raw.replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 }
 
+// Página inicial do navegador embutido ("Navegar"): cartões dos sites suportados.
+// É servida em /browse e não precisa de senha (não expõe nada além dos hosts).
+export function browseHome(sites) {
+  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const cards = (sites ?? []).filter((s) => s?.host).map((s) => {
+    const langs = Array.isArray(s.langs) ? s.langs.filter(Boolean).join(' + ') : '';
+    return `<a href="https://${esc(s.host)}/"><strong>${esc(s.name ?? s.host)}</strong><span>${esc(s.host + (langs ? ' · ' + langs : ''))}</span></a>`;
+  }).join('\n');
+  return BROWSE_TEMPLATE.replace('<!--cards-->', cards);
+}
+const BROWSE_TEMPLATE = `<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sites — Senpai Cast</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;padding:28px clamp(16px,4vw,48px);background:#10151c;color:#e8edf4;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+h1{margin:0 0 6px;font-size:22px}
+p.hint{margin:0 0 22px;color:#93a1b5;max-width:72ch}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+a{display:flex;flex-direction:column;gap:2px;padding:14px 16px;border:1px solid #2a3442;border-radius:12px;background:#161d27;color:inherit;text-decoration:none}
+a:hover,a:focus-visible{border-color:#4c8dff;background:#1b2533;outline:none}
+a strong{font-size:15px}
+a span{font-size:12px;color:#93a1b5}
+</style></head>
+<body>
+<h1>Navegar nos sites</h1>
+<p class="hint">Abra um site, ache o anime e, na página do episódio, clique em <strong>Usar este link</strong> na barra de cima. O Senpai Cast reconhece o link e continua dali. Para um site novo, digite o endereço na barra de cima.</p>
+<div class="grid">
+<!--cards--></div>
+</body></html>`;
+
+
 export async function probeSite(url, sites, progress = null) {
   const report = [];
   const u = new URL(url);
@@ -2600,6 +2632,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'none'");
       return send(200, page(), 'text/html; charset=utf-8');
     }
+    if (req.method === 'GET' && url === '/browse') return send(200, browseHome(sites.publicList()), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url === '/qrcode.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(fs.readFileSync(QRCODE));

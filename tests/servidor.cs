@@ -10,6 +10,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using SenpaiCast;
 using SenpaiCast.Server;
 
 CultureInfo.DefaultThreadCurrentCulture = CultureInfo.CurrentCulture = new("pt-BR"); // vírgula decimal
@@ -234,6 +235,8 @@ Task Drive() => Task.Run(async () =>
     async Task<JsonElement> State() => await http.GetFromJsonAsync<JsonElement>(Web + "/api/state");
     var res = await http.PostAsJsonAsync(Web + "/api/setup", new { password = "1234" });
     Check(res.IsSuccessStatusCode, "cria a senha");
+    var browseHtml = await http.GetStringAsync(Web + "/browse");
+    Check(browseHtml.Contains("<h1>Navegar nos sites</h1>") && browseHtml.Contains("https://meusanimes.blog/") && browseHtml.Contains("Meus Animes"), "página /browse lista os sites suportados para o navegador embutido");
     var casting = http.PostAsJsonAsync(Web + "/api/cast", new { url = Api + "/lento.mp4", enhance = true });
     await Task.Delay(400);
     var busyState = await State();
@@ -443,6 +446,33 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(Resolvers.IframeSrcs(dmHtml, "https://site.example/").FirstOrDefault() == "https://geo.dailymotion.com/player/x1.html?video=AbC123", "iframe aceita data-litespeed-src");
     Check(Resolvers.DailymotionConfigUrls("""<iframe data-player-config-url="/api/player-config?episode_id=821&amp;server_id=4791"></iframe>""", "https://site.example/watch/x").FirstOrDefault() == "https://site.example/api/player-config?episode_id=821&server_id=4791", "lê a URL do player-config do iframe");
     Check(Resolvers.SrtToVtt("\uFEFF1\r\n00:00:00,000 --> 00:00:06,200\r\nOlá\r\n") == "WEBVTT\n\n1\n00:00:00.000 --> 00:00:06.200\nOlá\n", "SRT do Dailymotion vira WebVTT");
+
+    // Adblock do navegador embutido: hosts, regras ABP com opções, exceções e cosméticos.
+    var ad = new AdFilter();
+    foreach (var line in new[]
+    {
+        "||ads.example^", "||3p.example^$third-party", "||first.example^$~third-party", "||scr.example^$script",
+        "||img.example^$image,domain=site.example", "||white.example^", "@@||white.example^",
+        "||excluded.example^$domain=~allow.example", "||unknown.example^$redirect=noop.js",
+        "@@||whitelisted.example^$document", "0.0.0.0 hosts.example", "127.0.0.1 localhost",
+        "site.example##.ad-box", "site.example,other.example##.sponsor", "##.generic-ad", "##+js(nope)",
+        "anything.example#@#.x", "||dns.example^$document",
+    }) ad.AddLine(line);
+    Check(ad.IsBlocked("https://x.ads.example/a.js", "https://site.example/", "script") && ad.IsBlocked("https://hosts.example/a.js", "https://site.example/", "script"), "adblock: bloqueia dominio e subdominio (||dominio^ e hosts)");
+    Check(ad.IsBlocked("https://3p.example/a.js", "https://site.example/", "script") && !ad.IsBlocked("https://3p.example/a.js", "https://3p.example/", "script"), "adblock: $third-party só vale em terceiros");
+    Check(ad.IsBlocked("https://first.example/a.js", "https://first.example/", "script") && !ad.IsBlocked("https://first.example/a.js", "https://other.example/", "script"), "adblock: $~third-party só vale em primeira parte");
+    Check(ad.IsBlocked("https://scr.example/a.js", "https://site.example/", "script") && !ad.IsBlocked("https://scr.example/a.css", "https://site.example/", "stylesheet"), "adblock: $script não pega css");
+    Check(ad.IsBlocked("https://img.example/a.png", "https://site.example/", "image") && !ad.IsBlocked("https://img.example/a.png", "https://other.example/", "image") && !ad.IsBlocked("https://img.example/a.js", "https://site.example/", "script"), "adblock: $image,domain= respeita tipo e página");
+    Check(!ad.IsBlocked("https://white.example/a.js", "https://site.example/", "script") && !ad.IsBlocked("https://excluded.example/a.js", "https://allow.example/", "script") && ad.IsBlocked("https://excluded.example/a.js", "https://site.example/", "script"), "adblock: exceções @@ e domain=~ liberam");
+    Check(!ad.IsBlocked("https://unknown.example/a.js", "https://site.example/", "script") && !ad.IsBlocked("https://localhost/a.js", "https://site.example/", "script"), "adblock: opção desconhecida e localhost ficam de fora");
+    Check(ad.IsBlocked("https://dns.example/a.js", "https://site.example/", "document") && !ad.IsBlocked("https://dns.example/a.js", "https://site.example/", "script"), "adblock: $document vale para navegação (redirect de anúncio)");
+    Check(!ad.IsBlocked("https://ads.example/a.js", "https://whitelisted.example/", "script") && !ad.IsBlocked("https://ads.example/a.js", "https://sub.whitelisted.example/", "script"), "adblock: página com @@$document fica liberada inteira");
+    var adCss = ad.CssFor("sub.site.example") ?? "";
+    Check(adCss.Contains(".generic-ad{display:none!important}") && adCss.Contains(".ad-box{display:none!important}") && adCss.Contains(".sponsor{display:none!important}") && !adCss.Contains("+js") && !adCss.Contains(".x{"), "adblock: CSS cosmético junta genérico e do domínio (sem scriptlets nem exceções)");
+    Check(ad.CssFor("whitelisted.example") == null, "adblock: página liberada não recebe CSS");
+    var adFallback = AdBlock.Fallback();
+    Check(adFallback.IsBlocked("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "https://meusanimes.blog/", "script") && !adFallback.IsBlocked("https://meusanimes.blog/e/x/", "https://meusanimes.blog/", "document"), "adblock: lista mínima embutida já bloqueia o básico e não o site");
+    Check(AdBlock.CleanScript.Contains("getComputedStyle") && AdBlock.CleanScript.Contains("beforeunload"), "adblock: script cosmético anti-overlay/popunder presente");
 
     // Catálogo pré-aprovado: entra na loja e removido não ressuscita.
     var seedStore = new SiteStore(Path.Combine(root, "sites-seed.json"));
