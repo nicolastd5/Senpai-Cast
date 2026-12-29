@@ -10,7 +10,7 @@ namespace SenpaiCast.Server;
 sealed class Auth
 {
     readonly string _file;
-    readonly Dictionary<string, (int fails, long until)> _lock = new();
+    readonly Dictionary<string, (int fails, long until)> _lock = new(); // os pedidos chegam em paralelo: só mexer com lock (_lock)
     public string? Salt { get; private set; }
     public string? Hash { get; private set; }
     public string Secret { get; }
@@ -19,11 +19,13 @@ sealed class Auth
     {
         _file = file;
         JsonDocument? saved = null;
-        try { if (File.Exists(file)) saved = JsonDocument.Parse(File.ReadAllText(file)); } catch { }
+        // Só um arquivo estragado vira senha nova; se não der para ler, o erro aparece e a senha fica onde está.
+        try { if (File.Exists(file)) saved = JsonDocument.Parse(File.ReadAllText(file)); } catch (JsonException) { }
         Salt = saved?.RootElement.TryGetProperty("salt", out var s) == true && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
         Hash = saved?.RootElement.TryGetProperty("hash", out var h) == true && h.ValueKind == JsonValueKind.String ? h.GetString() : null;
-        Secret = saved?.RootElement.TryGetProperty("secret", out var k) == true && k.ValueKind == JsonValueKind.String ? k.GetString()! : RandomHex(32);
-        Save();
+        var secret = saved?.RootElement.TryGetProperty("secret", out var k) == true && k.ValueKind == JsonValueKind.String ? k.GetString() : null;
+        Secret = secret ?? RandomHex(32);
+        if (secret == null) Save();
     }
 
     public bool Configured => !string.IsNullOrEmpty(Hash);
@@ -32,7 +34,7 @@ sealed class Auth
     string Digest(string password) => Hmac(Salt!, password);
     public string Cookie() => Hmac(Secret, "senpaicast-v1");
 
-    void Save() => File.WriteAllText(_file, JsonSerializer.Serialize(new { salt = Salt, hash = Hash, secret = Secret }, new JsonSerializerOptions { WriteIndented = true }));
+    void Save() => SafeFile.Write(_file, JsonSerializer.Serialize(new { salt = Salt, hash = Hash, secret = Secret }, new JsonSerializerOptions { WriteIndented = true }));
 
     public void Create(string password)
     {
@@ -46,17 +48,20 @@ sealed class Auth
     public void Login(string ip, string password)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        _lock.TryGetValue(ip, out var lk);
-        if (lk.until > now) throw new HttpErr(429, "Muitas tentativas. Espere um minuto.");
-        if (!Configured || Digest(password) != Hash)
+        lock (_lock)
         {
-            var fails = lk.fails + 1;
-            long until = lk.until;
-            if (fails >= 5) { until = now + 60_000; fails = 0; }
-            _lock[ip] = (fails, until);
-            throw new HttpErr(401, "Senha incorreta.");
+            _lock.TryGetValue(ip, out var lk);
+            if (lk.until > now) throw new HttpErr(429, "Muitas tentativas. Espere um minuto.");
+            if (!Configured || Digest(password) != Hash)
+            {
+                var fails = lk.fails + 1;
+                long until = lk.until;
+                if (fails >= 5) { until = now + 60_000; fails = 0; }
+                _lock[ip] = (fails, until);
+                throw new HttpErr(401, "Senha incorreta.");
+            }
+            _lock.Remove(ip);
         }
-        _lock.Remove(ip);
     }
 
     public bool Valid(string? cookieHeader)
@@ -69,6 +74,18 @@ sealed class Auth
     }
 
     public string LoginCookie() => $"senpaicast={Cookie()}; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000";
+}
+
+// Grava ao lado e troca: faltar luz no meio não deixa a senha ou o histórico pela metade.
+static class SafeFile
+{
+    public static void Write(string file, string text)
+    {
+        var tmp = file + ".tmp";
+        using (var f = File.Create(tmp)) { f.Write(Encoding.UTF8.GetBytes(text)); f.Flush(true); }
+        try { File.Move(tmp, file, true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { File.WriteAllText(file, text); File.Delete(tmp); } // antivírus segurando o arquivo
+    }
 }
 
 sealed class HttpErr : Exception

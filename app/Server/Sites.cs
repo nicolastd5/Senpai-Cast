@@ -90,7 +90,7 @@ sealed class SiteStore
     void Save()
     {
         if (_file == null) return;
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(new { sites = Items, removed = Removed }, Json)); } catch { }
+        try { SafeFile.Write(_file, JsonSerializer.Serialize(new { sites = Items, removed = Removed }, Json)); } catch { }
     }
 
     public SiteEntry? ForHost(string host) { lock (_gate) return Items.FirstOrDefault(s => s.Host == NormalHost(host)); }

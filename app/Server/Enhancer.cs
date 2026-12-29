@@ -145,7 +145,9 @@ sealed partial class Enhancer
         var opts = new List<string> { "-user_agent", Resolvers.BrowserUa };
         // CDNs de player (Akamai do TopAnimes) exigem Sec-Fetch-Dest + Sec-Fetch-Mode além do Referer.
         opts.AddRange(new[] { "-headers", $"Sec-Fetch-Dest: video\r\nSec-Fetch-Mode: no-cors\r\n{(referer != null ? $"Referer: {referer}\r\n" : "")}" });
-        opts.AddRange(new[] { "-protocol_whitelist", "file,http,https,tcp,tls,crypto", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5", "-f", "hls", "-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0" });
+        opts.AddRange(new[] { "-protocol_whitelist", "file,http,https,tcp,tls,crypto", "-reconnect", "1", "-reconnect_on_network_error", "1", "-reconnect_delay_max", "5",
+            "-rw_timeout", "30000000", // site que para de mandar no meio não segura a fila para sempre
+            "-f", "hls", "-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0" });
         return opts;
     }
 
@@ -166,10 +168,13 @@ sealed partial class Enhancer
         return (p.ExitCode, await so, await se);
     }
 
+    // Desiste de site mudo: 20 s sem conectar ou 1 min quase sem receber nada.
+    static readonly string[] Curl = ["-sL", "--fail", "--retry", "3", "--connect-timeout", "20", "--speed-limit", "1000", "--speed-time", "60"];
+
     public async Task<string?> DownloadSource(string url, string? referer)
     {
         var local = Path.Combine(Path.GetTempPath(), $"senpaicast-src-{Guid.NewGuid():N}.bin");
-        var args = new List<string> { "-sL", "--fail", "--retry", "3", "--retry-delay", "2", "-A", Resolvers.BrowserUa, "-H", "Sec-Fetch-Dest: video", "-H", "Sec-Fetch-Mode: no-cors" };
+        var args = new List<string>(Curl) { "--retry-delay", "2", "-A", Resolvers.BrowserUa, "-H", "Sec-Fetch-Dest: video", "-H", "Sec-Fetch-Mode: no-cors" };
         if (referer != null) args.AddRange(new[] { "-e", referer });
         args.AddRange(new[] { "-o", local, url });
         var (code, _, _) = await RunCapture("curl", args);
@@ -338,6 +343,8 @@ sealed partial class Enhancer
             mode2 = Label(info.Lines, fast, quality, engine);
             await Encoder();
             Check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
+            // A TV já passa este episódio enquanto ele é melhorado: trabalha em outra pasta para não apagar a dela.
+            if (cacheKey != null && Sessions.Values.Any(s => s.Phase == "transcoding" && s.Dir == Path.Combine(CacheDir, cacheKey))) cacheKey = null;
             dir2 = cacheKey != null ? Path.Combine(CacheDir, cacheKey) : Path.Combine(Path.GetTempPath(), "senpaicast-a4k-" + Guid.NewGuid().ToString("N"));
             if (cacheKey != null) await DeleteDir(dir2);
             Directory.CreateDirectory(dir2);
@@ -482,6 +489,7 @@ sealed partial class Enhancer
     public void CleanLeftovers(string temp)
     {
         try { foreach (var f in Directory.GetFiles(temp, "senpaicast-src-*")) try { File.Delete(f); } catch { } } catch { }
+        try { foreach (var d in Directory.GetDirectories(temp, "senpaicast-*").Where(d => Regex.IsMatch(Path.GetFileName(d), "^senpaicast-(a4k|local)-"))) try { Directory.Delete(d, true); } catch { } } catch { }
         if (!Directory.Exists(CacheDir)) return;
         var inUse = Sessions.Values.Select(s => s.Dir).ToHashSet();
         foreach (var d in Directory.GetDirectories(CacheDir))
@@ -497,16 +505,25 @@ sealed partial class Enhancer
         return freed;
     }
 
+    readonly ConcurrentDictionary<string, (DateTime at, long bytes)> _sizes = new();
+
     public (int count, long bytes) CacheInfo()
     {
-        if (!Directory.Exists(CacheDir)) return (0, 0);
         int count = 0; long bytes = 0;
-        foreach (var d in Directory.GetDirectories(CacheDir))
+        try
         {
-            if (!File.Exists(Path.Combine(d, "meta.json"))) continue;
-            count++;
-            foreach (var f in Directory.GetFiles(d)) { try { bytes += new FileInfo(f).Length; } catch { } }
+            foreach (var d in Directory.GetDirectories(CacheDir))
+            {
+                var meta = new FileInfo(Path.Combine(d, "meta.json"));
+                if (!meta.Exists) continue;
+                // A tela pergunta a cada segundo e são centenas de pedaços por episódio: soma uma vez só.
+                if (!_sizes.TryGetValue(d, out var size) || size.at != meta.LastWriteTimeUtc)
+                    _sizes[d] = size = (meta.LastWriteTimeUtc, new DirectoryInfo(d).EnumerateFiles().Sum(f => f.Length));
+                bytes += size.bytes;
+                count++;
+            }
         }
+        catch (IOException) { } // sem cache ainda, ou apagado no meio
         return (count, bytes);
     }
 

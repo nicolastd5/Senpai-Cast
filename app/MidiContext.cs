@@ -90,7 +90,11 @@ sealed class MidiContext : ApplicationContext
             }
             else _services.StartNode();
         }
-        catch (Exception e) { System.Diagnostics.Debug.WriteLine("Servidor: " + e.Message); }
+        catch (Exception e)
+        {
+            _services.Note("O servidor não abriu: " + e.Message);
+            _tray.ShowBalloonTip(10_000, "Senpai Cast", "O servidor não abriu: " + e.Message, ToolTipIcon.Error);
+        }
     }
 
     void StopHttpServer()

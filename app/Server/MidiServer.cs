@@ -78,7 +78,7 @@ sealed class MidiServer
         // O ffmpeg é outro programa: sem isto, continuaria trabalhando com o app fechado.
         _queue.CancelAll();
         foreach (var id in _enh.Sessions.Keys) _enh.Stop(id);
-        foreach (var job in _local.Jobs.ToList()) _local.Cancel(job.Id);
+        lock (_local.Jobs) foreach (var job in _local.Jobs.ToList()) _local.Cancel(job.Id);
         return _app == null ? Task.CompletedTask : Task.Run(() => _app.StopAsync());
     }
 
@@ -185,6 +185,7 @@ sealed class MidiServer
             var main = _enh.Sessions.Values.FirstOrDefault(s => s.Phase == "transcoding" && !s.Queued && s.Id != _castor.Cast?.EnhanceId);
             var making = Making(); // a TV já passa, o resto ainda melhora
             var ci = _enh.CacheInfo();
+            var pending = _queue.Pending; // outro pedido pode tirá-lo no meio
             return Send(new
             {
                 tv = _castor.DeviceName,
@@ -196,7 +197,7 @@ sealed class MidiServer
                 activity = ActivityLog.Current,
                 hardware = _enh.Hardware,
                 autoPlay = _queue.AutoPlay,
-                pending = _queue.Pending != null ? new { title = _queue.Pending.Value.info.Title, number = _queue.Pending.Value.info.Number } : null,
+                pending = pending != null ? new { title = pending.Value.info.Title, number = pending.Value.info.Number } : null,
                 cache = new { count = ci.count, bytes = ci.bytes },
                 local = _local.Status(),
                 history = _history.Items,
@@ -340,7 +341,7 @@ sealed class MidiServer
             }
             catch (Exception e)
             {
-                var status = e is HttpErr he ? he.Status : (e is TimeoutException || e.Message.Contains("fetch failed") ? 502 : 400);
+                var status = e is HttpErr he ? he.Status : (e is HttpRequestException or TaskCanceledException or TimeoutException ? 502 : 400);
                 var message = status == 502 ? "O Castor não respondeu. Ele está aberto?" : e.Message;
                 return Send(new { error = message }, status);
             }

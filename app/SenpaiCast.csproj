@@ -10,7 +10,7 @@
     <AssemblyName>SenpaiCast</AssemblyName>
     <RootNamespace>SenpaiCast</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.5.7</Version>
+    <Version>1.5.8</Version>
     <Product>Senpai Cast</Product>
     <AssemblyTitle>Senpai Cast</AssemblyTitle>
     <Description>Controle do Senpai Cast na TV — janela nativa + bandeja.</Description>

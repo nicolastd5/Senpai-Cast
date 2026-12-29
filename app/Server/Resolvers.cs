@@ -717,7 +717,7 @@ static class Resolvers
             if (!seen.Add(href)) continue;
             var t = Regex.Match(m.Groups[2].Value, @"class=[""']title_anime[""']>\s*([^<]+)").Groups[1].Value;
             var n = Regex.Match(t, @"epis[oó]dio\s+(\d+(?:[.,]\d+)?)", RegexOptions.IgnoreCase);
-            found.Add(new Episode { Id = href, Season = 1, Number = n.Success ? double.Parse(n.Groups[1].Value.Replace(',', '.')) : found.Count + 1, Title = null });
+            found.Add(new Episode { Id = href, Season = 1, Number = n.Success ? double.Parse(n.Groups[1].Value.Replace(',', '.'), System.Globalization.CultureInfo.InvariantCulture) : found.Count + 1, Title = null });
         }
         return found.OrderBy(e => e.Number).ToList();
     }
@@ -1562,7 +1562,8 @@ static class Resolvers
             try
             {
                 var probe = await SiteAgents.Probe(link, Sites, progress);
-                if (probe.Ok && Sites.ForHost(host) != null) return await ResolveLink(link, episode, audio, progress);
+                // No WordPress, só /anime/ e /episodio/ têm resolvedor; outra página voltaria aqui para sempre.
+                if (probe.Ok && Sites.ForHost(host) is { } site && (site.Kind != "wp" || WpSite(link) != null)) return await ResolveLink(link, episode, audio, progress);
             }
             catch { }
         }

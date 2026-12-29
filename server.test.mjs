@@ -1,6 +1,6 @@
 // Rodar: node --test
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -66,6 +66,18 @@ test('senha, bloqueios e comandos', async () => {
   assert.equal((await send('/api/login', { body: { password: '4821' } })).status, 429);
 });
 
+test('senha: arquivo cortado não impede de abrir e o que está certo não é regravado', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-senha-')), f = path.join(dir, 'senha.json');
+  const a = new Auth(f); a.create('1234');
+  const text = readFileSync(f, 'utf8'), at = statSync(f).mtimeMs;
+  assert.equal(new Auth(f).cookie(), a.cookie());
+  assert.equal(statSync(f).mtimeMs, at);
+  writeFileSync(f, text.slice(0, 40));
+  assert.equal(new Auth(f).configured, false);
+  assert.deepEqual(readdirSync(dir), ['senha.json']); // sem sobra do arquivo temporário
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('links', () => {
   assert.equal(parseLink('https://a.com/x'), 'https://a.com/x');
   for (const bad of ['', 'a.com', 'javascript:alert(1)', null]) assert.equal(parseLink(bad), null);
@@ -84,8 +96,49 @@ test('estado do Castor', () => {
   assert.match(c.error, /DRM/);
 });
 
+const frame = (o, flag = 0) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffer.alloc(5); h[0] = flag; h.writeUInt32BE(b.length, 1); return Buffer.concat([h, b]); };
+const watchReply = (...events) => ({ body: (async function* () { for (const e of events) yield typeof e === 'number' ? (await pause(e), Buffer.alloc(0)) : frame(e); })() });
+const playhead = (position, duration, paused) => ({ status: { casting: { playhead: { position: `${position}s`, duration: `${duration}s`, ...(paused ? { paused } : {}) } } } });
+
+test('Castor: o pedido do Watch vai no envelope do Connect', async () => {
+  let got;
+  const srv = http.createServer(async (req, res) => { const b = []; for await (const c of req) b.push(c); got = [req.headers['content-type'], Buffer.concat(b)]; res.end(frame({ ended: { completed: {} } })); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const c = { id: 'c1', phase: 'connecting' };
+  await new Castor(`http://127.0.0.1:${srv.address().port}`).watch(c);
+  srv.close();
+  assert.deepEqual(got, ['application/connect+json', frame({ castId: 'c1' })]);
+  assert.equal(c.phase, 'ended');
+});
+
+test('Castor: a posição e a pausa vêm da TV, e o relógio só anda entre um relato e outro', () => {
+  const k = new Castor('');
+  const c = k.cast = { id: 'x', phase: 'connecting', duration: 1000, paused: false, offset: 0, posBase: 0, tickAt: Date.now() - 9000, enhanceId: 'e' };
+  k.tickEnhance();
+  assert.equal(c.posBase, 0); // a TV ainda abrindo não conta tempo
+  applyUpdate(c, playhead(500, 1000));
+  c.tickAt -= 3000; k.tickEnhance();
+  assert.ok(c.position >= 503 && c.position < 504);
+  applyUpdate(c, playhead(501, 1000, true)); // pausaram no controle da TV
+  c.tickAt -= 3000; k.tickEnhance();
+  assert.deepEqual([c.position, c.paused], [501, true]);
+  applyUpdate(c, playhead(501, 1000));
+  assert.equal(c.paused, false);
+});
+
+test('Castor: a conexão que cai é refeita; sem resposta, o vídeo falha com aviso', async () => {
+  const k = new Castor('');
+  const replies = [watchReply(playhead(5, 10)), watchReply({ ended: { completed: {} } })];
+  k.request = async () => { if (!replies.length) throw new Error('caiu'); return replies.shift(); };
+  const c = { id: 'x', phase: 'connecting' };
+  await k.watch(c);
+  assert.equal(c.phase, 'ended');
+  const d = { id: 'y', phase: 'casting' };
+  await k.watch(d);
+  assert.deepEqual([d.phase, d.error], ['failed', 'O Castor parou de responder.']);
+});
+
 test('fluxo do Castor com mensagens partidas', async () => {
-  const frame = (o, flag = 0) => { const b = Buffer.from(JSON.stringify(o)); const h = Buffer.alloc(5); h[0] = flag; h.writeUInt32BE(b.length, 1); return Buffer.concat([h, b]); };
   const all = Buffer.concat([frame({ status: { extracting: {} } }), frame({ ended: { completed: {} } }), frame({}, 2)]);
   const k = new Castor('');
   k.request = async () => ({ body: (async function* () { for (let i = 0; i < all.length; i += 7) yield all.subarray(i, i + 7); })() });
@@ -99,7 +152,7 @@ test('Castor: contrato da API (ListDevices, Watch streaming, seek em Duration)',
   const seen = [];
   k.request = async (m, msg, streaming = false) => {
     seen.push([m, msg, streaming]);
-    if (m === 'CastService/Watch') return { body: (async function* () {})() };
+    if (m === 'CastService/Watch') return watchReply({ ended: { completed: {} } });
     return { json: async () => ({ devices: [] }) };
   };
   await k.findTv();
@@ -254,6 +307,9 @@ test('LocalEnhancer: valida arquivo, destino, fila e cancelamento', () => {
   assert.equal(local.jobs.find((j) => j.id === id4k).targetH, 2160);
   const idBad = local.add(vid, false, 999);
   assert.equal(local.jobs.find((j) => j.id === idBad).targetH, 1080); // inválida → padrão
+  writeFileSync(path.join(root, 'ep1.mp4'), 'x'); // mesmo nome, outro formato: uma cópia não pode apagar a outra
+  const outs = ['ep1.mkv', 'ep1.mp4'].map((f) => { const i = local.add(path.join(root, f), false); return path.basename(local.jobs.find((j) => j.id === i).outPath); });
+  assert.deepEqual(outs, ['ep1.mkv.mp4', 'ep1.mp4.mp4']);
   local.jobs = local.jobs.filter((j) => j.id === id);
   assert.deepEqual(local.status().map((j) => j.phase), ['queued']);
   assert.equal(local.cancel(id), true);
@@ -838,17 +894,39 @@ const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 test('fila: anda quando o vídeo atual, sem melhoria, termina', async () => {
   const { castor, q, played } = fakes();
   await castor.start('direto', 'x');
-  castor.request = async () => ({ body: (async function* () { await pause(30); })() });
+  castor.request = async () => watchReply(30, { ended: { completed: {} } });
   const watching = castor.watch(castor.cast);
   q.add(ep('ep2'));
   await watching; await pause(20);
   assert.deepEqual(played, ['direto', 'ep2']);
 });
 
+test('fila: sair do vídeo pela TV ou perder a TV deixa o próximo esperando o Iniciar', async () => {
+  for (const last of [{ ended: { completed: {} } }, { ended: { failed: { code: 'FAILURE_CODE_DEVICE_UNREACHABLE' } } }]) {
+    const { castor, q, played } = fakes();
+    await castor.start('ep1', 'x', { enhanceId: 'e1', duration: 1000 });
+    castor.request = async () => watchReply(30, playhead(100, 1000), last);
+    const watching = castor.watch(castor.cast);
+    q.add(ep('ep2')); q.add(ep('ep3'));
+    await watching; await pause(20);
+    assert.deepEqual([played, q.pending?.info.link, q.items.length], [['ep1'], 'ep2', 1]);
+  }
+});
+
+test('fila: com melhoria, o fim avisado pela TV passa para o próximo uma vez só', async () => {
+  const { castor, q, played } = fakes();
+  await castor.start('ep1', 'x', { enhanceId: 'e1', duration: 1000 });
+  castor.request = async () => watchReply(30, playhead(998, 1000), { ended: { completed: {} } });
+  const watching = castor.watch(castor.cast);
+  q.add(ep('ep2')); q.add(ep('ep3'));
+  await watching; castor.tickEnhance(); await pause(20);
+  assert.deepEqual(played, ['ep1', 'ep2']);
+});
+
 test('fila: Parar não faz a fila andar', async () => {
   const { castor, q, played } = fakes();
   await castor.start('direto', 'x');
-  castor.request = async () => ({ body: (async function* () { await pause(30); })() });
+  castor.request = async () => watchReply(30, { ended: { stopped: {} } });
   const watching = castor.watch(castor.cast);
   q.add(ep('ep2'));
   await castor.control('stop');
@@ -1062,11 +1140,23 @@ test('Real-ESRGAN: separa as imagens mesmo cortadas no meio', async () => {
   }
 });
 
+test('Anime4K: pedir de novo o episódio que está sendo melhorado não apaga a pasta em uso', async () => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'senpaicast-uso-')), dir = path.join(cacheDir, 'k');
+  mkdirSync(dir); writeFileSync(path.join(dir, 'seg00000.ts'), 'na tv');
+  const enh = new Enhancer({ cacheDir, ffmpeg: 'nao-existe', ffprobe: 'nao-existe' });
+  enh.sessions.set('tv', { id: 'tv', dir, phase: 'transcoding', cached: true });
+  enh.probe = async () => ({ duration: 10, height: 720 });
+  await (await enh.prepare('ep.mkv', { cacheKey: 'k' })).done.catch(() => {});
+  assert.equal(readFileSync(path.join(dir, 'seg00000.ts'), 'utf8'), 'na tv');
+  rmSync(cacheDir, { recursive: true, force: true });
+});
+
 test('ao abrir, apaga só o que ficou pela metade', () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-limpeza-'));
   const cacheDir = path.join(dir, 'cache');
   for (const [d, f] of [['meio', 'seg00000.ts'], ['pronto', 'meta.json']]) { mkdirSync(path.join(cacheDir, d), { recursive: true }); writeFileSync(path.join(cacheDir, d, f), 'x'); }
   for (const f of ['senpaicast-src-1.bin', 'outro.txt']) writeFileSync(path.join(dir, f), 'x');
+  for (const d of ['senpaicast-a4k-1', 'senpaicast-local-1']) mkdirSync(path.join(dir, d));
   new Enhancer({ cacheDir }).cleanLeftovers(dir);
   assert.deepEqual([readdirSync(cacheDir), readdirSync(dir).sort()], [['pronto'], ['cache', 'outro.txt']]);
   rmSync(dir, { recursive: true, force: true });

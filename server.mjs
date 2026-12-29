@@ -1,3 +1,4 @@
+import dgram from 'node:dgram';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -24,11 +25,26 @@ function toolBin(exe) {
   return fs.existsSync(local) ? local : exe;
 }
 
+// O endereço da placa que chega na TV: com VPN ou máquina virtual, a primeira da lista pode ser outra.
+// O connect do UDP só consulta a rota do Windows; nada é enviado.
+let lanIp = null;
+function refreshLan(tvHost) {
+  const s = dgram.createSocket('udp4').unref().on('error', () => {});
+  s.connect(53, tvHost ?? '192.0.2.1', (e) => { try { lanIp = e ? null : s.address().address; } catch { lanIp = null; } s.close(); }); // sem rede, vem com erro
+}
 function lanAddress() {
+  if (lanIp) return lanIp;
   for (const list of Object.values(os.networkInterfaces()))
     for (const i of list ?? [])
-      if (i.family === 'IPv4' && !i.internal) return i.address;
+      if (i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')) return i.address;
   return 'localhost';
+}
+
+// Grava ao lado e troca: faltar luz no meio não deixa a senha ou o histórico pela metade.
+export function saveJson(file, data) {
+  const text = JSON.stringify(data, null, 2), tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, text, { flush: true });
+  try { fs.renameSync(tmp, file); } catch { fs.writeFileSync(file, text); fs.rmSync(tmp, { force: true }); } // antivírus segurando o arquivo
 }
 
 // ---------- Senha ----------
@@ -36,13 +52,15 @@ export class Auth {
   constructor(file) {
     this.file = file;
     this.lock = new Map();
-    const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+    let saved = {};
+    // Só um arquivo estragado vira senha nova; se não der para ler, o erro aparece e a senha fica onde está.
+    try { if (fs.existsSync(file)) saved = JSON.parse(fs.readFileSync(file, 'utf8')) ?? {}; } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
     this.salt = saved.salt || null;
     this.hash = saved.hash || null;
     this.secret = saved.secret || randomBytes(32).toString('hex');
-    this.save();
+    if (!saved.secret) this.save();
   }
-  save() { fs.writeFileSync(this.file, JSON.stringify({ salt: this.salt, hash: this.hash, secret: this.secret }, null, 2)); }
+  save() { saveJson(this.file, { salt: this.salt, hash: this.hash, secret: this.secret }); }
   get configured() { return Boolean(this.hash); }
   digest(password) { return createHmac('sha256', this.salt).update(password).digest('hex'); }
   cookie() { return createHmac('sha256', this.secret).update('senpaicast-v1').digest('hex'); }
@@ -87,7 +105,7 @@ export class History {
   }
   save() {
     if (!this.file) return;
-    try { fs.writeFileSync(this.file, JSON.stringify({ lastLink: this.lastLink, items: this.items }, null, 2)); } catch {}
+    try { saveJson(this.file, { lastLink: this.lastLink, items: this.items }); } catch {}
   }
   link(url) { this.lastLink = url; this.save(); }
   record({ link, episode, title, number, enhance, fast, audio, mode }) {
@@ -105,6 +123,7 @@ export class History {
 // Atualiza o estado do cast a partir de um evento do Watch.
 export function applyUpdate(cast, event) {
   const status = event.status;
+  if (cast.phase === 'ended' || cast.phase === 'failed') return; // já acabou; um relato atrasado não o traz de volta
   if (status) {
     const phase = Object.keys(status)[0];
     if (phase) cast.phase = phase;
@@ -115,13 +134,16 @@ export function applyUpdate(cast, event) {
       // Seguramos o alvo até o relato alcançá-lo (ou estourar o prazo), senão a
       // barra volta e o próximo ±30s seria calculado em cima da posição velha.
       if (cast.seekTarget != null && pos != null) {
-        if (Math.abs(pos - cast.seekTarget) <= 5 || Date.now() - cast.seekAt > 10_000) cast.seekTarget = null;
+        // O relato vem a cada 5 s, então a TV já pode ter passado um pouco do alvo.
+        if (pos > cast.seekTarget - 5 && pos < cast.seekTarget + 15 || Date.now() - cast.seekAt > 10_000) cast.seekTarget = null;
         else pos = cast.seekTarget;
       }
       cast.position = pos;
+      if (pos != null) { cast.heard = true; cast.offset = pos; cast.posBase = 0; cast.tickAt = Date.now(); }
+      cast.paused = Boolean(body.playhead.paused); // vale também a pausa feita no controle da TV
       cast.duration = body.playhead.duration == null ? (cast.duration ?? null) : parseFloat(body.playhead.duration);
     }
-    cast.paused = body.paused != null ? Boolean(body.paused) : (cast.paused ?? false);
+    cast.paused ??= false;
   }
   if (event.ended) {
     if (event.ended.failed) {
@@ -138,17 +160,20 @@ function friendlyError(failed) {
   const code = failed.code ?? '';
   if (/EXTRACTION/.test(code)) return 'Não consegui extrair o vídeo desta página (proteção ou DRM).';
   if (/DRM/.test(code)) return 'Este vídeo tem DRM e não pode ser reproduzido.';
-  return failed.message || 'O Castor não conseguiu tocar este link.';
+  if (/UNREACHABLE/.test(code)) return 'A TV parou de responder. Veja se ela está ligada e na mesma rede.';
+  return `O Castor não conseguiu passar este vídeo na TV. ${(failed.message ?? '').slice(0, 200)}`.trim();
 }
 
 export class Castor {
   constructor(api = CASTOR) { this.api = api; this.device = null; this.cast = null; this.enhancer = null; this.onEnded = null; }
   async request(method, message = {}, streaming = false) {
+    // Watch é um stream Connect: o pedido também vai num envelope (1 byte de flags + 4 de tamanho).
+    const json = Buffer.from(JSON.stringify(message)), head = Buffer.alloc(5);
+    head.writeUInt32BE(json.length, 1);
     const res = await fetch(`${this.api}/castor.v1.${method}`, {
       method: 'POST',
-      // Watch é um stream Connect: exige o content-type de streaming e vive o cast inteiro.
       headers: { 'Content-Type': streaming ? 'application/connect+json' : 'application/json' },
-      body: JSON.stringify(message),
+      body: streaming ? Buffer.concat([head, json]) : json,
       signal: streaming ? undefined : AbortSignal.timeout(30_000),
     });
     if (!res.ok) {
@@ -162,6 +187,7 @@ export class Castor {
     const { devices = [] } = await this.call('DeviceService/ListDevices', {});
     const tv = devices.find((d) => d.type === 'DEVICE_TYPE_DLNA' || d.type === 'DEVICE_TYPE_CHROMECAST');
     this.device = tv ? { id: tv.id, name: tv.name, type: tv.type } : null;
+    this.tvHost = /\d+(\.\d+){3}/.exec(tv?.address)?.[0];
     return this.device;
   }
   async start(url, streamUrl, { delivery, enhanceId, enhanceMode, duration, headers, captions } = {}) {
@@ -182,25 +208,40 @@ export class Castor {
     this.cast = { id: castId, url, device: tv.name, phase: 'connecting', position: null, duration: duration ?? null, volume: 1, muted: false, paused: false, enhanceId: enhanceId ?? null, enhanceMode: enhanceMode ?? null, offset: 0, posBase: 0, tickAt: Date.now(), seekTarget: null, seekAt: 0 };
     this.watch(this.cast).catch(() => {});
   }
-  // No enhance o Castor entrega o arquivo completo (read-once) e o Watch fecha
-  // cedo, mas a TV toca tudo linearmente. Acompanhamos a posição pelo tempo
-  // decorrido (descontando pausas) pra manter o controle remoto funcionando.
+  // A TV diz onde está a cada 5 s; entre um relato e outro, a posição anda pelo relógio.
+  // TV que nunca diz fica só no relógio, que aí também percebe o fim.
   tickEnhance() {
     const c = this.cast;
-    if (!c?.enhanceId || c.phase === 'failed' || c.phase === 'ended') return;
+    if (!c || !(c.enhanceId || c.heard) || c.phase === 'failed' || c.phase === 'ended') return;
     const now = Date.now();
-    if (!c.paused) c.posBase += (now - c.tickAt) / 1000;
+    if (!c.paused && c.phase === 'casting') c.posBase += (now - c.tickAt) / 1000;
     c.tickAt = now;
+    if (c.phase !== 'casting') return; // a TV ainda está abrindo
     const pos = c.offset + c.posBase;
-    if (c.seekTarget != null && pos >= c.seekTarget) c.seekTarget = null;
     c.position = c.duration != null ? Math.min(pos, c.duration) : pos;
-    if (c.duration != null && pos >= c.duration) { c.phase = 'ended'; this.onEnded?.(); }
+    // O Castor leva uns 15 s para avisar o fim; a folga de 3 s é para não cortar o finalzinho.
+    if (c.enhanceId && c.duration != null && pos >= c.duration + (c.heard ? 3 : 0)) { c.phase = 'ended'; c.stopped = true; this.onEnded?.(false); }
   }
-  // O Watch é um stream Connect: cada mensagem vem num envelope de 5 bytes
-  // (1 de flags + 4 de tamanho) seguido do JSON. Flags com bit 2 = fim.
+  // Acompanha o vídeo até o Castor dizer como acabou. Conexão que cai antes disso (o fetch
+  // desiste após 5 min sem novidade, como numa pausa longa) é refeita.
   async watch(cast) {
+    let over = false;
+    for (let misses = 0; !over && misses < 3 && !cast.stopped;) {
+      let heard = false;
+      try { over = await this.follow(cast, () => { heard = true; }); } catch {}
+      misses = heard ? 0 : misses + 1;
+      if (!over) await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (cast.stopped) return;
+    if (!over && cast.phase !== 'failed') { cast.phase = 'failed'; cast.error = 'O Castor parou de responder.'; }
+    if (this.cast !== cast) return;
+    // Falhou (TV desligada queimaria a fila inteira) ou, longe do fim, saíram do vídeo pela TV: o próximo fica pronto, sem entrar sozinho.
+    this.onEnded?.(cast.phase === 'failed' || !!cast.heard && cast.duration != null && cast.duration - cast.position > 60);
+  }
+  // Cada mensagem vem num envelope de 5 bytes seguido do JSON. Flags com bit 2 = fim da conexão.
+  async follow(cast, onUpdate) {
     const res = await this.request('CastService/Watch', { castId: cast.id }, true);
-    if (!res?.body) { cast.phase = cast.enhanceId ? 'casting' : 'ended'; return; }
+    let over = false;
     let buf = Buffer.alloc(0);
     for await (const chunk of res.body) {
       buf = Buffer.concat([buf, chunk]);
@@ -215,12 +256,11 @@ export class Castor {
         let event;
         try { event = JSON.parse(payload.toString('utf8')); } catch { continue; }
         applyUpdate(cast, event);
+        onUpdate();
+        if (event.ended) over = true;
       }
     }
-    if (cast.stopped) return;
-    if (cast.phase !== 'failed') cast.phase = cast.enhanceId ? 'casting' : 'ended';
-    // Com melhoria, quem percebe o fim é o tickEnhance; aqui, o vídeo comum e o que falhou.
-    if (cast.phase !== 'casting' && this.cast === cast) this.onEnded?.();
+    return over;
   }
   async control(action, position) {
     const cast = this.cast;
@@ -1385,7 +1425,7 @@ export class SiteStore {
     }
     this.save();
   }
-  save() { if (this.file) try { fs.writeFileSync(this.file, JSON.stringify({ sites: this.items, removed: this.removed }, null, 2)); } catch {} }
+  save() { if (this.file) try { saveJson(this.file, { sites: this.items, removed: this.removed }); } catch {} }
   forHost(host) { return this.items.find((s) => s.host === normalHost(host)) ?? null; }
   upsert(host, name, kind, origin, sample, episodes, langs = []) {
     host = normalHost(host);
@@ -1637,6 +1677,9 @@ function run(exe, args, opts = {}) {
   });
 }
 
+// Desiste de site mudo: 20 s sem conectar ou 1 min quase sem receber nada.
+const CURL = ['-sL', '--fail', '--retry', '3', '--connect-timeout', '20', '--speed-limit', '1000', '--speed-time', '60'];
+
 export class Enhancer {
   constructor({ port = PORT, ffmpeg = toolBin('ffmpeg'), ffprobe = toolBin('ffprobe'), shaderDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'anime4k'), cacheDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '.cache') } = {}) {
     this.port = port;
@@ -1653,6 +1696,7 @@ export class Enhancer {
       denoiseS: read('Anime4K_Upscale_Denoise_CNN_x2_S.glsl'),
     };
     this.sessions = new Map();
+    this.sizes = new Map(); // tamanho de cada episódio do cache
     this.current = null;
     this.hardware = null; // só se sabe depois da primeira melhoria
   }
@@ -1732,6 +1776,7 @@ export class Enhancer {
       // -reconnect_streamed reconecta no EOF normal da playlist; fontes que
       // ignoram Range (ex. akumast.net) devolvem tudo de novo → loop infinito.
       '-reconnect', '1', '-reconnect_on_network_error', '1', '-reconnect_delay_max', '5',
+      '-rw_timeout', '30000000', // site que para de mandar no meio não segura a fila para sempre
       '-f', 'hls', '-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0',
     ];
   }
@@ -1740,7 +1785,7 @@ export class Enhancer {
   // Baixamos o arquivo inteiro primeiro (rápido) e transcodificamos do local.
   async downloadSource(url, referer) {
     const local = path.join(os.tmpdir(), `senpaicast-src-${randomBytes(6).toString('hex')}.bin`);
-    const args = ['-sL', '--fail', '--retry', '3', '--retry-delay', '2', '-A', BROWSER_UA, '-H', 'Sec-Fetch-Dest: video', '-H', 'Sec-Fetch-Mode: no-cors',
+    const args = [...CURL, '--retry-delay', '2', '-A', BROWSER_UA, '-H', 'Sec-Fetch-Dest: video', '-H', 'Sec-Fetch-Mode: no-cors',
       ...(referer ? ['-e', referer] : []), '-o', local, url];
     const code = await new Promise((resolve) => {
       const p = spawn('curl', args, { windowsHide: true });
@@ -1809,7 +1854,7 @@ export class Enhancer {
       try {
         fs.rmSync(tmp, { recursive: true, force: true });
         fs.mkdirSync(tmp, { recursive: true });
-        const got = await run('curl', ['-sL', '--fail', '--retry', '3', '-o', zip, ESRGAN_URL]);
+        const got = await run('curl', [...CURL, '-o', zip, ESRGAN_URL]);
         if (got.code !== 0 || createHash('sha256').update(fs.readFileSync(zip)).digest('hex') !== ESRGAN_SHA) throw new Error();
         if ((await run(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', zip, '-C', tmp])).code !== 0) throw new Error();
         fs.renameSync(tmp, dir);
@@ -1971,6 +2016,8 @@ export class Enhancer {
       mode = this.label(lines ?? height, fast, quality, engine);
       await this.encoder();
       check(); // antes de limpar a pasta: outro pedido do mesmo episódio pode estar usando
+      // A TV já passa este episódio enquanto ele é melhorado: trabalha em outra pasta para não apagar a dela.
+      if (cacheKey && [...this.sessions.values()].some((s) => s.phase === 'transcoding' && s.dir === path.join(this.cacheDir, cacheKey))) cacheKey = null;
       dir = cacheKey ? path.join(this.cacheDir, cacheKey) : fs.mkdtempSync(path.join(os.tmpdir(), 'senpaicast-a4k-'));
       if (cacheKey) { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); fs.mkdirSync(dir, { recursive: true }); }
       session = { id, dir, proc: null, sourceUrl, mode, phase: 'transcoding', progress: 0, startedAt: Date.now(), made: 0, duration, queued: !!queued, cached: !!cacheKey };
@@ -2054,7 +2101,7 @@ export class Enhancer {
     const remove = (p) => { try { fs.rmSync(p, { recursive: true, force: true }); } catch {} };
     const list = (dir) => { try { return fs.readdirSync(dir).map((name) => path.join(dir, name)); } catch { return []; } };
     const inUse = new Set([...this.sessions.values()].map((s) => s.dir));
-    for (const p of list(temp)) if (path.basename(p).startsWith('senpaicast-src-')) remove(p);
+    for (const p of list(temp)) if (/^senpaicast-(src|a4k|local)-/.test(path.basename(p))) remove(p);
     for (const p of list(this.cacheDir)) if (!inUse.has(p) && !fs.existsSync(path.join(p, 'meta.json'))) remove(p);
   }
   clearCache() {
@@ -2075,9 +2122,13 @@ export class Enhancer {
     try { entries = fs.readdirSync(this.cacheDir, { withFileTypes: true }).filter((e) => e.isDirectory()); } catch { return { count: 0, bytes: 0 }; }
     for (const e of entries) {
       const p = path.join(this.cacheDir, e.name);
-      if (!fs.existsSync(path.join(p, 'meta.json'))) continue;
-      count++;
-      try { for (const f of fs.readdirSync(p)) { try { bytes += fs.statSync(path.join(p, f)).size; } catch {} } } catch {}
+      try {
+        // A tela pergunta a cada segundo e são centenas de pedaços por episódio: soma uma vez só.
+        const at = fs.statSync(path.join(p, 'meta.json')).mtimeMs;
+        if (this.sizes.get(p)?.at !== at) this.sizes.set(p, { at, bytes: fs.readdirSync(p).reduce((n, f) => n + fs.statSync(path.join(p, f)).size, 0) });
+        bytes += this.sizes.get(p).bytes;
+        count++;
+      } catch {} // sem meta.json não terminou
     }
     return { count, bytes };
   }
@@ -2165,7 +2216,10 @@ export class LocalEnhancer {
     const resolved = path.resolve(filePath);
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Arquivo não encontrado.');
     const targetH = [1080, 1440, 2160].includes(+quality) ? +quality : 1080;
-    const outPath = path.join(path.dirname(resolved), this.outputDirName, `${path.basename(resolved, path.extname(resolved))}.mp4`);
+    const dir = path.dirname(resolved), stem = (n) => path.basename(n, path.extname(n)).toLowerCase();
+    // ep.mkv e ep.mp4 na mesma pasta: o nome completo evita que uma cópia apague a outra.
+    const twin = fs.readdirSync(dir).some((n) => LOCAL_VIDEO_EXT.test(n) && stem(n) === stem(resolved) && n.toLowerCase() !== path.basename(resolved).toLowerCase());
+    const outPath = path.join(dir, this.outputDirName, `${twin ? path.basename(resolved) : path.basename(resolved, path.extname(resolved))}.mp4`);
     const job = { id: randomBytes(6).toString('hex'), name: path.basename(resolved), path: resolved, outPath, fast: !!fast, targetH, engine, phase: 'queued', progress: 0, mode: null, error: null, proc: null };
     this.jobs.push(job);
     this.pump();
@@ -2366,7 +2420,9 @@ export async function resolveLink(link, episode, audio, sites = null, progress =
     step('Avaliando o site novo com os agentes…');
     try {
       const probe = await probeSite(link, sites);
-      if (probe.ok && sites.forHost(host)) return resolveLink(link, episode, audio, sites, progress);
+      const site = probe.ok && sites.forHost(host);
+      // No WordPress, só /anime/ e /episodio/ têm resolvedor; outra página voltaria aqui para sempre.
+      if (site && (site.kind !== 'wp' || wpSite(link, sites))) return resolveLink(link, episode, audio, sites, progress);
     } catch {}
   }
   return { streamUrl };
@@ -2399,7 +2455,7 @@ export class Queue {
     this.pending = null;
     this.error = null;
     this.onCast = null;
-    castor.onEnded = () => this.advance();
+    castor.onEnded = (early) => this.advance(false, early);
   }
   async cast(info, session) {
     const oldId = this.castor.cast?.enhanceId;
@@ -2455,14 +2511,14 @@ export class Queue {
     const s = this.enhancer.sessions.get(job.id);
     if (s) s.queued = job.queued;
   }
-  async play(job) {
+  async play(job, hold = false) {
     this.job = job;
     job.queued = false;
     this.showProgress(job);
     try {
       const session = await this.waitFor(job);
       job.session ??= session;
-      if (this.autoPlay) await this.cast(job.item, session);
+      if (this.autoPlay && !hold) await this.cast(job.item, session);
       else this.pending = { info: job.item, session };
       // Desistiu enquanto a TV abria o vídeo.
       if (job.cancelled && this.castor.cast?.enhanceId === session.id) await this.castor.control('stop');
@@ -2547,8 +2603,8 @@ export class Queue {
     await this.advance(true);
   }
   // Episódio que não dá para preparar é pulado, com aviso. Se quem falhou foi a TV,
-  // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder.
-  async advance(propagateError = false) {
+  // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder. Com hold também espera.
+  async advance(propagateError = false, hold = false) {
     if (this.advancing || this.job || this.pending || !this.items.length || !this.enhancer || [...this.finishing].some((j) => j.watching)) return;
     this.advancing = true;
     let failure = null;
@@ -2559,10 +2615,10 @@ export class Queue {
         this.preparing = null;
         let job = early ?? this.prepare(item);
         try {
-          try { await this.play(job); }
+          try { await this.play(job, hold); }
           catch (e) {
             if (!early || job.cancelled || job.session) throw e;
-            await this.play(job = this.prepare(item)); // o preparo antecipado falhou: tenta mais uma vez
+            await this.play(job = this.prepare(item), hold); // o preparo antecipado falhou: tenta mais uma vez
           }
           failure = null;
           break;
@@ -2864,7 +2920,11 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       send(status, JSON.stringify({ error: message }));
     }
   };
-  return http.createServer(handler);
+  return http.createServer((req, res) => handler(req, res).catch((e) => { // sem isto, um arquivo que some no meio derruba o servidor
+    console.error(e);
+    if (!res.headersSent) res.writeHead(500);
+    res.end();
+  }));
 }
 
 // ---------- Inicialização ----------
@@ -2883,7 +2943,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     console.log(`Senpai Cast no ar: http://localhost:${PORT}`);
     console.log('No celular, use o endereço que o Castor mostra na rede (porta ' + PORT + ').');
   });
-  const refresh = () => castor.findTv().catch(() => {});
+  const refresh = () => { refreshLan(castor.tvHost); castor.findTv().catch(() => {}); };
   refresh();
   setInterval(refresh, 15_000).unref();
   // O fim do episódio é percebido aqui, para a fila andar mesmo sem nenhuma tela aberta.

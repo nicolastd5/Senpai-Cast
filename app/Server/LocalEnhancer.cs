@@ -28,7 +28,7 @@ sealed class LocalEnhancer
     static readonly HashSet<string> SysDirs = new(StringComparer.OrdinalIgnoreCase) { "system volume information", "recovery", "config.msi", "msocache", "perflogs", "$windows.~bt", "$windows.~ws", "documents and settings" };
     readonly Enhancer _enh;
     readonly string _outDirName;
-    public List<LocalJob> Jobs { get; } = new();
+    public List<LocalJob> Jobs { get; } = new(); // telas e ffmpeg chegam por threads diferentes: só mexer com lock (Jobs)
     LocalJob? _running;
 
     public LocalEnhancer(Enhancer enh, string outDirName = "melhorados") { _enh = enh; _outDirName = outDirName; }
@@ -74,31 +74,42 @@ sealed class LocalEnhancer
         var resolved = Path.GetFullPath(filePath);
         if (!File.Exists(resolved)) throw new Exception("Arquivo não encontrado.");
         var targetH = quality is 1080 or 1440 or 2160 ? quality : 1080;
-        var outPath = Path.Combine(Path.GetDirectoryName(resolved)!, _outDirName, Path.GetFileNameWithoutExtension(resolved) + ".mp4");
+        // ep.mkv e ep.mp4 na mesma pasta: o nome completo evita que uma cópia apague a outra.
+        var dir = Path.GetDirectoryName(resolved)!; var stem = Path.GetFileNameWithoutExtension(resolved);
+        var twin = Directory.EnumerateFiles(dir).Any(f => VideoExt.IsMatch(f) && Path.GetFileNameWithoutExtension(f).Equals(stem, StringComparison.OrdinalIgnoreCase) && !f.Equals(resolved, StringComparison.OrdinalIgnoreCase));
+        var outPath = Path.Combine(dir, _outDirName, (twin ? Path.GetFileName(resolved) : stem) + ".mp4");
         var job = new LocalJob { Id = Guid.NewGuid().ToString("N")[..12], Name = Path.GetFileName(resolved), Path = resolved, OutPath = outPath, Fast = fast, TargetH = targetH, Engine = engine };
-        Jobs.Add(job);
+        lock (Jobs) Jobs.Add(job);
         Pump();
         return job.Id;
     }
 
     public bool Cancel(string id)
     {
-        var job = Jobs.FirstOrDefault(j => j.Id == id);
-        if (job == null) return false;
-        if (job.Phase == "queued") { Jobs.Remove(job); return true; }
-        if (job.Phase == "transcoding") { job.Phase = "cancelled"; try { job.Kill?.Invoke(); } catch { } }
-        return true;
+        lock (Jobs)
+        {
+            var job = Jobs.FirstOrDefault(j => j.Id == id);
+            if (job == null) return false;
+            if (job.Phase == "queued") { Jobs.Remove(job); return true; }
+            if (job.Phase == "transcoding") { job.Phase = "cancelled"; try { job.Kill?.Invoke(); } catch { } }
+            return true;
+        }
     }
 
-    public void ClearDone() => Jobs.RemoveAll(j => j.Phase != "queued" && j.Phase != "transcoding");
+    public void ClearDone() { lock (Jobs) Jobs.RemoveAll(j => j.Phase != "queued" && j.Phase != "transcoding"); }
 
     void Pump()
     {
-        if (_running != null) return;
-        var job = Jobs.FirstOrDefault(j => j.Phase == "queued");
-        if (job == null) return;
-        _running = job;
-        _ = Run(job).ContinueWith(_ => { _running = null; Trim(); Pump(); });
+        lock (Jobs)
+        {
+            if (_running != null) return;
+            var job = Jobs.FirstOrDefault(j => j.Phase == "queued");
+            if (job == null) return;
+            _running = job;
+            job.Phase = "transcoding"; // já aqui, para um Cancelar agora não o deixar voltar
+            job.StartedAt = Environment.TickCount64;
+            _ = Task.Run(() => Run(job)).ContinueWith(_ => { lock (Jobs) { _running = null; Trim(); } Pump(); });
+        }
     }
 
     void Trim()
@@ -117,8 +128,6 @@ sealed class LocalEnhancer
         string? work = null;
         try
         {
-            job.Phase = "transcoding";
-            job.StartedAt = Environment.TickCount64;
             var info = await _enh.Probe(job.Path, null, false);
             job.Mode = _enh.Label(info.Lines, job.Fast, job.TargetH, job.Engine);
             work = Path.Combine(Path.GetTempPath(), "senpaicast-local-" + Guid.NewGuid().ToString("N"));
@@ -149,5 +158,5 @@ sealed class LocalEnhancer
         }
     }
 
-    public object Status() => Jobs.Select(j => new { id = j.Id, name = j.Name, path = j.Path, outPath = j.OutPath, fast = j.Fast, phase = j.Phase, progress = j.Progress, eta = j.Phase == "transcoding" ? Enhancer.EtaOf(j.Progress, j.StartedAt) : null, mode = j.Mode, error = j.Error }).ToList();
+    public object Status() { lock (Jobs) return Jobs.Select(j => new { id = j.Id, name = j.Name, path = j.Path, outPath = j.OutPath, fast = j.Fast, phase = j.Phase, progress = j.Progress, eta = j.Phase == "transcoding" ? Enhancer.EtaOf(j.Progress, j.StartedAt) : null, mode = j.Mode, error = j.Error }).ToList(); }
 }

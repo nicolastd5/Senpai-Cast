@@ -1,8 +1,7 @@
-# Castor: API na 8091 (o servidor do Senpai Cast fala com ela), media na 8410 (a TV busca o vídeo).
-# Sem token: rede de casa, e o servidor do Senpai Cast não envia Authorization.
+# Castor: API na 8091, só para este PC (não pede senha), e media na 8410 (a TV busca o vídeo).
 servers:
   api:
-    listen: ":8091"
+    listen: "127.0.0.1:8091"
   media:
     url: http://127.0.0.1:8410
     listen: ":8410"

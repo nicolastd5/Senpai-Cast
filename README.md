@@ -85,8 +85,8 @@ Fechar a janela só a esconde perto do relógio. Para encerrar, use **Sair** no 
 O projeto foi feito para a rede de casa. **Não abra as portas dele para a internet.**
 
 - A senha protege a interface (porta 8090) e há limite de tentativas.
-- A API do Castor (porta 8091) **não pede senha**: outro aparelho na mesma rede consegue acessá-la se o firewall permitir. Evite usar em Wi-Fi pública ou compartilhada.
-- A conexão é HTTP, sem criptografia.
+- A API do Castor (porta 8091) não pede senha, mas só atende o próprio PC.
+- A porta 8410 entrega à TV o vídeo que está passando. A conexão é HTTP, sem criptografia: evite usar em Wi-Fi pública ou compartilhada.
 - Senha, histórico e cache ficam só no seu PC, fora do git.
 
 ## Como funciona

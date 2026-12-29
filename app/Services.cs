@@ -9,8 +9,9 @@ namespace SenpaiCast;
 sealed class Services : IDisposable
 {
     public string Root { get; }
-    Process? _node, _media, _api;
-    bool _nodeStopping;
+    Process? _node;
+    readonly Dictionary<string, Process> _castor = [];
+    volatile bool _nodeStopping, _castorStopping;
     readonly string _logFile;
     public event Action<string>? Log;
 
@@ -22,11 +23,11 @@ sealed class Services : IDisposable
         _logFile = Path.Combine(dir, "app.log");
     }
 
-    void Note(string msg)
+    public void Note(string msg)
     {
         var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {msg}";
         Log?.Invoke(line);
-        try { File.AppendAllText(_logFile, line + Environment.NewLine); } catch { }
+        try { lock (_castor) File.AppendAllText(_logFile, line + Environment.NewLine); } catch { }
     }
 
     static bool PortOpen(int port)
@@ -51,6 +52,8 @@ sealed class Services : IDisposable
         CreateNoWindow = true,
         RedirectStandardOutput = true,
         RedirectStandardError = true,
+        StandardOutputEncoding = System.Text.Encoding.UTF8, // sem isto, os acentos chegam trocados no app.log
+        StandardErrorEncoding = System.Text.Encoding.UTF8,
     };
 
     public void StartCastor()
@@ -59,12 +62,33 @@ sealed class Services : IDisposable
         if (!File.Exists(exe)) { Note("Castor não encontrado em " + exe); return; }
         try { if (!CastorFix.Apply(exe)) Note("Castor de outra versão: a TV pode piscar quando ele troca a qualidade."); }
         catch (Exception e) { Note("Não consegui ajustar o Castor: " + e.Message); } // em uso ou sem permissão: segue como está
+        _castorStopping = false;
+        RunCastor(exe, "media-server", 8410);
+        RunCastor(exe, "api-server", 8091);
+    }
+
+    void RunCastor(string exe, string what, int port)
+    {
         try
         {
-            if (!PortOpen(8410)) { _media = Process.Start(Psi(exe, "media-server")); if (_media != null) Drain(_media); Note("Castor media-server iniciado."); }
-            else Note("Castor media já no ar (:8410).");
-            if (!PortOpen(8091)) { _api = Process.Start(Psi(exe, "api-server")); if (_api != null) Drain(_api); Note("Castor api-server iniciado."); }
-            else Note("Castor api já no ar (:8091).");
+            if (PortOpen(port)) { Note($"Castor {what} já no ar (:{port})."); return; }
+            var psi = Psi(exe, what);
+            // Não pede senha: só este PC pode falar com ela. O config.yaml de quem já tem o app não muda na atualização.
+            psi.EnvironmentVariables["CASTOR_SERVERS__API__LISTEN"] = "127.0.0.1:8091";
+            lock (_castor)
+            {
+                if (_castorStopping) return;
+                var p = _castor[what] = Process.Start(psi)!;
+                Drain(p);
+                p.Exited += (_, _) =>
+                {
+                    if (_castorStopping) return;
+                    Note($"Castor {what} parou. Reiniciando em 2s…");
+                    Task.Delay(2000).ContinueWith(_ => RunCastor(exe, what, port));
+                };
+                p.EnableRaisingEvents = true;
+            }
+            Note($"Castor {what} iniciado.");
         }
         catch (Exception e) { Note("Falha ao subir o Castor: " + e.Message); }
     }
@@ -104,7 +128,6 @@ sealed class Services : IDisposable
             var p = Process.Start(psi);
             if (p == null) { Note("Não consegui iniciar o node."); return; }
             _node = p;
-            p.EnableRaisingEvents = true;
             p.OutputDataReceived += (_, e) => { if (e.Data != null) Note("node: " + e.Data); };
             p.ErrorDataReceived += (_, e) => { if (e.Data != null) Note("node: " + e.Data); };
             p.BeginOutputReadLine();
@@ -113,17 +136,12 @@ sealed class Services : IDisposable
             {
                 if (_nodeStopping) return;
                 Note("Servidor parou. Reiniciando em 2s…");
-                Task.Delay(2000).ContinueWith(_ => StartNode());
+                Task.Delay(2000).ContinueWith(_ => { if (!_nodeStopping) StartNode(); }); // saíram ou trocaram de modo nesses 2 s
             };
+            p.EnableRaisingEvents = true;
             Note("Servidor Senpai Cast iniciado (:8090).");
         }
         catch (Exception e) { Note("Falha ao iniciar o servidor: " + e.Message); }
-    }
-
-    public void RestartNode()
-    {
-        try { _node?.Kill(entireProcessTree: true); } catch { }
-        if (_node == null || _node.HasExited) StartNode();
     }
 
     public void StopNode()
@@ -135,9 +153,12 @@ sealed class Services : IDisposable
 
     public void StopCastor()
     {
-        foreach (var p in new[] { _media, _api })
-            try { if (p != null && !p.HasExited) p.Kill(entireProcessTree: true); } catch { }
-        _media = _api = null;
+        _castorStopping = true;
+        lock (_castor)
+        {
+            foreach (var p in _castor.Values) try { if (!p.HasExited) p.Kill(entireProcessTree: true); } catch { }
+            _castor.Clear();
+        }
     }
 
     public void Stop()

@@ -39,7 +39,10 @@ File.Delete(fakeExe);
 const string Api = "http://localhost:18091", Web = "http://127.0.0.1:18090";
 List<string> casts = [], seeks = [];
 bool tvOn = true; int finds = 0, findFailures = 1;
-var watch = new TaskCompletionSource();
+var watch = new TaskCompletionSource<string[]>(); // o que o Castor conta do vídeo, um JSON por mensagem
+bool framed = true;
+static byte[] Frame(string json) { var b = Encoding.UTF8.GetBytes(json); return [0, (byte)(b.Length >> 24), (byte)(b.Length >> 16), (byte)(b.Length >> 8), (byte)b.Length, .. b]; }
+string Playhead(int position, bool paused = false) => JsonSerializer.Serialize(new { status = new { casting = new { playhead = new { position = $"{position}s", duration = "600s", paused } } } });
 using var fake = new HttpListener();
 fake.Prefixes.Add(Api + "/");
 fake.Start();
@@ -172,7 +175,12 @@ async Task Answer(HttpListenerContext c)
     if (url == "/pt/sd.m3u8") { c.Response.ContentType = "application/vnd.apple.mpegurl"; reply = "#EXTM3U\n#EXT-X-VERSION:3\n"; }
     // Site falso do AnimesDigital: lista de episódios em item_ep.
     if (url == "/ad/anime/a/1") { c.Response.ContentType = "text/html"; reply = """<html lang="pt-BR"><head><meta property="og:title" content="Teste Todos Episódios Online"></head><body><div class="item_ep b_flex"><a href="http://localhost:18091/ad/video/a/11/" class="b_flex"><div class="title_anime">Teste Episódio 13</div></a></div><div class="item_ep b_flex"><a href="http://localhost:18091/ad/video/a/12/" class="b_flex"><div class="title_anime">Teste Episódio 12</div></a></div></body></html>"""; }
-    if (url.EndsWith("Watch")) { await watch.Task; reply = ""; }
+    if (url.EndsWith("Watch"))
+    {
+        framed &= body == Encoding.UTF8.GetString(Frame("""{"castId":"c1"}""")) && c.Request.ContentType == "application/connect+json";
+        c.Response.Close((await watch.Task).SelectMany(Frame).ToArray(), false);
+        return;
+    }
     if (url.EndsWith("Seek")) lock (seeks) seeks.Add(body);
     if (url.EndsWith("/Cast")) { lock (casts) casts.Add(body); reply = """{"castId":"c1"}"""; }
     if (url.EndsWith("ListDevices"))
@@ -211,8 +219,9 @@ Check(Enhancer.LivePlaylist(13.5).EndsWith("#EXTINF:5.500,\nseg00002.ts\n#EXT-X-
     var limpo = new Enhancer(root, cacheDir: Path.Combine(root, "limpo")); var tmp = Directory.CreateDirectory(Path.Combine(root, "tmp")).FullName;
     foreach (var d in new[] { "meio", "pronto" }) File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(limpo.CacheDir, d)).FullName, d == "pronto" ? "meta.json" : "seg00000.ts"), "x");
     foreach (var f in new[] { "senpaicast-src-1.bin", "outro.txt" }) File.WriteAllText(Path.Combine(tmp, f), "x");
+    foreach (var d in new[] { "senpaicast-a4k-1", "senpaicast-local-1", "outra" }) Directory.CreateDirectory(Path.Combine(tmp, d));
     limpo.CleanLeftovers(tmp);
-    Check(Directory.GetDirectories(limpo.CacheDir).Single().EndsWith("pronto") && Directory.GetFiles(tmp).Single().EndsWith("outro.txt"), "ao abrir, apaga só o que ficou pela metade");
+    Check(Directory.GetDirectories(limpo.CacheDir).Single().EndsWith("pronto") && Directory.GetFiles(tmp).Single().EndsWith("outro.txt") && Directory.GetDirectories(tmp).Single().EndsWith("outra"), "ao abrir, apaga só o que ficou pela metade");
     QueueItem Item(string json, bool tv) => MidiServer.Item("l", JsonDocument.Parse(json).RootElement, new Resolved { StreamUrl = "s" }, tv);
     Check(Item("""{"quality":2160}""", true).Quality == 1080 && Item("""{"quality":2160}""", false).Quality == 2160 && Item("""{"quality":5}""", false).Quality == 1080, "na TV vai até 1080p");
     Check(Item("""{"engine":"esrgan","live":true,"fast":true}""", false) is { Engine: "esrgan", Live: false, Fast: false } && Item("""{"live":true}""", true).Live, "Real-ESRGAN só depois de terminar");
@@ -270,6 +279,17 @@ Check(await Task.WhenAny(exited.Task, Task.Delay(20_000)) == exited.Task && exit
 var lan = (string)typeof(MidiServer).GetMethod("LanAddress", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, null)!;
 Check(!lan.StartsWith("169.254."), "o QR code não usa placa desconectada");
 
+// O Castor que cai é religado; o que o app encerrou, não. (O cmd sai na hora, como se tivesse caído.)
+{
+    var svc = new Services(root); int ups = 0;
+    svc.Log += line => { if (line.Contains("iniciado")) Interlocked.Increment(ref ups); };
+    typeof(Services).GetMethod("RunCastor", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(svc, ["cmd.exe", "/c exit", 18099]);
+    Check(await Until(() => ups == 2), "o Castor que cai é religado");
+    svc.StopCastor();
+    await Task.Delay(2500);
+    Check(ups == 2, "e fica parado quando o app o encerra");
+}
+
 // A primeira consulta falha (Castor ainda abrindo); o servidor precisa continuar procurando.
 finds = 0;
 var every = typeof(MidiServer).GetMethod("Every", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -290,7 +310,7 @@ queue.OnCast = i => links.Add(i.Title!);
 await queue.PlayNow(Ready("ep1", 600));
 await castor.Control("seek", 642.4580000000001);
 Check(seeks[0].Contains("\"642.458s\""), "posição vai com ponto e até 3 casas, mesmo no Windows em português");
-castor.Cast!.Duration = 0.01;
+castor.Cast!.Duration = 0.01; castor.Cast.Phase = "casting";
 queue.Add(Broken("erro"));
 queue.Add(Ready("ep3", 600));
 Parallel.For(0, 8, _ => castor.TickEnhance()); // várias telas ao mesmo tempo
@@ -299,8 +319,35 @@ Check(await Until(() => links.Count == 2) && links[1] == "ep3" && queue.Error!.C
 (castor, queue) = New();
 await castor.Start("http://v/direto.mp4", "http://v/direto.mp4");
 queue.Add(Ready("ep4", 600));
-watch.SetResult();
+var over = watch; watch = new(); over.SetResult(["""{"ended":{"completed":{}}}"""]);
 Check(await Until(() => Played("direto", "ep4")), "a fila anda quando um vídeo sem melhoria termina");
+Check(framed, "o pedido do Watch vai no envelope do Connect");
+
+foreach (var last in new[] { """{"ended":{"completed":{}}}""", """{"ended":{"failed":{"code":"FAILURE_CODE_DEVICE_UNREACHABLE"}}}""" })
+{
+    watch = new();
+    (castor, queue) = New();
+    await queue.PlayNow(Ready("ep1", 600));
+    queue.Add(Ready("ep2", 600)); queue.Add(Ready("ep3", 600));
+    over = watch; watch = new(); over.SetResult([Playhead(100), last]);
+    Check(await Until(() => queue.Pending != null) && Played("ep1") && queue.Pending!.Value.info.Title == "ep2", "sair do vídeo pela TV ou perder a TV deixa o próximo esperando");
+}
+(castor, queue) = New();
+await queue.PlayNow(Ready("ep1", 600));
+queue.Add(Ready("ep2", 600)); queue.Add(Ready("ep3", 600));
+over = watch; watch = new(); over.SetResult([Playhead(598), """{"ended":{"completed":{}}}"""]);
+Check(await Until(() => Played("ep1", "ep2")), "o fim avisado pela TV passa para o próximo");
+await Task.Delay(300);
+Check(Played("ep1", "ep2"), "e uma vez só");
+{
+    var c = new CastState { Id = "x", Phase = "connecting", EnhanceId = "e", Duration = 600, TickAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 9000 };
+    var k = new Castor(Api); typeof(Castor).GetProperty("Cast")!.SetValue(k, c);
+    void Says(string json) => Castor.ApplyUpdate(c, JsonDocument.Parse(json).RootElement);
+    k.TickEnhance(); Check(c.PosBase == 0, "a TV ainda abrindo não conta tempo");
+    Says(Playhead(500)); c.TickAt -= 3000; k.TickEnhance(); Check(c.Position is >= 503 and < 504, "a posição parte da que a TV disse");
+    Says(Playhead(501, paused: true)); c.TickAt -= 3000; k.TickEnhance(); Check(c.Position == 501 && c.Paused, "a pausa feita no controle da TV aparece");
+    Says(Playhead(501)); Check(!c.Paused, "e a volta também");
+}
 
 (castor, queue) = New();
 await castor.Start("https://topanimes.org/episodio/x-episodio-1/", "http://cdn/1080.mp4", "DELIVERY_SERVE",
@@ -340,6 +387,16 @@ File.WriteAllText(video, "não é vídeo"); File.WriteAllText(good, "cópia boa"
 var local = new LocalEnhancer(new Enhancer(root, ffmpeg: "nao-existe", ffprobe: "nao-existe"));
 local.Add(video, false, 1080);
 Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(good) == "cópia boa", "falhar preserva a cópia melhorada que já existia");
+var twin = Path.Combine(root, "ep.mp4"); File.WriteAllText(twin, "outro formato");
+local.Add(video, false, 1080); local.Add(twin, false, 1080);
+Check(local.Jobs[^2].OutPath.EndsWith("ep.mkv.mp4") && local.Jobs[^1].OutPath.EndsWith("ep.mp4.mp4"), "mesmo nome em outro formato: uma cópia não apaga a outra");
+{
+    var f = Path.Combine(root, "auth.json"); var a = new Auth(f); a.Create("1234");
+    var text = File.ReadAllText(f); var at = File.GetLastWriteTimeUtc(f);
+    Check(new Auth(f).Cookie() == a.Cookie() && File.GetLastWriteTimeUtc(f) == at && !File.Exists(f + ".tmp"), "a senha certa não é regravada ao abrir");
+    File.WriteAllText(f, text[..40]);
+    Check(!new Auth(f).Configured, "arquivo de senha cortado não impede de abrir");
+}
 
 // Agentes de sites: parsing, persistência e o site cadastrado resolvendo como nativo.
 {

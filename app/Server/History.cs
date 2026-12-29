@@ -22,6 +22,8 @@ sealed class History
 {
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, DefaultIgnoreCondition = JsonIgnoreCondition.Never, WriteIndented = true };
     readonly string? _file;
+    readonly object _gate = new();
+    // Trocada inteira a cada mudança, nunca alterada: a tela pode estar lendo.
     public List<HistoryItem> Items { get; private set; } = new();
     public string? LastLink { get; private set; }
 
@@ -45,20 +47,22 @@ sealed class History
     void Save()
     {
         if (_file == null) return;
-        try { File.WriteAllText(_file, JsonSerializer.Serialize(new { lastLink = LastLink, items = Items }, Json)); } catch { }
+        try { SafeFile.Write(_file, JsonSerializer.Serialize(new { lastLink = LastLink, items = Items }, Json)); } catch { }
     }
 
-    public void Link(string url) { LastLink = url; Save(); }
+    public void Link(string url) { lock (_gate) { LastLink = url; Save(); } }
 
     public void Record(string link, string? episode, string? title, double? number, bool enhance, bool fast, string? audio, string? mode = null)
     {
         var key = $"{link}|{episode ?? ""}";
-        Items = Items.Where(x => $"{x.Link}|{x.Episode ?? ""}" != key).ToList();
-        Items.Insert(0, new HistoryItem { Link = link, Episode = episode, Title = title, Number = number, Enhance = enhance, Fast = fast, Audio = audio, Mode = mode, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
-        Items = Items.Take(30).ToList();
-        LastLink = link;
-        Save();
+        var item = new HistoryItem { Link = link, Episode = episode, Title = title, Number = number, Enhance = enhance, Fast = fast, Audio = audio, Mode = mode, At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
+        lock (_gate)
+        {
+            Items = Items.Where(x => $"{x.Link}|{x.Episode ?? ""}" != key).Prepend(item).Take(30).ToList();
+            LastLink = link;
+            Save();
+        }
     }
 
-    public void Clear() { Items = new(); Save(); }
+    public void Clear() { lock (_gate) { Items = new(); Save(); } }
 }

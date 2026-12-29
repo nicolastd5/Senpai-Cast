@@ -52,7 +52,7 @@ sealed class Queue
     public bool Busy => _job != null;
     public Action<QueueItem>? OnCast { get; set; }
 
-    public Queue(Castor castor, Enhancer enh) { _castor = castor; _enh = enh; castor.OnEnded = () => _ = Advance(); }
+    public Queue(Castor castor, Enhancer enh) { _castor = castor; _enh = enh; castor.OnEnded = early => _ = Advance(hold: early); }
 
     async Task Cast(QueueItem info, DoneResult session)
     {
@@ -142,7 +142,7 @@ sealed class Queue
         }
     }
 
-    async Task Play(Job job)
+    async Task Play(Job job, bool hold = false)
     {
         lock (_gate) _job = job;
         job.Queued = false;
@@ -151,7 +151,7 @@ sealed class Queue
         {
             var session = await WaitFor(job);
             job.Session ??= session;
-            if (AutoPlay) await Cast(job.Item, session);
+            if (AutoPlay && !hold) await Cast(job.Item, session);
             else Pending = (job.Item, session);
             // Desistiu enquanto a TV abria o vídeo.
             if (job.Cancelled && _castor.Cast?.EnhanceId == session.Id) await _castor.Control("stop");
@@ -236,15 +236,15 @@ sealed class Queue
 
     public async Task Skip()
     {
-        if (_items.Count == 0) throw new Exception("Não há próximo episódio na fila.");
+        lock (_gate) if (_items.Count == 0) throw new Exception("Não há próximo episódio na fila.");
         var c = _castor.Cast;
         if (c != null && c.Phase != "ended" && c.Phase != "failed") { try { await _castor.Control("stop"); } catch { } }
         await Advance(true);
     }
 
     // Episódio que não dá para preparar é pulado, com aviso. Se quem falhou foi a TV,
-    // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder.
-    async Task Advance(bool propagateError = false)
+    // ele fica pronto esperando o Iniciar, em vez de a fila inteira se perder. Com hold também espera.
+    async Task Advance(bool propagateError = false, bool hold = false)
     {
         lock (_gate)
         {
@@ -267,11 +267,11 @@ sealed class Queue
                 }
                 try
                 {
-                    try { await Play(job); }
+                    try { await Play(job, hold); }
                     catch when (early != null && !job.Cancelled && job.Session == null)
                     {
                         job = Prepare(job.Item); // o preparo antecipado falhou: tenta mais uma vez
-                        await Play(job);
+                        await Play(job, hold);
                     }
                     failure = null;
                     break;
