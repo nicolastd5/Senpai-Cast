@@ -23,6 +23,19 @@ var root = Directory.CreateTempSubdirectory("senpaicast-servidor-").FullName;
 Directory.CreateDirectory(Path.Combine(root, "anime4k"));
 foreach (var f in Directory.GetFiles(Path.Combine(repo, "anime4k"))) File.Copy(f, Path.Combine(root, "anime4k", Path.GetFileName(f)));
 
+// Só mexe no Castor que conhece; node_modules não existe no GitHub.
+var fakeExe = Path.Combine(root, "outro.exe"); var other = new byte[0xD6CDC0 + 100]; File.WriteAllBytes(fakeExe, other);
+Check(!CastorFix.Apply(fakeExe) && File.ReadAllBytes(fakeExe).SequenceEqual(other), "Castor desconhecido fica como está");
+var realExe = Path.Combine(repo, "node_modules", "@castor-dev", "cli-win32-x64", "castor.exe");
+if (File.Exists(realExe))
+{
+    var before = File.ReadAllBytes(realExe); File.Copy(realExe, fakeExe, true);
+    Check(CastorFix.Apply(fakeExe) && CastorFix.Apply(fakeExe), "corrige o Castor, e uma vez só");
+    var after = File.ReadAllBytes(fakeExe);
+    Check(after.Length == before.Length && after.AsSpan(0xD6CDC0, 3).SequenceEqual(new byte[] { 0x31, 0xC0, 0xC3 }) && Enumerable.Range(0, after.Length).Count(i => after[i] != before[i]) <= 3, "só a regra da troca de qualidade muda");
+}
+File.Delete(fakeExe);
+
 const string Api = "http://localhost:18091", Web = "http://127.0.0.1:18090";
 List<string> casts = [], seeks = [];
 bool tvOn = true; int finds = 0, findFailures = 1;

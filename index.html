@@ -55,7 +55,10 @@
   .tabs { display:flex; gap:.25rem; }
   .tabs button { background:none; color:var(--dim); }
   .tabs [aria-current=page] { background:var(--raise); color:var(--text); }
-  #jobbadge { color:var(--accent); font-variant-numeric:tabular-nums; }
+  .badge { color:var(--accent); font-variant-numeric:tabular-nums; }
+  @media (min-width:861px) { .phone { display:none !important; } }
+  .tabs .ico { display:none; }
+  .fold > summary { display:none; } /* no PC as opções ficam sempre abertas */
   #tv { margin-left:auto; display:flex; align-items:center; gap:.5rem; color:var(--dim); min-width:0; }
   #tv::before { content:""; width:.55rem; height:.55rem; border-radius:50%; border:2px solid var(--dim); flex:none; }
   #tvname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -113,6 +116,7 @@
     .again .meta span { color:var(--dim); font-size:.9rem; }
     .again .meta span:empty { display:block; }
   }
+  .addq .ico { display:none; }
   #cache { display:flex; align-items:center; gap:.5rem; margin-top:1.2rem; }
 
   /* ---- Sites suportados ---- */
@@ -185,16 +189,53 @@
     .top, .view, #msg { width:calc(100% - 2rem); }
     .top { min-height:56px; gap:.75rem; }
     .tabs { position:fixed; z-index:5; inset:auto 0 0; gap:0; background:var(--panel); border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
-    .tabs button { flex:1; min-height:56px; border-radius:0; }
-    .tabs [aria-current=page] { background:none; box-shadow:inset 0 3px var(--accent); }
-    .view, body:has(#player:not([hidden])) .view { grid-template-columns:minmax(0,1fr); gap:2rem; padding-bottom:6.5rem; }
-    #viewtv .col { order:-1; }
-    #viewtv #send { order:-2; }
-    #viewpc .aside { order:-1; }
-    #localjobs { max-height:38dvh; overflow-y:auto; }
+    .tabs button { flex:1; min-width:0; min-height:60px; padding:.3rem; border-radius:0; flex-direction:column; gap:.15rem; font-size:.8rem; }
+    .tabs button > span { display:flex; gap:.3rem; }
+    .tabs .ico { display:block; width:1.5rem; height:1.5rem; }
+    .tabs #tabpc { display:none; }
+    .tabs [aria-current=page] { background:none; color:var(--accent); }
+    #backbtn { padding-left:.2rem; margin-left:-.4rem; min-height:44px; font-size:1rem; }
+    body:is([data-view=pc],[data-view=sites]) .brand, body:not([data-view=pc],[data-view=sites]) #backbtn { display:none; }
+
+    /* Uma coisa por tela: cada aba mostra só a sua parte. */
+    .view, body:has(#player:not([hidden])) .view { grid-template-columns:minmax(0,1fr); gap:1.5rem; padding-bottom:6.5rem; }
+    #viewtv .col { display:contents; }
+    body:not([data-view=tv]) :is(#send,#eps,#player),
+    body:not([data-view=queue]) #queue,
+    body:not([data-view=hist]) #history,
+    body:not([data-view=sites]) #sites,
+    body:not([data-view=more]) #more { display:none; }
+    #viewpc .aside { order:-1; gap:1.5rem; }
+    #more .file { min-height:60px; font-size:1.05rem; }
+    #more a.file { display:flex; align-items:center; gap:.5rem; text-decoration:none; }
+    #more .ico { width:1.5rem; height:1.5rem; margin-right:.4rem; }
+
+    /* Opções recolhidas: o título já diz o que está escolhido. */
+    .fold { background:var(--panel); border-radius:10px; margin-top:.8rem; }
+    .fold > summary { display:flex; align-items:center; gap:.7rem; min-height:52px; padding:.4rem 1rem; cursor:pointer; list-style:none; }
+    .fold > summary::-webkit-details-marker { display:none; }
+    .fold > summary span { flex:1; min-width:0; color:var(--dim); text-align:right; font-size:.9rem; }
+    .fold > summary::after { content:'›'; color:var(--dim); font-size:1.4rem; line-height:1; transition:transform .2s; }
+    .fold[open] > summary::after { transform:rotate(90deg); }
+    .fold > :not(summary) { margin-inline:1rem; }
+    .fold > :last-child { padding-bottom:1rem; }
+    .fold .seg, .fold .engines label { background:var(--bg); }
+    .fold .seg { display:flex; width:100%; }
+    .fold .seg label { flex:1; text-align:center; }
+    .fold .seg span { padding:.6rem .2rem; }
+    .fold .opts { gap:.5rem 1.4rem; }
+    .engines label:not(:has(:checked)) p { display:none; }
+
+    #histlist .row, #qlist .row { border-bottom:1px solid var(--panel); }
+    .again { padding-inline:0; }
+    .again .meta span:nth-child(3), .addq span, .extra, .aside > p { display:none; } /* detalhes ficam só no PC */
+    #siteprobe input { flex:1 0 100%; }
+    .addq { width:44px; min-height:44px; }
+    .addq .ico { display:block; }
     .sendrow { flex-wrap:wrap; }
     .sendrow input { flex:1 0 100%; }
-    .sendrow button { flex:1; min-height:48px; }
+    .sendrow button { flex:1; min-height:48px; padding-inline:.6rem; }
+    #send #sendgo { flex:1.5; }
     #sendhint { margin-left:0; }
     .check { min-height:44px; }
     button.icon { width:44px; min-height:44px; }
@@ -203,10 +244,9 @@
     #eplist { max-height:none; }
     #phone { inset:3.6rem 1rem auto auto; }
     #player { position:static; margin:0 1rem 1.5rem; padding:1.1rem; border:0; border-radius:10px; grid-template-columns:minmax(0,1fr); gap:1.1rem; }
-    body[data-view=pc] #player { display:none; }
     #now { font-size:1.25rem; line-height:1.25; -webkit-line-clamp:3; }
     #controls { display:flex; flex-direction:column-reverse; gap:.7rem; }
-    .transport button { flex:1; min-height:64px; font-size:1.05rem; padding:.4rem; }
+    .transport button { flex:1; min-height:56px; font-size:1.05rem; padding:.4rem; }
     .transport #toggle { flex:1.6; min-width:0; }
     input[type=range] { height:40px; background-size:100% 6px; }
     input[type=range]::-webkit-slider-thumb { width:22px; height:22px; }
@@ -224,6 +264,11 @@
     <symbol id="i-back" viewBox="0 0 24 24"><path d="m11 5 1.4 1.4L7.8 11H20v2H7.8l4.6 4.6L11 19l-7-7z"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 5h7l2 2h9v12H3z"/></symbol>
     <symbol id="i-film" viewBox="0 0 24 24"><path d="M3 5h18v14H3zm7 3.5v7l6-3.5z" fill-rule="evenodd"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h11v2H3zm0 6h11v2H3zm14-6h2v3h3v2h-3v3h-2v-3h-3v-2h3z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18m0 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14m-1 2h2v4.6l3.2 3.2-1.4 1.4L11 12.4z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/></symbol>
+    <symbol id="i-tv" viewBox="0 0 24 24"><path d="M2 5h20v13h-6v2H8v-2H2zm2 2v9h16V7z" fill-rule="evenodd"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><path d="M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12m0 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8m4.9 7.5 5.6 5.6-1.4 1.4-5.6-5.6z"/></symbol>
     <symbol id="i-drive" viewBox="0 0 24 24"><path d="M3 7h18v10H3zm13 4v2h2v-2z" fill-rule="evenodd"/></symbol>
   </svg>
 
@@ -242,10 +287,14 @@
   </main>
 
   <header class="top" id="top" hidden>
+    <button type="button" id="backbtn" class="plain phone"><svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>Mais</button>
     <div class="brand">Senpai Cast</div>
     <nav class="tabs" aria-label="Seções">
-      <button type="button" id="tabtv" aria-current="page">Na TV</button>
-      <button type="button" id="tabpc">Arquivos do PC <span id="jobbadge"></span></button>
+      <button type="button" id="tabtv" aria-current="page"><svg class="ico" aria-hidden="true"><use href="#i-tv"/></svg>Na TV</button>
+      <button type="button" id="tabpc">Arquivos do PC <span class="badge jobbadge"></span></button>
+      <button type="button" id="tabqueue" class="phone"><svg class="ico" aria-hidden="true"><use href="#i-queue"/></svg><span>Fila <b id="qbadge" class="badge"></b></span></button>
+      <button type="button" id="tabhist" class="phone"><svg class="ico" aria-hidden="true"><use href="#i-clock"/></svg>Assistidos</button>
+      <button type="button" id="tabmore" class="phone"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg><span>Mais <b class="badge jobbadge"></b></span></button>
     </nav>
     <div id="tv" role="status"><span id="tvname"></span></div>
     <button type="button" id="phonebtn" popovertarget="phone" hidden>Usar o celular</button>
@@ -295,6 +344,8 @@
         <button id="sendq" value="queue">Pôr na fila</button>
       </div>
       <p id="activity" role="status" aria-live="polite" hidden></p>
+      <details class="fold" open>
+      <summary>Opções <span id="optsum"></span></summary>
       <div class="opts">
         <fieldset class="seg" aria-label="Áudio">
           <label><input type="radio" name="audio" value="dublado"><span>Dublado</span></label>
@@ -316,6 +367,7 @@
         <label class="check" title="Termina antes, com menos qualidade"><input type="checkbox" id="fast">Modo rápido</label>
         <p class="hint" id="qualityhint" hidden>Na TV, o máximo é 1080p.</p>
       </div>
+      </details>
       <p id="failed" role="status" hidden></p>
     </form>
 
@@ -334,8 +386,8 @@
       </div>
     </section>
 
-    <section class="col" aria-label="Fila de episódios">
-      <div>
+    <div class="col">
+      <section id="queue" aria-label="Fila de episódios">
         <div class="head"><h2>A seguir</h2><button type="button" id="qclear" class="plain" hidden>Limpar fila</button></div>
         <div id="pending" hidden>
           <p id="pendinglabel"></p>
@@ -345,8 +397,8 @@
         <p id="qempty" class="hint">A fila está vazia. O que você puser aqui é preparado enquanto o episódio atual passa.</p>
         <button type="button" id="next" class="plain" hidden>Pôr outro episódio desta série</button>
         <label class="check"><input type="checkbox" id="autoplay">Começar assim que ficar pronto</label>
-      </div>
-      <section aria-label="Sites suportados">
+      </section>
+      <section id="sites" aria-label="Sites suportados">
         <div class="head"><h2>Sites suportados</h2></div>
         <div id="sitelist" class="list"></div>
         <form id="siteprobe" class="sendrow">
@@ -356,6 +408,12 @@
         <p class="hint">Os agentes testam se dá para listar e tocar os episódios. Se der, o site entra na lista sozinho.</p>
         <div id="sitereport" aria-live="polite"></div>
       </section>
+    </div>
+
+    <section id="more" class="phone list" aria-label="Mais">
+      <button type="button" class="file" id="gopc"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">Arquivos do PC</span><span class="badge jobbadge"></span></button>
+      <button type="button" class="file" id="gosites"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg><span class="name">Sites suportados</span></button>
+      <a class="file jelly" target="_blank" rel="noopener"><svg class="ico" aria-hidden="true"><use href="#i-film"/></svg><span class="name">Abrir o Jellyfin</span></a>
     </section>
   </main>
 
@@ -374,6 +432,8 @@
 
     <div class="col aside">
       <section aria-label="Opções do arquivo">
+        <details class="fold" open>
+        <summary>Como salvar <span id="localsum"></span></summary>
         <div class="head"><h2>Como salvar</h2></div>
         <fieldset class="engines" aria-label="Método de melhoria" data-name="localengine"></fieldset>
         <div class="field"><span>Qualidade de saída</span>
@@ -384,12 +444,13 @@
           </fieldset>
         </div>
         <label class="check"><input type="checkbox" id="localfast"><span>Modo rápido, com menos qualidade</span></label>
+        </details>
       </section>
       <section id="jobs" hidden aria-label="Vídeos em andamento">
         <div class="head"><h2>Seus vídeos</h2><button type="button" id="localclear" class="plain" hidden>Limpar concluídos</button></div>
         <div id="localjobs"></div>
       </section>
-      <p><a id="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin</a></p>
+      <p><a class="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin</a></p>
     </div>
   </main>
 
@@ -424,7 +485,7 @@ $('menubtn').onclick = (e) => {
 const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…' };
 const OFFLINE = 'O PC não respondeu. Veja se o Senpai Cast está aberto nele.';
 let state = {}, dragging = false, offline = false, prefilled = false;
-$('jelly').href = `http://${location.hostname}:8096`;
+for (const a of document.querySelectorAll('.jelly')) a.href = `http://${location.hostname}:8096`;
 
 // ---- Preferências ----
 const ENGINES = [
@@ -439,7 +500,7 @@ for (const box of document.querySelectorAll('.engines')) box.append(...ENGINES.m
 }));
 for (const id of ['enhance', 'fast', 'localfast', 'live']) {
   $(id).checked = (localStorage.getItem(id) ?? (id === 'live' ? '1' : '0')) === '1';
-  $(id).onchange = () => localStorage.setItem(id, $(id).checked ? '1' : '0');
+  $(id).onchange = () => { localStorage.setItem(id, $(id).checked ? '1' : '0'); showChoices(); };
 }
 const radio = (name) => document.querySelector(`input[name=${name}]:checked`).value;
 for (const [name, def] of [['audio', 'dublado'], ['localquality', '1080'], ['quality', '1080'], ['engine', 'anime4k'], ['localengine', 'anime4k']]) {
@@ -453,22 +514,34 @@ function showChoices() {
   $('live').closest('label').hidden = $('fast').closest('label').hidden = slow;
   $('localfast').closest('label').hidden = radio('localengine') === 'esrgan';
   $('qualityhint').hidden = +radio('quality') <= 1080;
+  const picked = (name) => document.querySelector(`input[name=${name}]:checked`).closest('label').querySelector('span, strong').textContent;
+  $('optsum').textContent = [picked('audio'), $('enhance').checked ? `${picked('engine')} ${picked('quality')}` : 'imagem original'].join(', ');
+  $('localsum').textContent = `${picked('localengine')} ${picked('localquality')}`;
 }
 showChoices();
 const choices = () => ({ fast: $('fast').checked, engine: radio('engine'), quality: +radio('quality'), live: $('live').checked });
 $('autoplay').onchange = () => post('autoplay', { value: $('autoplay').checked });
 
 // ---- Abas ----
-let view = 'tv';
+// No PC são duas: Na TV e Arquivos do PC. No celular, o resto da tela Na TV vira abas e o menu Mais.
+const TAB = { tv: 'tv', queue: 'queue', hist: 'hist', more: 'more', sites: 'more', pc: 'more' };
+const narrow = matchMedia('(max-width:860px)');
+let view = document.body.dataset.view = 'tv';
 function show(v) {
   view = document.body.dataset.view = v;
-  for (const t of ['tv', 'pc']) {
-    if (t === v) $('tab' + t).setAttribute('aria-current', 'page'); else $('tab' + t).removeAttribute('aria-current');
+  const tab = narrow.matches ? TAB[v] : v;
+  for (const t of ['tv', 'pc', 'queue', 'hist', 'more']) {
+    if (t === tab) $('tab' + t).setAttribute('aria-current', 'page'); else $('tab' + t).removeAttribute('aria-current');
   }
-  render(); scrollTo(0, 0);
+  if (Object.keys(state).length) render(); // antes da primeira resposta não há o que mostrar
+  scrollTo(0, 0);
 }
-$('tabtv').onclick = () => show('tv');
-$('tabpc').onclick = () => show('pc');
+for (const [id, v] of [['tabtv', 'tv'], ['tabpc', 'pc'], ['tabqueue', 'queue'], ['tabhist', 'hist'], ['tabmore', 'more'], ['backbtn', 'more'], ['gopc', 'pc'], ['gosites', 'sites']]) $(id).onclick = () => show(v);
+function fit() {
+  for (const d of document.querySelectorAll('.fold')) d.open = !narrow.matches;
+  show(narrow.matches || view === 'pc' ? view : 'tv');
+}
+narrow.onchange = fit;
 
 const clock = (s) => {
   if (s == null) return '--:--';
@@ -509,7 +582,7 @@ function render() {
   $('auth').hidden = !(state.login || state.setup === 'here');
   $('onpc').hidden = state.setup !== 'on-pc';
   $('top').hidden = !inside;
-  $('viewtv').hidden = !inside || view !== 'tv';
+  $('viewtv').hidden = !inside || view === 'pc';
   $('viewpc').hidden = !inside || view !== 'pc';
   if (!inside) {
     $('player').hidden = true;
@@ -615,6 +688,7 @@ const cleanId = (u) => {
 
 function renderQueue(q, pending) {
   $('pending').hidden = !pending;
+  $('qbadge').textContent = q.length + (pending ? 1 : 0) || '';
   if (pending) $('pendinglabel').textContent = `Pronto: ${epName(pending)}`;
   $('qclear').hidden = !q.length;
   $('qempty').hidden = !!q.length || !!pending;
@@ -622,8 +696,9 @@ function renderQueue(q, pending) {
   $('qlist').replaceChildren(...q.map((it, i) => {
     const row = el('div', 'row'), name = el('div', 'name', it.title ?? 'Episódio');
     if (it.number != null) row.append(el('span', 'num', it.number));
-    name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? [`Preparando, ${it.progress}%`, hwText()].filter(Boolean).join('. ') : 'Esperando'));
-    if (it.mode) name.append(el('small', '', quality(it.mode)));
+    name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? `Preparando, ${it.progress}%` : 'Esperando'));
+    const more = [it.preparing ? hwText() : '', quality(it.mode)].filter(Boolean).join('. ');
+    if (more) name.append(el('small', 'extra', more));
     const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Tirar da fila: ${epName(it)}`);
     rm.onclick = () => post('queue/remove', { index: i });
     row.append(name, rm);
@@ -642,6 +717,7 @@ function renderHistory(hist) {
     again.title = 'Passar na TV de novo';
     again.append(el('span', 'num', it.number ?? ''), name, meta);
     const play = async (path) => {
+      if (path === 'cast' && view !== 'tv') show('tv'); // no celular, o andamento aparece em Na TV
       const payload = { url: it.link, enhance: it.enhance, ...choices(), audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
       if (it.episode != null) payload.episode = it.episode;
       const data = await post(path, payload);
@@ -649,7 +725,7 @@ function renderHistory(hist) {
       else if (data?.link) $('link').value = data.link;
     };
     again.onclick = () => play('cast');
-    const add = el('button', 'plain', 'Pôr na fila'); add.setAttribute('aria-label', `Pôr na fila: ${name.textContent}`);
+    const add = el('button', 'plain addq'); add.append(icon('queue'), el('span', '', 'Pôr na fila')); add.setAttribute('aria-label', `Pôr na fila: ${name.textContent}`);
     add.onclick = () => play('queue');
     const box = el('div', 'againbox'); box.append(again);
     row.append(box);
@@ -704,6 +780,7 @@ $('siteprobe').onsubmit = (e) => { e.preventDefault(); runProbe({ url: $('siteur
 function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren(); }
 $('epsclose').onclick = hideEpisodes;
 function showEpisodes({ title, episodes }, url, path) {
+  if (view !== 'tv') show('tv');
   $('epstitle').textContent = path === 'queue' ? `${title}: qual vai para a fila?` : `${title}: qual episódio?`;
   const list = $('eplist');
   list.replaceChildren();
@@ -778,7 +855,7 @@ $('localup').onclick = () => { if (localCur && localCur.path != null) loadLocal(
 $('localclear').onclick = () => post('local/clear');
 function renderLocalJobs(jobs) {
   const running = jobs.find((j) => j.phase === 'transcoding'), live = (j) => j.phase === 'queued' || j.phase === 'transcoding';
-  $('jobbadge').textContent = running ? running.progress + '%' : '';
+  for (const b of document.querySelectorAll('.jobbadge')) b.textContent = running ? running.progress + '%' : '';
   $('jobs').hidden = !jobs.length;
   $('localclear').hidden = jobs.every(live);
   if (!changed($('localjobs'), [jobs, state.hardware])) return;
@@ -819,6 +896,7 @@ $('skip').onclick = async () => {
   $('skip').disabled = false; $('skip').textContent = 'Pular para o próximo';
 };
 $('next').onclick = () => {
+  if (view !== 'tv') show('tv');
   $('link').value = state.cast?.url ?? '';
   $('send').scrollIntoView({ behavior: 'smooth', block: 'center' });
   $('link').focus({ preventScroll: true });
@@ -834,6 +912,7 @@ $('fwd').onclick = () => post('seek', { by: 30 });
 $('bar').oninput = () => { dragging = true; paintBar(); };
 $('bar').onchange = async () => { await post('seek', { position: +$('bar').value }); dragging = false; };
 
+fit();
 (async function loop() { if (!document.hidden) await refresh(); setTimeout(loop, 1000); })();
 </script>
 </body>

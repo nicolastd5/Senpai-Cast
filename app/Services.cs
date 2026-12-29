@@ -57,6 +57,8 @@ sealed class Services : IDisposable
     {
         var exe = Path.Combine(Root, "node_modules", "@castor-dev", "cli-win32-x64", "castor.exe");
         if (!File.Exists(exe)) { Note("Castor não encontrado em " + exe); return; }
+        try { if (!CastorFix.Apply(exe)) Note("Castor de outra versão: a TV pode piscar quando ele troca a qualidade."); }
+        catch (Exception e) { Note("Não consegui ajustar o Castor: " + e.Message); } // em uso ou sem permissão: segue como está
         try
         {
             if (!PortOpen(8410)) { _media = Process.Start(Psi(exe, "media-server")); if (_media != null) Drain(_media); Note("Castor media-server iniciado."); }
