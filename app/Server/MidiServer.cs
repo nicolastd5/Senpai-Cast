@@ -110,19 +110,29 @@ sealed class MidiServer
     static IResult Send(object? body, int status = 200) => Results.Json(body, Json, statusCode: status);
 
     // O que a tela pediu, já conferido. O Castor reduz tudo para 1080p na TV; melhorar além disso só gastaria tempo.
-    internal static QueueItem Item(string link, JsonElement body, Resolved resolved, bool tv)
+    internal static QueueItem Item(string link, JsonElement body, Resolved resolved, bool tv, string? episode = null)
     {
         var engine = Str(body, "engine") == "esrgan" ? "esrgan" : "anime4k";
         var fast = Bool(body, "fast") && engine == "anime4k";
         var quality = Num(body, "quality") is 720 or 1080 or 1440 or 2160 ? (int)Num(body, "quality")! : 1080;
         if (tv) quality = Math.Min(quality, 1080);
-        var (episode, audio) = (Str(body, "episode"), Str(body, "audio"));
+        var audio = Str(body, "audio");
+        episode ??= Str(body, "episode");
         return new()
         {
             Link = link, Episode = episode, StreamUrl = resolved.StreamUrl!, Referer = resolved.Referer, Format = resolved.Format, Title = Str(body, "title"), Number = Num(body, "number"),
             Fast = fast, Quality = quality, Engine = engine, Live = Bool(body, "live") && engine == "anime4k", // o Real-ESRGAN é lento demais para passar enquanto melhora
             Audio = audio, Subtitle = resolved.Subtitle, CacheKey = Resolvers.CacheKeyFor(link, episode, fast, audio, quality, engine, resolved.CacheTag),
         };
+    }
+
+    // Link de episódio vira link do anime + o episódio em si: o histórico guarda a
+    // série (para o campo continuar servindo de lista) e o episódio não se perde.
+    static async Task<(string link, string? episode)> CanonicalizeAsync(string link, string? episode)
+    {
+        if (episode != null) return (link, episode);
+        var anime = await Resolvers.AnimeLinkFor(link);
+        return anime == null ? (link, null) : (anime, link);
     }
 
     Session? Making() => _castor.Cast?.EnhanceId is { } id && _enh.Sessions.TryGetValue(id, out var s) && s.Phase == "transcoding" ? s : null;
@@ -229,17 +239,17 @@ sealed class MidiServer
 
                 if (url == "/api/queue")
                 {
-                    var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    var input = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    var (link, episode) = await CanonicalizeAsync(input, Str(body, "episode"));
                     _history.Link(link);
-                    var episode = Str(body, "episode");
                     using var queueAct = ActivityLog.Begin();
                     queueAct.Set("Analisando o link…");
                     var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"), queueAct.Set);
-                    if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
+                    if (resolved.Choose != null) return Send(new { choose = resolved.Choose, link });
                     if (resolved.StreamUrl == null) throw new HttpErr(400, "A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
                     queueAct.Set("Colocando na fila…");
-                    _queue.Add(Item(link, body, resolved, tv: true));
-                    return Send(new { ok = true, queued = true });
+                    _queue.Add(Item(link, body, resolved, tv: true, episode));
+                    return Send(new { ok = true, queued = true, link });
                 }
                 if (url == "/api/queue/clear") { _queue.Clear(); return Send(new { ok = true }); }
                 if (url == "/api/queue/remove") { _queue.Remove((int)(Num(body, "index") ?? 0)); return Send(new { ok = true }); }
@@ -270,24 +280,26 @@ sealed class MidiServer
                 var action = Regex.Match(url, @"^/api/(cast|watch|pause|resume|stop|seek)$");
                 if (!action.Success) throw new HttpErr(404, "Não encontrado.");
                 var act = action.Groups[1].Value;
+                string? linkOut = null;
                 if (act is "cast" or "watch")
                 {
-                    var link = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    var input = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+                    var (link, episode) = await CanonicalizeAsync(input, Str(body, "episode"));
+                    linkOut = link;
                     _history.Link(link);
-                    var episode = Str(body, "episode");
                     using var actScope = ActivityLog.Begin();
                     actScope.Set("Analisando o link…");
                     var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"), actScope.Set);
-                    if (resolved.Choose != null) return Send(new { choose = resolved.Choose });
+                    if (resolved.Choose != null) return Send(new { choose = resolved.Choose, link });
                     if (Bool(body, "enhance") || act == "watch")
                     {
                         if (resolved.StreamUrl == null) throw new HttpErr(400, "A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
-                        var item = Item(link, body, resolved, tv: act == "cast");
+                        var item = Item(link, body, resolved, tv: act == "cast", episode);
                         if (act == "watch")
                         {
                             actScope.Set("Preparando o vídeo para assistir no PC…");
                             var file = await _queue.Watch(item, actScope.Set);
-                            return Send(new { ok = true, file, mode = item.Mode });
+                            return Send(new { ok = true, file, mode = item.Mode, link });
                         }
                         actScope.Set("Preparando o vídeo para a TV…");
                         await _queue.PlayNow(item, actScope.Set);
@@ -324,7 +336,7 @@ sealed class MidiServer
                     if (!gaveUp || playing) await _castor.Control(act);
                     if (act == "stop") { _queue.Clear(); _enh.Stop(_castor.Cast?.EnhanceId); }
                 }
-                return Send(new { ok = true });
+                return Send(linkOut != null ? (object)new { ok = true, link = linkOut } : new { ok = true });
             }
             catch (Exception e)
             {

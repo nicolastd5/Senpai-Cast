@@ -2229,6 +2229,52 @@ export class LocalEnhancer {
   }
 }
 
+// Link de episódio → página do anime (a que lista os episódios), quando dá
+// para descobrir: TopAnimes e WordPress pelo próprio endereço, AnimesDigital
+// pelo link no HTML. Assim o histórico/lastLink guarda a série, não o episódio.
+export async function animeLinkFor(link, sites = null) {
+  try {
+    const u = new URL(link);
+    const origin = u.origin;
+    const path = u.pathname;
+    if (topanimesKind(link) === 'episode') {
+      const m = /^\/episodio\/(.+)-episodio-\d+\/?$/i.exec(path);
+      if (m) return `${origin}/animes/${m[1]}/`;
+      return await animeLinkFromPage(link, /^\/animes\/[A-Za-z0-9_-]+\/?$/);
+    }
+    const wp = wpSite(link, sites);
+    if (wp?.type === 'episode') {
+      const m = /^\/episodio\/(.+?)-(?:episodio|episode)-\d+\/?$/i.exec(path);
+      if (m) return `${origin}/anime/${m[1]}/`;
+      return await animeLinkFromPage(link, /^\/anime\/[a-z0-9-]+\/?$/i);
+    }
+    if (animesdigitalKind(link) === 'episode')
+      return await animeLinkFromPage(link, /^\/anime\/a\/[A-Za-z0-9]+\/?$/i);
+    return null;
+  } catch { return null; }
+}
+
+async function animeLinkFromPage(url, pathRe) {
+  try {
+    const html = await fetchHtml(url, { name: 'O site', timeoutMs: 15_000 });
+    const base = new URL(url);
+    for (const m of html.matchAll(/href=["']([^"']+)["']/gi)) {
+      let abs;
+      try { abs = new URL(m[1].replace(/&amp;/g, '&'), base); } catch { continue; }
+      if (normalHost(abs.hostname) === normalHost(base.hostname) && pathRe.test(abs.pathname)) return abs.href;
+    }
+  } catch {}
+  return null;
+}
+
+// Link de episódio vira link do anime + o episódio em si: o histórico guarda a
+// série (para o campo continuar servindo de lista) e o episódio não se perde.
+export async function canonicalizeLink(link, episode, sites = null) {
+  if (episode !== undefined) return { link, episode };
+  const anime = await animeLinkFor(link, sites);
+  return anime ? { link: anime, episode: link } : { link, episode };
+}
+
 // ---------- Fila de episódios ----------
 // Resolve um link (com episódio opcional) na URL de stream + metadados. Sem
 // episódio numa página de anime, devolve a lista pra escolher.
@@ -2567,12 +2613,12 @@ export class Queue {
 }
 
 // O que a tela pediu, já conferido. O Castor reduz tudo para 1080p na TV; melhorar além disso só gastaria tempo.
-export function queueItem(link, body, { streamUrl, referer, format, subtitle, cacheTag }, tv) {
+export function queueItem(link, body, { streamUrl, referer, format, subtitle, cacheTag }, tv, episode = body.episode) {
   const engine = body.engine === 'esrgan' ? 'esrgan' : 'anime4k', fast = !!body.fast && engine === 'anime4k';
   const asked = [720, 1080, 1440, 2160].includes(+body.quality) ? +body.quality : 1080, quality = tv ? Math.min(asked, 1080) : asked;
-  return { link, episode: body.episode, streamUrl, referer, format, subtitle: subtitle ?? null, title: body.title ?? null, number: body.number ?? null, fast, quality, engine,
+  return { link, episode, streamUrl, referer, format, subtitle: subtitle ?? null, title: body.title ?? null, number: body.number ?? null, fast, quality, engine,
     live: !!body.live && engine === 'anime4k', // o Real-ESRGAN é lento demais para passar enquanto melhora
-    audio: body.audio ?? null, cacheKey: cacheKeyFor(link, body.episode, fast, body.audio, quality, engine, cacheTag) };
+    audio: body.audio ?? null, cacheKey: cacheKeyFor(link, episode, fast, body.audio, quality, engine, cacheTag) };
 }
 
 // ---------- HTTP ----------
@@ -2705,18 +2751,19 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (!auth.valid(req)) throw new HttpError(401, 'Entre com a senha.');
       if (url === '/api/queue') {
         if (!queue) throw new HttpError(400, 'A fila precisa da melhoria de imagem.');
-        const link = parseLink(body.url);
-        if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        const input = parseLink(body.url);
+        if (!input) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        const { link, episode } = await canonicalizeLink(input, body.episode, sites);
         history.link(link);
         const act = beginActivity();
         try {
           act.set('Analisando o link…');
-          const resolved = await resolveLink(link, body.episode, body.audio, sites, act.set);
-          if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
+          const resolved = await resolveLink(link, episode, body.audio, sites, act.set);
+          if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose, link }));
           if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
           act.set('Colocando na fila…');
-          queue.add(queueItem(link, body, resolved, true));
-          return send(200, JSON.stringify({ ok: true, queued: true }));
+          queue.add(queueItem(link, body, resolved, true, episode));
+          return send(200, JSON.stringify({ ok: true, queued: true, link }));
         } finally { act.done(); }
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
@@ -2750,23 +2797,26 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (url === '/api/local/clear') { local?.clearDone(); return send(200, JSON.stringify({ ok: true })); }
       const action = /^\/api\/(cast|watch|pause|resume|stop|seek)$/.exec(url)?.[1];
       if (!action) throw new HttpError(404, 'Não encontrado.');
+      let replyLink = null;
       if (action === 'cast' || action === 'watch') {
-        const link = parseLink(body.url);
-        if (!link) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        const input = parseLink(body.url);
+        if (!input) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+        const { link, episode } = await canonicalizeLink(input, body.episode, sites);
+        replyLink = link;
         history.link(link);
         const act = beginActivity();
         try {
           act.set('Analisando o link…');
-          const resolved = await resolveLink(link, body.episode, body.audio, sites, act.set);
-          if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose }));
+          const resolved = await resolveLink(link, episode, body.audio, sites, act.set);
+          if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose, link }));
           const { streamUrl, delivery, headers, captions } = resolved;
           if (body.enhance || action === 'watch') {
             if (!queue) throw new HttpError(400, 'A melhoria de imagem não está disponível.');
             if (!streamUrl) throw new HttpError(400, 'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
-            const item = queueItem(link, body, resolved, action === 'cast');
+            const item = queueItem(link, body, resolved, action === 'cast', episode);
             if (action === 'watch') {
               act.set('Preparando o vídeo para assistir no PC…');
-              return send(200, JSON.stringify({ ok: true, file: await queue.watch(item, act.set), mode: item.mode ?? null }));
+              return send(200, JSON.stringify({ ok: true, file: await queue.watch(item, act.set), mode: item.mode ?? null, link }));
             }
             act.set('Preparando o vídeo para a TV…');
             await queue.playNow(item, act.set);
@@ -2781,7 +2831,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
             } else {
               await castor.start(link);
             }
-            history.record({ link, episode: body.episode, title: body.title, number: body.number, enhance: false, fast: false, audio: body.audio ?? null });
+            history.record({ link, episode, title: body.title, number: body.number, enhance: false, fast: false, audio: body.audio ?? null });
           }
         } finally { act.done(); }
       } else if (action === 'seek') {
@@ -2806,7 +2856,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
         if (!gaveUp || playing) await castor.control(action);
         if (action === 'stop') { queue?.clear(); enhancer?.stop(castor.cast?.enhanceId); }
       }
-      send(200, JSON.stringify({ ok: true }));
+      send(200, JSON.stringify(replyLink ? { ok: true, link: replyLink } : { ok: true }));
     } catch (error) {
       const status = error.status ?? (error.name === 'TimeoutError' || /fetch failed/.test(error.message) ? 502 : 400);
       const message = status === 502 ? 'O Castor não respondeu. Ele está aberto?' : error.message;

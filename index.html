@@ -132,6 +132,7 @@
   .ep { justify-content:flex-start; text-align:left; white-space:normal; background:none; font-weight:400; padding:.4rem .8rem; }
   .ep .num { min-width:1.8rem; }
   .ep small { display:block; color:var(--dim); }
+  .ep.seen .num, .ep.seen small.seen { color:var(--green); }
 
   /* ---- Tocador: barra embaixo no PC, cartão no topo no celular ---- */
   #player { position:fixed; z-index:4; inset:auto 0 0; min-height:92px; padding:.7rem 2rem; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.5fr) minmax(0,1fr); align-items:center; gap:2rem; background:var(--panel); border-top:1px solid var(--line); }
@@ -288,7 +289,7 @@
   <main id="viewtv" class="view" hidden>
     <form id="send" class="wide">
       <div class="sendrow">
-        <input id="link" type="url" inputmode="url" placeholder="Cole o link do episódio" aria-label="Link do vídeo" autocomplete="off" required>
+        <input id="link" type="url" inputmode="url" placeholder="Cole o link do anime ou do episódio" aria-label="Link do vídeo" autocomplete="off" required>
         <button class="go" id="sendgo" value="cast">Passar na TV</button>
         <button id="sendpc" value="watch" title="Melhora a imagem e abre no player, sem usar a TV" hidden>Assistir no PC</button>
         <button id="sendq" value="queue">Pôr na fila</button>
@@ -605,6 +606,12 @@ const hwText = () => {
   return !h ? '' : !h.gpu ? 'Processador, sem placa de vídeo compatível' : `Placa de vídeo: ${h.gpu}${h.encoder === 'libx264' ? '. Gravação: processador' : ''}`;
 };
 const epName = (it) => `${it.number != null ? it.number + '. ' : ''}${it.title ?? 'Episódio'}`;
+// Compara links/episódios ignorando barra final, caixa e www (o mesmo episódio pode vir com ou sem).
+const cleanId = (u) => {
+  const s = String(u ?? '').trim();
+  try { const x = new URL(s); return `${x.hostname.replace(/^www\./, '')}${x.pathname}${x.search}`.replace(/\/+$/, '').toLowerCase(); }
+  catch { return s.replace(/\/+$/, '').toLowerCase(); }
+};
 
 function renderQueue(q, pending) {
   $('pending').hidden = !pending;
@@ -638,7 +645,8 @@ function renderHistory(hist) {
       const payload = { url: it.link, enhance: it.enhance, ...choices(), audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
       if (it.episode != null) payload.episode = it.episode;
       const data = await post(path, payload);
-      if (data?.choose) showEpisodes(data.choose, it.link, path);
+      if (data?.choose) { if (data.link) $('link').value = data.link; showEpisodes(data.choose, data.link ?? it.link, path); }
+      else if (data?.link) $('link').value = data.link;
     };
     again.onclick = () => play('cast');
     const add = el('button', 'plain', 'Pôr na fila'); add.setAttribute('aria-label', `Pôr na fila: ${name.textContent}`);
@@ -699,17 +707,26 @@ function showEpisodes({ title, episodes }, url, path) {
   $('epstitle').textContent = path === 'queue' ? `${title}: qual vai para a fila?` : `${title}: qual episódio?`;
   const list = $('eplist');
   list.replaceChildren();
+  const hist = (state.history ?? []).filter((x) => cleanId(x.link) === cleanId(url) && x.episode != null);
+  const seen = new Map(hist.map((x) => [cleanId(x.episode), x]));
+  const lastSeen = hist[0]?.episode;
   let season = null;
   for (const ep of episodes) {
     if (ep.season !== season) { season = ep.season; list.append(el('h3', '', `Temporada ${season}`)); }
     const b = el('button', 'ep'), name = el('span', '', ep.title ?? 'Episódio ' + ep.number);
     if (ep.audio) name.append(el('small', '', ep.audio));
+    if (seen.has(cleanId(ep.id))) {
+      b.classList.add('seen');
+      name.append(el('small', 'seen', cleanId(lastSeen) === cleanId(ep.id) ? 'último visto' : 'já visto'));
+    }
     b.append(el('span', 'num', ep.number), name);
     b.onclick = async () => {
       const all = list.querySelectorAll('button');
       all.forEach((x) => { x.disabled = true; });
       const payload = { url, episode: ep.id, enhance: $('enhance').checked, ...choices(), audio: radio('audio'), title: ep.title ?? null, number: ep.number ?? null };
-      if (await post(path, payload)) { hideEpisodes(); $('link').value = ''; }
+      const data = await post(path, payload);
+      // O link do anime fica no campo para abrir a lista de novo e escolher o próximo.
+      if (data) { hideEpisodes(); $('link').value = data.link ?? url; }
       else all.forEach((x) => { x.disabled = false; });
     };
     list.append(b);
@@ -792,8 +809,8 @@ $('send').onsubmit = async (e) => {
   $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = true; btn.textContent = path === 'watch' ? 'Preparando…' : 'Enviando…';
   $('activity').textContent = 'Analisando o link…'; $('activity').hidden = false;
   const data = await post(path, { url, enhance: $('enhance').checked, ...choices(), audio: radio('audio') });
-  if (data?.choose) showEpisodes(data.choose, url, path);
-  else if (data) { hideEpisodes(); $('link').value = ''; }
+  if (data?.choose) { if (data.link) $('link').value = data.link; showEpisodes(data.choose, data.link ?? url, path); }
+  else if (data) { hideEpisodes(); $('link').value = data.link ?? url; }
   $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = false; btn.textContent = label;
 };
 $('skip').onclick = async () => {

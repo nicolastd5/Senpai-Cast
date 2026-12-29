@@ -5,7 +5,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, meusPlayerVideo, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes, dailymotionIds, dailymotionConfigUrls, srtToVtt } from './server.mjs';
+import { Auth, applyUpdate, Castor, Enhancer, History, LocalEnhancer, Queue, parseGpu, canStart, jpegs, livePlaylist, queueItem, animefireAnimeId, cacheKeyFor, createApp, ifProject, parseEpisodes, parseLink, sourceFor, wpSite, SiteStore, isDirectVideo, parseDirectLinks, probeSite, resolveLink, topanimesKind, topanimesParseEpisodes, topanimesPlayerFrames, protectorAccess, topanimesPlayerVideos, topanimesLang, isEpisodeLikeUrl, parseDooPlayEpisodes, iframeSrcs, mediaUrlsFromJson, mediaUrlsFromHtml, embedStream, embedStreamFromPage, meusPlayerVideo, playerSourcesFromHtml, playerSourcesFromJson, playerCaptionsFromJson, qualityRank, detectLangs, animesdigitalKind, animesdigitalParseEpisodes, dailymotionIds, dailymotionConfigUrls, srtToVtt, animeLinkFor, canonicalizeLink } from './server.mjs';
 
 const dir = mkdtempSync(path.join(tmpdir(), 'senpaicast-'));
 const file = path.join(dir, 'senha.json');
@@ -337,7 +337,8 @@ test('AnimesOnline: lista, episódio escolhido e link direto de episódio', asyn
   assert.deepEqual(calls.at(-1), ['cast', animeUrl, gv(22), { delivery: 'DELIVERY_SERVE' }]);
 
   assert.equal((await send('/api/cast', { body: { url: ep1 }, cookie })).status, 200);
-  assert.deepEqual(calls.at(-1), ['cast', ep1, gv(22), { delivery: 'DELIVERY_SERVE' }]);
+  // O episódio colado direto vira o anime + episódio: o link guardado é a página da série.
+  assert.deepEqual(calls.at(-1), ['cast', animeUrl, gv(22), { delivery: 'DELIVERY_SERVE' }]);
 });
 
 test('Castor: delivery forçado vai nas preferences', async () => {
@@ -1933,4 +1934,21 @@ test('AnimesDigital: lista item_ep e vídeo do Blogger escondido em base64', asy
   // Nativo: os agentes não cadastram de novo.
   const nat = await probeSite(anime, new SiteStore());
   assert.ok(nat.ok && nat.site === null && nat.report[0].agent === 'native');
+});
+
+test('link de episódio vira link do anime (guarda a série e mantém a lista à mão)', async (t) => {
+  const real = global.fetch;
+  t.after(() => { global.fetch = real; });
+  assert.equal(await animeLinkFor('https://topanimes.org/episodio/black-clover-2-episodio-13/'), 'https://topanimes.org/animes/black-clover-2/');
+  assert.equal(await animeLinkFor('https://animesonlinecc.to/episodio/black-clover-2nd-season-episodio-01'), 'https://animesonlinecc.to/anime/black-clover-2nd-season/');
+  assert.equal(await animeLinkFor('https://topanimes.org/animes/black-clover-2/'), null);
+  // AnimesDigital: a página do episódio traz o link de volta para o anime.
+  const anime = 'https://animesdigital.org/anime/a/22555222255001';
+  const ep = 'https://animesdigital.org/video/a/140241/';
+  global.fetch = async () => htmlRes(`<a href="${anime}"><i class="material-icons">menu</i></a>`);
+  assert.equal(await animeLinkFor(ep), anime);
+  // Só troca quando não veio episódio escolhido pela lista; o episódio colado não se perde.
+  assert.deepEqual(await canonicalizeLink(ep, undefined, null), { link: anime, episode: ep });
+  assert.deepEqual(await canonicalizeLink(anime, ep, null), { link: anime, episode: ep });
+  assert.deepEqual(await canonicalizeLink('https://a.com/v.mp4', undefined, null), { link: 'https://a.com/v.mp4', episode: undefined });
 });

@@ -1407,6 +1407,56 @@ static class Resolvers
         return new { title = PageTitle(html, name), episodes };
     }
 
+    // Link de episódio → página do anime (a que lista os episódios), quando dá
+    // para descobrir: TopAnimes e WordPress pelo próprio endereço, AnimesDigital
+    // pelo link no HTML. Assim o histórico/lastLink guarda a série, não o episódio.
+    public static async Task<string?> AnimeLinkFor(string url)
+    {
+        try
+        {
+            var u = new Uri(url);
+            var origin = u.GetLeftPart(UriPartial.Authority);
+            var path = u.AbsolutePath;
+            if (TopanimesKind(url) == "episode")
+            {
+                var m = Regex.Match(path, @"^/episodio/(.+)-episodio-\d+/?$", RegexOptions.IgnoreCase);
+                if (m.Success) return $"{origin}/animes/{m.Groups[1].Value}/";
+                return await AnimeLinkFromPage(url, new Regex(@"^/animes/[A-Za-z0-9_-]+/?$"));
+            }
+            var wp = WpSite(url);
+            if (wp?.type == "episode")
+            {
+                var m = Regex.Match(path, @"^/episodio/(.+?)-(?:episodio|episode)-\d+/?$", RegexOptions.IgnoreCase);
+                if (m.Success) return $"{origin}/anime/{m.Groups[1].Value}/";
+                return await AnimeLinkFromPage(url, new Regex(@"^/anime/[a-z0-9-]+/?$", RegexOptions.IgnoreCase));
+            }
+            if (AnimesdigitalKind(url) == "episode")
+                return await AnimeLinkFromPage(url, new Regex(@"^/anime/a/[A-Za-z0-9]+/?$", RegexOptions.IgnoreCase));
+            return null;
+        }
+        catch { return null; }
+    }
+
+    static async Task<string?> AnimeLinkFromPage(string url, Regex pathPattern)
+    {
+        try
+        {
+            var html = await FetchString(url, null, 15_000);
+            var baseUri = new Uri(url);
+            var baseHost = SiteStore.NormalHost(baseUri.Host);
+            foreach (Match m in Regex.Matches(html, @"href=[""']([^""']+)[""']", RegexOptions.IgnoreCase))
+            {
+                string abs;
+                try { abs = new Uri(baseUri, WebUtility.HtmlDecode(m.Groups[1].Value)).AbsoluteUri; } catch { continue; }
+                var au = new Uri(abs);
+                if (SiteStore.NormalHost(au.Host) != baseHost || !pathPattern.IsMatch(au.AbsolutePath)) continue;
+                return abs;
+            }
+        }
+        catch { }
+        return null;
+    }
+
     // ---------- resolveLink ----------
     public static async Task<Resolved> ResolveLink(string link, string? episode, string? audio, Action<string>? progress = null)
     {

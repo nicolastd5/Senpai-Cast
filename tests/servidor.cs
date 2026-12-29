@@ -358,6 +358,9 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     var tapProt = """<div id="tap-episode-player"><div class="tap-episode-servers"><button type="button" class="tap-open" data-num="1">Zuplay</button><button type="button" class="tap-open" data-num="2">Vidstreaming</button></div></div><script>(function(){let d=new URLSearchParams({action:"tap_secure_issue",episode:"722881",num:selected.dataset.num,nonce:"40344ecaad"});fetch("https://topanimes.org/wp-admin/admin-ajax.php",{method:"POST",body:d});})();</script>""";
     var tapAccess = Resolvers.ProtectorAccess(tapProt, "https://topanimes.org/episodio/x/");
     Check(tapAccess != null && tapAccess.Value.episode == "722881" && tapAccess.Value.nonce == "40344ecaad" && tapAccess.Value.nums.SequenceEqual(new[] { "1", "2" }) && tapAccess.Value.ajaxUrl == "https://topanimes.org/wp-admin/admin-ajax.php" && Resolvers.ProtectorAccess("<html></html>", "https://topanimes.org/episodio/x/") == null, "TopAnimes lê id, nonce, servidores e admin-ajax do protetor");
+    Check(await Resolvers.AnimeLinkFor("https://topanimes.org/episodio/black-clover-2-episodio-13/") == "https://topanimes.org/animes/black-clover-2/"
+        && await Resolvers.AnimeLinkFor("https://animesonlinecc.to/episodio/black-clover-2nd-season-episodio-01") == "https://animesonlinecc.to/anime/black-clover-2nd-season/"
+        && await Resolvers.AnimeLinkFor("https://topanimes.org/animes/black-clover-2/") == null, "link de episódio vira link do anime (TopAnimes e WordPress)");
     var tapChoose = await Resolvers.TopanimesEpisodes(Api + "/ta/anime/x/");
     Check(JsonSerializer.Serialize(tapChoose).Contains("teste-episodio-1"), "TopAnimes lista episódios da página do anime");
     var tapStream = await Resolvers.TopanimesStream(Api + "/ta/episodio/teste-episodio-1/");
