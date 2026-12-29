@@ -24,7 +24,8 @@ sealed class MidiForm : Form
     static readonly string AdBlockFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "adblock.txt");
 
     readonly ContextMenuStrip _menu;
-    CoreWebView2Environment? _env;
+    Task<CoreWebView2Environment>? _envTask;
+    Task<bool>? _browseInit;
     bool _browseReady;
     string _pageUrl = "";
 
@@ -91,13 +92,15 @@ sealed class MidiForm : Form
         return b;
     }
 
+    // Um único ambiente para as duas WebViews (mesmo user data folder não pode ser criado em paralelo).
+    Task<CoreWebView2Environment> EnvAsync() => _envTask ??= CoreWebView2Environment.CreateAsync(
+        null, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "WebView2"));
+
     async Task InitAsync()
     {
         try
         {
-            var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "WebView2");
-            _env = await CoreWebView2Environment.CreateAsync(null, userData);
-            await _web.EnsureCoreWebView2Async(_env);
+            await _web.EnsureCoreWebView2Async(await EnvAsync());
             var s = _web.CoreWebView2.Settings;
             s.AreDefaultContextMenusEnabled = false;
             s.AreDevToolsEnabled = false;
@@ -131,7 +134,7 @@ sealed class MidiForm : Form
     // ---- Painel "Navegar" (navegador embutido com adblock) ----
     void LayoutBar()
     {
-        if (!_bar.Visible && _bar.ClientSize.Width <= 0) return;
+        if (_bar.ClientSize.Width <= 0) return;
         int x = _bar.ClientSize.Width - 8, h = 30, y = (_bar.Height - h) / 2;
         void Right(Control c, int w, int padTop = 0)
         {
@@ -186,14 +189,18 @@ sealed class MidiForm : Form
     async Task<bool> EnsureBrowseAsync()
     {
         if (_browseReady && _browse.CoreWebView2 != null) return true;
+        if (_browseInit != null) return await _browseInit;
+        var t = InitBrowseAsync();
+        _browseInit = t;
+        try { return await t; }
+        finally { if (!_browseReady) _browseInit = null; } // falhou: tenta de novo no próximo clique
+    }
+
+    async Task<bool> InitBrowseAsync()
+    {
         try
         {
-            if (_env == null)
-            {
-                var userData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SenpaiCast", "WebView2");
-                _env = await CoreWebView2Environment.CreateAsync(null, userData);
-            }
-            await _browse.EnsureCoreWebView2Async(_env);
+            await _browse.EnsureCoreWebView2Async(await EnvAsync());
             var cw = _browse.CoreWebView2 ?? throw new InvalidOperationException("WebView2 indisponível.");
             var s = cw.Settings;
             s.AreDefaultContextMenusEnabled = false;
@@ -246,7 +253,7 @@ sealed class MidiForm : Form
         {
             var filter = AdBlock.Current;
             if (!filter.IsBlocked(e.Request.Uri, _pageUrl, ContextType(e.ResourceContext))) return;
-            e.Response = _env!.CreateWebResourceResponse(new MemoryStream(), 403, "Blocked", "Content-Type: text/plain");
+            e.Response = _browse.CoreWebView2!.Environment.CreateWebResourceResponse(new MemoryStream(), 403, "Blocked", "Content-Type: text/plain");
         }
         catch { }
     }
@@ -348,8 +355,8 @@ sealed class MidiForm : Form
     async void UseCurrentLink()
     {
         var url = _browse.CoreWebView2?.Source ?? "";
-        var ok = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase);
-        if (!ok || url.StartsWith("http://localhost:8090", StringComparison.OrdinalIgnoreCase)) return;
+        if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return;
+        if (url.StartsWith("http://localhost:8090", StringComparison.OrdinalIgnoreCase)) { ShowNote("Abra a página de um anime ou episódio primeiro"); return; }
         CloseBrowse();
         try { await _web.CoreWebView2.ExecuteScriptAsync($"window.senpaiUseLink && window.senpaiUseLink({JsonSerializer.Serialize(url)})"); } catch { }
     }
