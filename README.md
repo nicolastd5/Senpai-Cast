@@ -1,5 +1,7 @@
 # Senpai Cast
 
+**Português** | [English](README.en.md)
+
 Cole o link de um episódio no PC e assista na TV. O celular vira o controle remoto e, se você quiser, a placa de vídeo melhora a imagem com [Anime4K](https://github.com/bloc97/Anime4K) antes de enviar.
 
 Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
@@ -11,13 +13,17 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 - **Passa na TV a partir de um link.** Aceita links diretos de vídeo e páginas com player. Sites novos são avaliados por agentes (lista de episódios, links diretos e players em iframe — JSON ou jwplayer, com as legendas em vários idiomas quando houver — testando um a um até o vídeo abrir): se der para listar e tocar os episódios, entram sozinhos na lista de suportados (seção “Sites suportados”, também avaliável na hora). Em outras páginas, o Castor tenta achar o vídeo sozinho.
 - **Melhora a imagem.** Você escolhe a qualidade (720p a 4K, ou até 1080p na TV) e o método: **Anime4K**, rápido e fiel ao desenho, ou **Real-ESRGAN**, que limpa muito mais a imagem e leva de 45 minutos a 3 horas por episódio numa RTX 2060.
 - **Começa antes de terminar.** Com o Anime4K, o episódio abre depois de uma pequena folga e o resto é melhorado enquanto você assiste.
+- **Mostra o que está acontecendo.** Da busca do episódio ao envio para a TV, cada passo aparece na tela na hora, e a melhoria mostra a porcentagem e quanto tempo falta.
+- **Acompanha a TV.** Pausou pelo controle da própria TV? O aplicativo mostra a pausa e a posição certa. Se o Castor cair no meio, ele é reaberto sozinho.
 - **Assiste no próprio PC.** No aplicativo, **Assistir no PC** melhora o episódio do site e abre no player, sem usar a TV. O player tem tela cheia de verdade, que cobre até a barra do Windows.
 - **Prepara o próximo episódio.** A fila processa o seguinte enquanto o atual passa e avança sozinha.
 - **Escolhe dublado ou legendado**, quando o episódio tem os dois.
 - **Grava a legenda no vídeo.** Legendas embutidas em MKV aparecem em qualquer TV.
 - **Melhora vídeos que já estão no PC.** Salva uma cópia em 1080p, 1440p ou 4K na pasta `melhorados`, ao lado do original.
 - **Compara antes e depois.** O player do aplicativo mostra o original e o melhorado lado a lado, sincronizados.
-- **Lembra o que você viu.** O histórico repete um episódio com um toque, e os já melhorados tocam na hora.
+- **Lembra o que você viu.** O histórico repete um episódio com um toque, e os já melhorados tocam na hora. O link do anime fica salvo no campo, e a lista de episódios marca os já vistos e o último.
+- **Cabe bem no celular.** Lá, a tela vira abas (Na TV, Fila, Assistidos e Mais), com as opções recolhidas.
+- **Fala português e inglês.** Começa no idioma do aparelho, e dá para trocar no topo da página (no celular, em **Mais**). Cada aparelho guarda o seu, e as janelas do aplicativo acompanham a página do PC.
 - **Navega pelos sites no próprio aplicativo.** O botão **Navegar** abre um navegador dentro da janela com bloqueador de anúncios: listas de hosts, EasyList e AdGuard (baixadas e guardadas no PC, atualizadas a cada 7 dias), popups e redirects de anúncio bloqueados, overlays escondidos e a rolagem presa por anúncio destravada. O bloqueio pode ser desligado na própria barra (fica salvo). Achou o anime ou o episódio? **Usar este link** manda o endereço para o Senpai Cast como se você tivesse colado.
 
 ## Do que você precisa

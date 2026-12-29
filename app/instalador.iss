@@ -16,11 +16,14 @@ AppMutex=SenpaiCast.SingleInstance
 SetupIconFile=app.ico
 UninstallDisplayIcon={app}\dist\SenpaiCast.exe
 WizardStyle=modern
+ShowLanguageDialog=auto
 SolidCompression=yes
 OutputDir=..
 OutputBaseFilename=SenpaiCast-Setup
 
 [Languages]
+; Escolhe pelo idioma do Windows; se não for nenhum dos dois, pergunta.
+Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]

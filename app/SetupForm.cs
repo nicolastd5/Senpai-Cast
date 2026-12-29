@@ -9,14 +9,14 @@ sealed class SetupForm : Form
     readonly Func<bool> _readyCheck;
     readonly ListView _list = new() { View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.None, Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 23, 31), ForeColor = Color.FromArgb(238, 242, 246), BorderStyle = BorderStyle.None };
     readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 23, 31), ForeColor = Color.FromArgb(147, 161, 176), BorderStyle = BorderStyle.FixedSingle, Font = new Font("Consolas", 9.5f) };
-    readonly Button _install = new() { Text = "⬇ Instalar automaticamente", AutoSize = true };
-    readonly Button _recheck = new() { Text = "Verificar novamente", AutoSize = true };
-    readonly Button _start = new() { Text = "▶ Iniciar Senpai Cast", AutoSize = true };
+    readonly Button _install = new() { Text = L.T("⬇ Instalar automaticamente", "⬇ Install automatically"), AutoSize = true };
+    readonly Button _recheck = new() { Text = L.T("Verificar novamente", "Check again"), AutoSize = true };
+    readonly Button _start = new() { Text = L.T("▶ Iniciar Senpai Cast", "▶ Start Senpai Cast"), AutoSize = true };
 
     public SetupForm(Setup setup, Action onReady, Func<bool>? readyCheck = null)
     {
         _setup = setup; _onReady = onReady; _readyCheck = readyCheck ?? (() => setup.Ready);
-        Text = "Senpai Cast — Dependências";
+        Text = L.T("Senpai Cast — Dependências", "Senpai Cast — Dependencies");
         ClientSize = new Size(640, 560);
         MinimumSize = new Size(560, 460);
         StartPosition = FormStartPosition.CenterScreen;
@@ -25,7 +25,7 @@ sealed class SetupForm : Form
         Font = new Font("Segoe UI", 10f);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        _list.Columns.Add("Dependência", 220);
+        _list.Columns.Add(L.T("Dependência", "Dependency"), 220);
         _list.Columns.Add("Status", 360);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Padding = new Padding(0, 12, 0, 0) };
@@ -39,7 +39,7 @@ sealed class SetupForm : Form
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 64));
-        var title = new Label { Text = "O Senpai Cast precisa de alguns componentes. Tudo é instalado dentro da pasta do projeto (portátil), sem mexer no sistema.", Dock = DockStyle.Fill, ForeColor = Color.FromArgb(147, 161, 176), AutoEllipsis = true };
+        var title = new Label { Text = L.T("O Senpai Cast precisa de alguns componentes. Tudo é instalado dentro da pasta do projeto (portátil), sem mexer no sistema.", "Senpai Cast needs a few components. Everything is installed inside the program folder (portable), without touching the system."), Dock = DockStyle.Fill, ForeColor = Color.FromArgb(147, 161, 176), AutoEllipsis = true };
         layout.Controls.Add(title, 0, 0);
         layout.Controls.Add(_list, 0, 1);
         layout.Controls.Add(_log, 0, 2);
@@ -50,7 +50,7 @@ sealed class SetupForm : Form
         _recheck.Click += (_, _) => RefreshList();
         _start.Click += (_, _) => { _onReady(); Close(); };
         RefreshList();
-        _log.AppendText("Pronto para verificar. Clique em “Instalar automaticamente” para baixar o que falta.\r\n");
+        _log.AppendText(L.T("Pronto para verificar. Clique em “Instalar automaticamente” para baixar o que falta.\r\n", "Ready to check. Click “Install automatically” to download what is missing.\r\n"));
     }
 
     void StyleButton(Button b, bool primary)
@@ -83,10 +83,10 @@ sealed class SetupForm : Form
     void RefreshList()
     {
         _list.Items.Clear();
-        AddRow("Node.js", _setup.HasNode, _setup.HasNode ? "instalado" : "necessário — roda o servidor");
-        AddRow("ffmpeg + Vulkan/libplacebo", _setup.HasFfmpeg, _setup.HasFfmpeg ? "instalado" : "necessário — melhoria Anime4K");
-        AddRow("Castor", _setup.HasCastor, _setup.HasCastor ? "instalado" : "necessário — envia para a TV");
-        AddRow("git (opcional)", _setup.HasGit, _setup.HasGit ? "instalado" : "ausente — só afeta a auto-restauração");
+        AddRow("Node.js", _setup.HasNode, _setup.HasNode ? L.T("instalado", "installed") : L.T("necessário — roda o servidor", "required — runs the server"));
+        AddRow("ffmpeg + Vulkan/libplacebo", _setup.HasFfmpeg, _setup.HasFfmpeg ? L.T("instalado", "installed") : L.T("necessário — melhoria Anime4K", "required — Anime4K upscaling"));
+        AddRow("Castor", _setup.HasCastor, _setup.HasCastor ? L.T("instalado", "installed") : L.T("necessário — envia para a TV", "required — sends to the TV"));
+        AddRow(L.T("git (opcional)", "git (optional)"), _setup.HasGit, _setup.HasGit ? L.T("instalado", "installed") : L.T("ausente — só afeta a auto-restauração", "missing — only affects self-repair"));
         _start.Enabled = _readyCheck();
         _install.Enabled = !_readyCheck();
     }
@@ -98,11 +98,11 @@ sealed class SetupForm : Form
         try
         {
             await _setup.InstallAsync(prog);
-            _log.AppendText("\r\nTudo pronto! Clique em “Iniciar Senpai Cast”.\r\n");
+            _log.AppendText(L.T("\r\nTudo pronto! Clique em “Iniciar Senpai Cast”.\r\n", "\r\nAll set! Click “Start Senpai Cast”.\r\n"));
         }
         catch (Exception e)
         {
-            _log.AppendText("\r\nERRO: " + e.Message + "\r\n");
+            _log.AppendText(L.T("\r\nERRO: ", "\r\nERROR: ") + e.Message + "\r\n");
         }
         RefreshList();
         _recheck.Enabled = true;

@@ -43,12 +43,12 @@ sealed class Setup
     public async Task InstallAsync(IProgress<string> log, CancellationToken ct = default)
     {
         Directory.CreateDirectory(ToolsDir);
-        if (!HasNode) { log.Report("Baixando Node.js portátil (~30 MB)…"); await InstallNode(ct); log.Report("✔ Node.js pronto em tools/node."); }
-        else log.Report("✔ Node.js já disponível.");
-        if (!HasFfmpeg) { log.Report("Baixando ffmpeg com Vulkan/libplacebo (~200 MB)…"); await InstallFfmpeg(ct); log.Report("✔ ffmpeg pronto em tools/ffmpeg."); }
-        else log.Report("✔ ffmpeg já disponível.");
-        if (!HasCastor) { log.Report("Instalando o Castor (npm install)…"); await NpmInstall(ct, log); log.Report("✔ Castor pronto."); }
-        else log.Report("✔ Castor já instalado.");
+        if (!HasNode) { log.Report(L.T("Baixando Node.js portátil (~30 MB)…", "Downloading portable Node.js (~30 MB)…")); await InstallNode(ct); log.Report(L.T("✔ Node.js pronto em tools/node.", "✔ Node.js ready in tools/node.")); }
+        else log.Report(L.T("✔ Node.js já disponível.", "✔ Node.js already available."));
+        if (!HasFfmpeg) { log.Report(L.T("Baixando ffmpeg com Vulkan/libplacebo (~200 MB)…", "Downloading ffmpeg with Vulkan/libplacebo (~200 MB)…")); await InstallFfmpeg(ct); log.Report(L.T("✔ ffmpeg pronto em tools/ffmpeg.", "✔ ffmpeg ready in tools/ffmpeg.")); }
+        else log.Report(L.T("✔ ffmpeg já disponível.", "✔ ffmpeg already available."));
+        if (!HasCastor) { log.Report(L.T("Instalando o Castor (npm install)…", "Installing Castor (npm install)…")); await NpmInstall(ct, log); log.Report(L.T("✔ Castor pronto.", "✔ Castor ready.")); }
+        else log.Report(L.T("✔ Castor já instalado.", "✔ Castor already installed."));
     }
 
     async Task Download(string url, string dest, CancellationToken ct)
@@ -93,7 +93,7 @@ sealed class Setup
     public async Task NpmInstall(CancellationToken ct, IProgress<string> log)
     {
         // Caminho completo: chamado só pelo nome, o npm.cmd procura a si mesmo na pasta do app.
-        var npm = File.Exists(NpmCmd) ? NpmCmd : Which("npm.cmd") ?? throw new Exception("Não encontrei o npm. Reinstale o Node.js e tente de novo.");
+        var npm = File.Exists(NpmCmd) ? NpmCmd : Which("npm.cmd") ?? throw new Exception(L.T("Não encontrei o npm. Reinstale o Node.js e tente de novo.", "Could not find npm. Reinstall Node.js and try again."));
         var psi = new ProcessStartInfo
         {
             FileName = npm, Arguments = "install", WorkingDirectory = Root,
@@ -101,11 +101,11 @@ sealed class Setup
             RedirectStandardOutput = true, RedirectStandardError = true,
         };
         psi.EnvironmentVariables["PATH"] = NodeDir + ";" + FfmpegDir + ";" + Environment.GetEnvironmentVariable("PATH");
-        using var p = Process.Start(psi) ?? throw new Exception("Não consegui iniciar o npm.");
+        using var p = Process.Start(psi) ?? throw new Exception(L.T("Não consegui iniciar o npm.", "Could not start npm."));
         p.OutputDataReceived += (_, e) => { if (e.Data != null) log.Report(e.Data); };
         p.ErrorDataReceived += (_, e) => { if (e.Data != null) log.Report(e.Data); };
         p.BeginOutputReadLine(); p.BeginErrorReadLine();
         await p.WaitForExitAsync(ct);
-        if (p.ExitCode != 0) throw new Exception($"npm install falhou (código {p.ExitCode}).");
+        if (p.ExitCode != 0) throw new Exception(L.T($"npm install falhou (código {p.ExitCode}).", $"npm install failed (code {p.ExitCode})."));
     }
 }

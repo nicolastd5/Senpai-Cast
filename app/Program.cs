@@ -22,7 +22,7 @@ static class Program
         using var mutex = new Mutex(true, "SenpaiCast.SingleInstance", out bool createdNew);
         if (!createdNew)
         {
-            MessageBox.Show("O Senpai Cast já está aberto — procure o ícone na bandeja, perto do relógio.", "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(L.T("O Senpai Cast já está aberto — procure o ícone na bandeja, perto do relógio.", "Senpai Cast is already open — look for its icon in the tray, near the clock."), "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         // Baixada antes, mas o PC desligou sem passar pelo Sair: troca agora.

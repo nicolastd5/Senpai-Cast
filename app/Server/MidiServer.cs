@@ -151,7 +151,7 @@ sealed class MidiServer
         app.MapGet("/browse", (HttpContext ctx) =>
         {
             ctx.Response.Headers.CacheControl = "no-store";
-            return Results.Content(BrowseHome.Html(_sites.PublicList()), "text/html; charset=utf-8");
+            return Results.Content(BrowseHome.Html(_sites.PublicList(), ctx.Request.Query["lang"] == "en"), "text/html; charset=utf-8");
         });
         app.MapGet("/hls/{id}/{name}", async (string id, string name, HttpContext ctx) =>
         {

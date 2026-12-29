@@ -2042,3 +2042,51 @@ test('link de episódio vira link do anime (guarda a série e mantém a lista à
   assert.deepEqual(await canonicalizeLink(anime, ep, null), { link: anime, episode: ep });
   assert.deepEqual(await canonicalizeLink('https://a.com/v.mp4', undefined, null), { link: 'https://a.com/v.mp4', episode: undefined });
 });
+
+// ---------- Idiomas ----------
+const PAGE_HTML = readFileSync(new URL('./index.html', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const [, I18N] = /<script id="i18n">([\s\S]*?)<\/script>/.exec(PAGE_HTML);
+const i18n = (lang) => new Function('localStorage', 'navigator', 'document', `${I18N}; return { EN, t, tr, lang };`)(
+  { getItem: () => lang }, { language: 'en-US' }, { documentElement: {}, body: { querySelectorAll: () => [] } });
+
+test('idiomas: t e tr preenchem, reconhecem o formato e não mexem no português', () => {
+  const en = i18n('en'), pt = i18n('pt');
+  assert.equal(i18n(null).lang, 'en'); // sem escolha, vale o idioma do aparelho
+  assert.equal(en.t('Temporada {}', 2), 'Season 2');
+  assert.equal(pt.t('Temporada {}', 2), 'Temporada 2');
+  assert.equal(en.tr('O Blogger recusou o pedido (403). Tente de novo.'), 'Blogger refused the request (403). Try again.');
+  assert.equal(en.tr('Não deu para passar “Fim $& {}”. Não achei a TV na rede. Ligue a TV e tente de novo.'), 'Could not play “Fim $& {}”. Could not find the TV on the network. Turn it on and try again.');
+  assert.equal(pt.tr('Senha incorreta.'), 'Senha incorreta.');
+  assert.equal(en.tr('constructor'), 'constructor');
+  assert.equal(en.tr(undefined), undefined);
+  for (const [k, v] of Object.entries(en.EN)) assert.equal(v.split('{}').length, k.split('{}').length, k);
+});
+
+test('idiomas: todo texto da página e dos dois servidores tem tradução', () => {
+  const { EN, tr } = i18n('en');
+  const missing = [];
+  const same = /^(Senpai Cast|http:.*|\d+p|4K|[−+]30 s|Anime4K|Real-ESRGAN)$/;
+  const body = PAGE_HTML.slice(PAGE_HTML.indexOf('<body>')).replace(/<script[\s\S]*?<\/script>/g, '');
+  const texts = [...body.matchAll(/>([^<]+)</g), ...body.matchAll(/ (?:title|aria-label|placeholder)="([^"]*)"/g)].map((m) => m[1].trim());
+  const code = PAGE_HTML.slice(PAGE_HTML.indexOf('</script>', PAGE_HTML.indexOf('id="i18n"')));
+  texts.push(...[...code.matchAll(/\bt\('([^']*)'/g)].map((m) => m[1]));
+  for (const s of texts) if (s && !same.test(s) && !Object.hasOwn(EN, s)) missing.push(s);
+  // Servidores: o que vai dentro de erros, andamento e relatório dos agentes.
+  const strings = (src, before, quotes) => [...src.matchAll(new RegExp(`(?:${before})(${quotes})((?:\\\\.|(?!\\1).)+)\\1`, 'g'))].map((m) => m[2].replace(/\$?\{(?:[^{}]|\{[^{}]*\})*\}/g, '7'));
+  const node = readFileSync(new URL('./server.mjs', import.meta.url), 'utf8');
+  const messages = strings(node, "new (?:Http)?Error\\((?:\\d+, )?|progress\\?\\.\\(|step\\(|act\\.set\\(|return (?=['`][A-ZÀ-Ú][^'`]* )|error: |error = |detail: |[?:] (?=')", "['`]");
+  const dir = new URL('./app/Server/', import.meta.url);
+  for (const f of readdirSync(dir)) messages.push(...strings(readFileSync(new URL(f, dir), 'utf8'), 'Exception\\(\\$?|HttpErr\\(\\d+, \\$?|Invoke\\(\\$?|Set\\(|Step\\(\\$?|error = |Error = |Detail = \\$?|[?:] (?=")', '"'));
+  const portuguese = messages.filter((s) => /[À-ú]|^[A-Z][^ ]* .*[.…]$/.test(s) && !/[\\<]|\{|^7 7;|^(episódios|links de vídeo| · rápido)$/.test(s)); // pedaços de frases montadas: conferidas inteiras abaixo
+  assert.ok(portuguese.length > 120, `só ${portuguese.length} mensagens encontradas`);
+  portuguese.push('Conferindo o vídeo em 1080p…', 'Conferindo o vídeo…', ...['1 episódio', '3 episódios'].flatMap((n) => [`${n}; o vídeo do 1º abre direto.`, `${n}; o vídeo abre direto (HLS/MP4).`]), '1 link de vídeo; o primeiro abre direto.', '3 links de vídeo; o primeiro abre direto.');
+  for (const s of portuguese) if (tr(s) === s) missing.push(s);
+  assert.deepEqual([...new Set(missing)], []);
+});
+
+test('idiomas: a página inicial do navegador embutido sai em inglês com ?lang=en', async () => {
+  const pt = (await send('/browse')).body, en = (await send('/browse?lang=en')).body;
+  assert.match(pt, /lang="pt-BR"[\s\S]*Usar este link/);
+  assert.match(en, /lang="en"[\s\S]*Browse the sites[\s\S]*Use this link/);
+  assert.doesNotMatch(en, /Navegar|Abra um site/);
+});

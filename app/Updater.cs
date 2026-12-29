@@ -52,10 +52,10 @@ public sealed class Updater
             await body.CopyToAsync(file);
         using (var file = File.OpenRead(zip))
             if ("sha256:" + Convert.ToHexStringLower(await SHA256.HashDataAsync(file)) != asset.GetProperty("digest").GetString())
-                throw new InvalidDataException("O arquivo baixado não confere com o publicado.");
+                throw new InvalidDataException(L.T("O arquivo baixado não confere com o publicado.", "The downloaded file does not match the published one."));
         await Task.Run(() => ZipFile.ExtractToDirectory(zip, _new));
         File.Delete(zip);
-        if (!File.Exists(Path.Combine(_new, "dist", "SenpaiCast.exe"))) throw new InvalidDataException("O pacote da atualização está incompleto.");
+        if (!File.Exists(Path.Combine(_new, "dist", "SenpaiCast.exe"))) throw new InvalidDataException(L.T("O pacote da atualização está incompleto.", "The update package is incomplete."));
         File.WriteAllText(_mark, latest.ToString());
         return latest;
     }

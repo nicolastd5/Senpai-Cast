@@ -545,6 +545,7 @@ Check(local.Jobs[^2].OutPath.EndsWith("ep.mkv.mp4") && local.Jobs[^1].OutPath.En
     Check(ad.CssFor("whitelisted.example") == null, "adblock: página liberada não recebe CSS");
     var adFallback = AdBlock.Fallback();
     Check(adFallback.IsBlocked("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js", "https://meusanimes.blog/", "script") && !adFallback.IsBlocked("https://meusanimes.blog/e/x/", "https://meusanimes.blog/", "document"), "adblock: lista mínima embutida já bloqueia o básico e não o site");
+    Check(BrowseHome.Html(Array.Empty<object>()).Contains("Usar este link") && BrowseHome.Html(Array.Empty<object>(), en: true) is var enHome && enHome.Contains("Use this link") && !enHome.Contains("Navegar"), "página do navegador embutido em português e em inglês");
     Check(AdBlock.CleanScript.Contains("getComputedStyle") && AdBlock.CleanScript.Contains("beforeunload"), "adblock: script cosmético anti-overlay/popunder presente");
 
     // Catálogo pré-aprovado: entra na loja e removido não ressuscita.

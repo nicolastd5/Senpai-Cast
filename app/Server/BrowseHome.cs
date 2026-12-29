@@ -8,7 +8,7 @@ namespace SenpaiCast.Server;
 // É servida em /browse e não precisa de senha (não expõe nada além dos hosts).
 static class BrowseHome
 {
-    public static string Html(object sites)
+    public static string Html(object sites, bool en = false)
     {
         var cards = new StringBuilder();
         var arr = JsonSerializer.SerializeToElement(sites);
@@ -26,9 +26,12 @@ static class BrowseHome
                 cards.Append($"<a href=\"https://{WebUtility.HtmlEncode(host)}/\"><strong>{WebUtility.HtmlEncode(name)}</strong><span>{WebUtility.HtmlEncode(sub)}</span></a>\n");
             }
         }
-        return Template.Replace("<!--cards-->", cards.ToString());
+        var page = en ? Template.Replace("lang=\"pt-BR\"", "lang=\"en\"").Replace("Navegar nos sites", "Browse the sites") : Template;
+        return page.Replace("<!--hint-->", en ? HintEn : Hint).Replace("<!--cards-->", cards.ToString());
     }
 
+    const string Hint = "Abra um site, ache o anime e, na página do episódio, clique em <strong>Usar este link</strong> na barra de cima. O Senpai Cast reconhece o link e continua dali. Para um site novo, digite o endereço na barra de cima.";
+    const string HintEn = "Open a site, find the anime and, on the episode page, click <strong>Use this link</strong> in the bar above. Senpai Cast recognizes the link and takes it from there. For a new site, type the address in the bar above.";
     const string Template = """
 <!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sites — Senpai Cast</title>
@@ -46,7 +49,7 @@ a span{font-size:12px;color:#93a1b5}
 </style></head>
 <body>
 <h1>Navegar nos sites</h1>
-<p class="hint">Abra um site, ache o anime e, na página do episódio, clique em <strong>Usar este link</strong> na barra de cima. O Senpai Cast reconhece o link e continua dali. Para um site novo, digite o endereço na barra de cima.</p>
+<p class="hint"><!--hint--></p>
 <div class="grid">
 <!--cards--></div>
 </body></html>

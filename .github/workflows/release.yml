@@ -26,7 +26,7 @@ jobs:
       - run: dotnet run tests/updater.cs
       - run: dotnet run tests/servidor.cs
       - run: dotnet publish app/SenpaiCast.csproj -c Release -r win-x64 --self-contained true -p:Version=${GITHUB_REF_NAME#v} -o pacote/dist
-      - run: cp -r index.html qrcode.js server.mjs config.yaml package.json package-lock.json anime4k LICENSE README.md pacote/
+      - run: cp -r index.html qrcode.js server.mjs config.yaml package.json package-lock.json anime4k LICENSE README.md README.en.md pacote/
       - run: Compress-Archive -Path pacote/* -DestinationPath SenpaiCast-win-x64.zip
         shell: pwsh
       - run: '& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersao=$($env:GITHUB_REF_NAME.TrimStart("v"))" app\instalador.iss'

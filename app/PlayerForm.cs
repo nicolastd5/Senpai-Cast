@@ -22,7 +22,7 @@ sealed class PlayerForm : Form
     readonly List<Label> _labels = new();
     readonly TableLayoutPanel _video = new() { ColumnCount = 2, RowCount = 1, BackColor = Color.Black };
     readonly TableLayoutPanel _bar = new() { RowCount = 1, Height = BarHeight, Padding = new Padding(10, 12, 10, 12), BackColor = Bg };
-    readonly Slider _seek = new() { Dock = DockStyle.Fill, AccessibleName = "Posição do vídeo" };
+    readonly Slider _seek = new() { Dock = DockStyle.Fill, AccessibleName = L.T("Posição do vídeo", "Video position") };
     readonly Slider _vol = new() { Dock = DockStyle.Fill, Value = 0.8, AccessibleName = "Volume" };
     readonly Label _time = new() { AutoSize = true, Anchor = AnchorStyles.None, ForeColor = Dim, Font = new Font("Segoe UI", 9.5f), Text = "0:00 / 0:00", Margin = new Padding(8, 0, 8, 0) };
     readonly Button _play, _mute, _ab, _full;
@@ -43,7 +43,7 @@ sealed class PlayerForm : Form
     public PlayerForm((string path, string label)[] files)
     {
         _compare = files.Length >= 2;
-        Text = _compare ? "Comparar qualidade - Senpai Cast" : $"{files[0].label} - Senpai Cast";
+        Text = _compare ? L.T("Comparar qualidade - Senpai Cast", "Compare quality - Senpai Cast") : $"{files[0].label} - Senpai Cast";
         ClientSize = new Size(_compare ? 1280 : 1060, _compare ? 720 : 660);
         MinimumSize = new Size(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
@@ -82,13 +82,13 @@ sealed class PlayerForm : Form
         }
         _video.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        _play = Btn(PauseIcon, "Pausar (espaço)", TogglePlay);
-        var back = Btn("−10 s", "Voltar 10 segundos (seta para a esquerda)", () => Jump(-10), 64);
-        var next = Btn("+10 s", "Avançar 10 segundos (seta para a direita)", () => Jump(10), 64);
-        _mute = Btn(VolIcon, "Sem som (M)", ToggleMute);
-        _ab = Btn("A/B", "Alternar entre os dois e só um (A)", ToggleAb, 64);
+        _play = Btn(PauseIcon, L.T("Pausar (espaço)", "Pause (space)"), TogglePlay);
+        var back = Btn("−10 s", L.T("Voltar 10 segundos (seta para a esquerda)", "Back 10 seconds (left arrow)"), () => Jump(-10), 64);
+        var next = Btn("+10 s", L.T("Avançar 10 segundos (seta para a direita)", "Forward 10 seconds (right arrow)"), () => Jump(10), 64);
+        _mute = Btn(VolIcon, L.T("Sem som (M)", "Mute (M)"), ToggleMute);
+        _ab = Btn("A/B", L.T("Alternar entre os dois e só um (A)", "Switch between both and just one (A)"), ToggleAb, 64);
         foreach (var b in new[] { back, next, _ab }) b.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
-        _full = Btn(FullIcon, "Tela cheia (F ou dois cliques)", ToggleFullscreen);
+        _full = Btn(FullIcon, L.T("Tela cheia (F ou dois cliques)", "Full screen (F or double click)"), ToggleFullscreen);
         _ab.Visible = _compare;
 
         void Add(Control c, SizeType type = SizeType.AutoSize, float size = 0) { _bar.ColumnStyles.Add(new ColumnStyle(type, size)); _bar.Controls.Add(c, _bar.ColumnCount++, 0); }
@@ -150,7 +150,7 @@ sealed class PlayerForm : Form
             _cells[i].Visible = _abState == 0 || _abState == i + 1;
             _video.ColumnStyles.Add(_cells[i].Visible ? new ColumnStyle(SizeType.Percent, 100) : new ColumnStyle(SizeType.Absolute, 0));
         }
-        _ab.Text = _abState switch { 1 => "Só A", 2 => "Só B", _ => "A/B" };
+        _ab.Text = _abState switch { 1 => L.T("Só A", "A only"), 2 => L.T("Só B", "B only"), _ => "A/B" };
     }
 
     void ToggleAb() { _abState = (_abState + 1) % 3; ApplyLayout(); }
@@ -199,7 +199,7 @@ sealed class PlayerForm : Form
         if (len > 0) _seek.Value = (double)cur / len;
         _seek.Loaded = _ready is { } r && len > 0 ? Math.Min(1, r * 1000 / len) : 1;
         if (mp.State is VLCState.Ended or VLCState.Error) _playing = false;
-        _time.Text = mp.State == VLCState.Error ? "Não consegui abrir o vídeo" : len <= 0 ? "Abrindo…" : $"{Fmt(cur)} / {Fmt(len)}";
+        _time.Text = mp.State == VLCState.Error ? L.T("Não consegui abrir o vídeo", "Could not open the video") : len <= 0 ? L.T("Abrindo…", "Opening…") : $"{Fmt(cur)} / {Fmt(len)}";
         _play.Text = _playing ? PauseIcon : PlayIcon;
         if (_ready != null && !_asking) _ = AskReady();
         HideWhenIdle();

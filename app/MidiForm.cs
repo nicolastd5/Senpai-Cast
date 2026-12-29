@@ -39,15 +39,15 @@ sealed class MidiForm : Form
         BackColor = Color.FromArgb(16, 21, 28);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        _back = BarButton("←", "Voltar");
-        _fwd = BarButton("→", "Avançar");
-        _reload = BarButton("⟳", "Recarregar");
-        _go = BarButton("Ir", "Abrir o endereço");
-        _use = BarButton("Usar este link", "Mandar o endereço atual para o Senpai Cast");
-        _close = BarButton("Fechar", "Voltar para o Senpai Cast");
+        _back = BarButton();
+        _fwd = BarButton();
+        _reload = BarButton();
+        _go = BarButton();
+        _use = BarButton();
+        _close = BarButton();
         _adblock = new CheckBox
         {
-            Text = "Bloquear anúncios", AutoSize = false, Checked = AdBlockOn(), BackColor = Color.Transparent,
+            AutoSize = false, Checked = AdBlockOn(), BackColor = Color.Transparent,
             ForeColor = Color.FromArgb(232, 237, 244), Font = new Font("Segoe UI", 9.5f),
         };
         _addr = new TextBox
@@ -56,6 +56,7 @@ sealed class MidiForm : Form
             ForeColor = Color.FromArgb(232, 237, 244), Font = new Font("Segoe UI", 10.5f),
         };
         _note = new Label { AutoSize = false, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(240, 179, 90), Font = new Font("Segoe UI", 9f) };
+        SetTexts();
         _bar.Controls.AddRange(new Control[] { _addr, _back, _fwd, _reload, _go, _adblock, _use, _close, _note });
         _bar.Resize += (_, _) => LayoutBar();
         _back.Click += (_, _) => Go(-1);
@@ -79,16 +80,27 @@ sealed class MidiForm : Form
         };
     }
 
-    Button BarButton(string text, string tip)
+    public void SetTexts()
+    {
+        void Set(Button b, string text, string tip) { b.Text = text; _tips.SetToolTip(b, tip); }
+        Set(_back, "←", L.T("Voltar", "Back"));
+        Set(_fwd, "→", L.T("Avançar", "Forward"));
+        Set(_reload, "⟳", L.T("Recarregar", "Reload"));
+        Set(_go, L.T("Ir", "Go"), L.T("Abrir o endereço", "Open the address"));
+        Set(_use, L.T("Usar este link", "Use this link"), L.T("Mandar o endereço atual para o Senpai Cast", "Send the current address to Senpai Cast"));
+        Set(_close, L.T("Fechar", "Close"), L.T("Voltar para o Senpai Cast", "Back to Senpai Cast"));
+        _adblock.Text = L.T("Bloquear anúncios", "Block ads");
+    }
+
+    static Button BarButton()
     {
         var b = new Button
         {
-            Text = text, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(38, 48, 62),
+            FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(38, 48, 62),
             ForeColor = Color.FromArgb(232, 237, 244), Font = new Font("Segoe UI", 9.5f), TabStop = false,
         };
         b.FlatAppearance.BorderSize = 0;
         b.FlatAppearance.MouseOverBackColor = Color.FromArgb(56, 70, 90);
-        _tips.SetToolTip(b, tip);
         return b;
     }
 
@@ -111,7 +123,7 @@ sealed class MidiForm : Form
         }
         catch (Exception e)
         {
-            MessageBox.Show("Não consegui abrir a janela: " + e.Message + "\nVou abrir no navegador.", "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(L.T("Não consegui abrir a janela: ", "Could not open the window: ") + e.Message + L.T("\nVou abrir no navegador.", "\nOpening it in the browser instead."), "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             OpenBrowser();
             Hide();
         }
@@ -171,7 +183,7 @@ sealed class MidiForm : Form
         _browse.Visible = true;
         LayoutBar();
         var cw = _browse.CoreWebView2;
-        if (string.IsNullOrEmpty(cw.Source) || cw.Source == "about:blank") cw.Navigate("http://localhost:8090/browse");
+        if (string.IsNullOrEmpty(cw.Source) || cw.Source == "about:blank" || cw.Source.StartsWith("http://localhost:8090/browse")) cw.Navigate("http://localhost:8090/browse" + (L.English ? "?lang=en" : ""));
         UpdateBrowseChrome();
         _browse.Focus();
     }
@@ -201,7 +213,7 @@ sealed class MidiForm : Form
         try
         {
             await _browse.EnsureCoreWebView2Async(await EnvAsync());
-            var cw = _browse.CoreWebView2 ?? throw new InvalidOperationException("WebView2 indisponível.");
+            var cw = _browse.CoreWebView2 ?? throw new InvalidOperationException(L.T("WebView2 indisponível.", "WebView2 is not available."));
             var s = cw.Settings;
             s.AreDefaultContextMenusEnabled = false;
             s.AreDevToolsEnabled = false;
@@ -225,7 +237,7 @@ sealed class MidiForm : Form
         }
         catch (Exception e)
         {
-            MessageBox.Show("Não consegui abrir o navegador: " + e.Message, "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(L.T("Não consegui abrir o navegador: ", "Could not open the browser: ") + e.Message, "Senpai Cast", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
     }
@@ -290,7 +302,7 @@ sealed class MidiForm : Form
                 if (AdBlock.Current.IsBlocked(uri, _pageUrl, "document"))
                 {
                     e.Cancel = true;
-                    ShowNote("Bloqueado: " + new Uri(uri).Host);
+                    ShowNote(L.T("Bloqueado: ", "Blocked: ") + new Uri(uri).Host);
                     return;
                 }
             }
@@ -356,7 +368,7 @@ sealed class MidiForm : Form
     {
         var url = _browse.CoreWebView2?.Source ?? "";
         if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) return;
-        if (url.StartsWith("http://localhost:8090", StringComparison.OrdinalIgnoreCase)) { ShowNote("Abra a página de um anime ou episódio primeiro"); return; }
+        if (url.StartsWith("http://localhost:8090", StringComparison.OrdinalIgnoreCase)) { ShowNote(L.T("Abra a página de um anime ou episódio primeiro", "Open an anime or episode page first")); return; }
         CloseBrowse();
         try { await _web.CoreWebView2.ExecuteScriptAsync($"window.senpaiUseLink && window.senpaiUseLink({JsonSerializer.Serialize(url)})"); } catch { }
     }
@@ -383,6 +395,7 @@ sealed class MidiForm : Form
             var root = doc.RootElement;
             var action = root.TryGetProperty("action", out var a) ? a.GetString() : null;
             // A página roda em outro processo: o menu não percebe sozinho o clique fora nem recebe o teclado.
+            if (action == "lang") L.Set(root.GetProperty("value").GetString() == "en");
             if (action == "closemenu") _menu.Close();
             if (action == "menu")
             {

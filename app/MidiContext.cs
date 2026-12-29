@@ -37,29 +37,17 @@ sealed class MidiContext : ApplicationContext
         _mode = File.Exists(_modeFile) && File.ReadAllText(_modeFile).Trim() == "node" ? "node" : "embedded";
 
         _title = "Senpai Cast " + _updater.Current.ToString(3);
-        _tray = new NotifyIcon { Text = _title + " — clique para abrir", Visible = true, Icon = TryIcon() };
-        var menu = _menu = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkMenu()), ForeColor = Color.White, ShowImageMargin = false };
-        menu.Items.Add(new ToolStripLabel(_title) { ForeColor = Color.Silver });
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Mostrar janela", null, (_, _) => ShowWindow());
-        menu.Items.Add("Navegar nos sites", null, (_, _) => { ShowWindow(); _form?.OpenBrowse(); });
-        menu.Items.Add("Abrir no navegador", null, (_, _) => MidiForm.OpenBrowser());
-        menu.Items.Add("Player…", null, (_, _) => OpenPlayerDialog());
+        _tray = new NotifyIcon { Visible = true, Icon = TryIcon() };
+        _menu = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkMenu()), ForeColor = Color.White, ShowImageMargin = false };
         _modeItem = new ToolStripMenuItem();
         _modeItem.Click += (_, _) => SwitchMode();
-        menu.Items.Add(_modeItem);
-        menu.Items.Add("Dependências…", null, (_, _) => OpenSetup());
-        menu.Items.Add("Reiniciar servidor", null, (_, _) => RestartServer());
-        _updateItem = new ToolStripMenuItem("Procurar atualização") { Enabled = _updater.Enabled };
-        if (!_updater.Enabled) _updateItem.Text = "Atualização: use git pull nesta cópia";
+        _updateItem = new ToolStripMenuItem { Enabled = _updater.Enabled };
         _updateItem.Click += (_, _) => { if (_updater.Ready != null) Exit(reopen: true); else _ = CheckUpdate(manual: true); };
-        menu.Items.Add(_updateItem);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Sair", null, (_, _) => Exit());
-        _tray.ContextMenuStrip = menu;
+        _tray.ContextMenuStrip = _menu;
         _tray.DoubleClick += (_, _) => ShowWindow();
         _tray.BalloonTipClicked += (_, _) => { if (_updater.Ready != null) Exit(reopen: true); };
-        UpdateModeItem();
+        FillMenu();
+        L.Changed += () => { FillMenu(); _form?.SetTexts(); };
         // Um minuto depois de abrir, para não disputar a rede com o início; depois, a cada 30 min.
         _updateTimer.Tick += (_, _) => { _updateTimer.Interval = UpdateEveryMs; _ = CheckUpdate(manual: false); };
         if (_updater.Enabled) _updateTimer.Start();
@@ -68,10 +56,38 @@ sealed class MidiContext : ApplicationContext
         else OpenSetup();
     }
 
+    // Refeito quando o idioma muda.
+    void FillMenu()
+    {
+        _tray.Text = _title + L.T(" — clique para abrir", " — click to open");
+        var items = _menu.Items;
+        items.Clear();
+        items.Add(new ToolStripLabel(_title) { ForeColor = Color.Silver });
+        items.Add(new ToolStripSeparator());
+        items.Add(L.T("Mostrar janela", "Show window"), null, (_, _) => ShowWindow());
+        items.Add(L.T("Navegar nos sites", "Browse the sites"), null, (_, _) => { ShowWindow(); _form?.OpenBrowse(); });
+        items.Add(L.T("Abrir no navegador", "Open in browser"), null, (_, _) => MidiForm.OpenBrowser());
+        items.Add("Player…", null, (_, _) => OpenPlayerDialog());
+        items.Add(_modeItem);
+        items.Add(L.T("Dependências…", "Dependencies…"), null, (_, _) => OpenSetup());
+        items.Add(L.T("Reiniciar servidor", "Restart server"), null, (_, _) => RestartServer());
+        items.Add(_updateItem);
+        items.Add(new ToolStripSeparator());
+        items.Add(L.T("Sair", "Exit"), null, (_, _) => Exit());
+        UpdateModeItem();
+        SetUpdateText();
+    }
+
+    void SetUpdateText() => _updateItem.Text =
+        !_updater.Enabled ? L.T("Atualização: use git pull nesta cópia", "Updates: use git pull in this copy")
+        : !_updateItem.Enabled ? L.T("Procurando atualização…", "Checking for updates…")
+        : _updater.Ready is { } ready ? L.T($"Reiniciar e atualizar para {ready}", $"Restart and update to {ready}")
+        : L.T("Procurar atualização", "Check for updates");
+
     // No modo embutido o Node é opcional (o servidor é C#); só ffmpeg + Castor bastam.
     bool ReadyForMode() => _mode == "embedded" ? _setup.HasFfmpeg && _setup.HasCastor : _setup.Ready;
 
-    void UpdateModeItem() => _modeItem.Text = _mode == "embedded" ? "Servidor: embutido (C#) — trocar p/ Node" : "Servidor: Node — trocar p/ embutido (C#)";
+    void UpdateModeItem() => _modeItem.Text = _mode == "embedded" ? L.T("Servidor: embutido (C#) — trocar p/ Node", "Server: built in (C#) — switch to Node") : L.T("Servidor: Node — trocar p/ embutido (C#)", "Server: Node — switch to built in (C#)");
 
     void StartServices()
     {
@@ -93,7 +109,7 @@ sealed class MidiContext : ApplicationContext
         catch (Exception e)
         {
             _services.Note("O servidor não abriu: " + e.Message);
-            _tray.ShowBalloonTip(10_000, "Senpai Cast", "O servidor não abriu: " + e.Message, ToolTipIcon.Error);
+            _tray.ShowBalloonTip(10_000, "Senpai Cast", L.T("O servidor não abriu: ", "The server did not start: ") + e.Message, ToolTipIcon.Error);
         }
     }
 
@@ -118,20 +134,20 @@ sealed class MidiContext : ApplicationContext
     {
         if (!_updateItem.Enabled) return; // já procurando
         _updateItem.Enabled = false;
-        _updateItem.Text = "Procurando atualização…";
+        SetUpdateText();
         string? message = null;
         try
         {
             if (await _updater.CheckAsync() is { } v)
             {
-                if (manual || _notified != v) message = $"A versão {v} está pronta. Clique para reiniciar agora ou continue usando: ela entra quando você sair.";
+                if (manual || _notified != v) message = L.T($"A versão {v} está pronta. Clique para reiniciar agora ou continue usando: ela entra quando você sair.", $"Version {v} is ready. Click to restart now, or keep going: it installs when you exit.");
                 _notified = v;
             }
-            else if (manual) message = $"Você já tem a versão mais nova ({_updater.Current.ToString(3)}).";
+            else if (manual) message = L.T($"Você já tem a versão mais nova ({_updater.Current.ToString(3)}).", $"You already have the latest version ({_updater.Current.ToString(3)}).");
         }
-        catch (Exception e) { if (manual) message = "Não consegui atualizar: " + e.Message; } // falha na automática tenta de novo no próximo ciclo
-        _updateItem.Text = _updater.Ready is { } ready ? $"Reiniciar e atualizar para {ready}" : "Procurar atualização";
+        catch (Exception e) { if (manual) message = L.T("Não consegui atualizar: ", "Could not update: ") + e.Message; } // falha na automática tenta de novo no próximo ciclo
         _updateItem.Enabled = true;
+        SetUpdateText();
         if (message != null) _tray.ShowBalloonTip(10_000, "Senpai Cast", message, ToolTipIcon.Info);
         // A próxima automática conta a partir desta checagem (feita agora, manual ou não).
         _updateTimer.Stop();
@@ -143,8 +159,8 @@ sealed class MidiContext : ApplicationContext
     {
         using var dlg = new OpenFileDialog
         {
-            Title = "Abrir vídeo no player",
-            Filter = "Vídeos|*.mp4;*.mkv;*.m4v;*.webm;*.mov;*.avi;*.ts;*.m2ts;*.flv;*.wmv|Todos os arquivos|*.*",
+            Title = L.T("Abrir vídeo no player", "Open video in the player"),
+            Filter = L.T("Vídeos", "Videos") + "|*.mp4;*.mkv;*.m4v;*.webm;*.mov;*.avi;*.ts;*.m2ts;*.flv;*.wmv|" + L.T("Todos os arquivos", "All files") + "|*.*",
         };
         if (dlg.ShowDialog() == DialogResult.OK)
             MidiForm.OpenPlayer(new[] { (dlg.FileName, Path.GetFileName(dlg.FileName)) });

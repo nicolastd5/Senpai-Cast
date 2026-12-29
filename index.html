@@ -51,6 +51,7 @@
   /* ---- Topo ---- */
   .top, .view, #msg { width:min(100% - 4rem,1500px); margin-inline:auto; }
   .top { display:flex; align-items:center; gap:1.5rem; min-height:64px; }
+  @media (max-width:1100px) { .top { gap:.7rem; } }
   .brand { font-weight:700; font-size:1.1rem; white-space:nowrap; }
   .tabs { display:flex; gap:.25rem; }
   .tabs button { background:none; color:var(--dim); }
@@ -192,7 +193,7 @@
     .tabs button { flex:1; min-width:0; min-height:60px; padding:.3rem; border-radius:0; flex-direction:column; gap:.15rem; font-size:.8rem; }
     .tabs button > span { display:flex; gap:.3rem; }
     .tabs .ico { display:block; width:1.5rem; height:1.5rem; }
-    .tabs #tabpc { display:none; }
+    .tabs #tabpc, .top .langbtn { display:none; }
     .tabs [aria-current=page] { background:none; color:var(--accent); }
     #backbtn { padding-left:.2rem; margin-left:-.4rem; min-height:44px; font-size:1rem; }
     body:is([data-view=pc],[data-view=sites]) .brand, body:not([data-view=pc],[data-view=sites]) #backbtn { display:none; }
@@ -269,6 +270,7 @@
     <symbol id="i-more" viewBox="0 0 24 24"><path d="M3 5h18v2H3zm0 6h18v2H3zm0 6h18v2H3z"/></symbol>
     <symbol id="i-tv" viewBox="0 0 24 24"><path d="M2 5h20v13h-6v2H8v-2H2zm2 2v9h16V7z" fill-rule="evenodd"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><path d="M10 4a6 6 0 1 1 0 12 6 6 0 0 1 0-12m0 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8m4.9 7.5 5.6 5.6-1.4 1.4-5.6-5.6z"/></symbol>
+    <symbol id="i-lang" viewBox="0 0 24 24"><path d="M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M4 12h16M12 4c5 5 5 11 0 16M12 4c-5 5-5 11 0 16" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
     <symbol id="i-drive" viewBox="0 0 24 24"><path d="M3 7h18v10H3zm13 4v2h2v-2z" fill-rule="evenodd"/></symbol>
   </svg>
 
@@ -297,6 +299,7 @@
       <button type="button" id="tabmore" class="phone"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg><span>Mais <b class="badge jobbadge"></b></span></button>
     </nav>
     <div id="tv" role="status"><span id="tvname"></span></div>
+    <button type="button" class="plain langbtn"></button>
     <button type="button" id="phonebtn" popovertarget="phone" hidden>Usar o celular</button>
     <button type="button" id="browsebtn" title="Abrir os sites aqui dentro, com bloqueador de anúncios" hidden>Navegar</button>
     <button type="button" id="menubtn" aria-haspopup="menu" hidden>Menu</button>
@@ -414,6 +417,7 @@
       <button type="button" class="file" id="gopc"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">Arquivos do PC</span><span class="badge jobbadge"></span></button>
       <button type="button" class="file" id="gosites"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg><span class="name">Sites suportados</span></button>
       <a class="file jelly" target="_blank" rel="noopener"><svg class="ico" aria-hidden="true"><use href="#i-film"/></svg><span class="name">Abrir o Jellyfin</span></a>
+      <button type="button" class="file"><svg class="ico" aria-hidden="true"><use href="#i-lang"/></svg><span class="name langbtn"></span></button>
     </section>
   </main>
 
@@ -454,6 +458,125 @@
     </div>
   </main>
 
+<script id="i18n">
+// ---- Idioma ----
+// O texto em português é a chave. Os servidores falam só português: a página traduz o que chega
+// deles (tr), então cada aparelho usa o próprio idioma. {} é o pedaço que varia, na mesma ordem.
+const EN = {
+  // Página
+  'Digite a senha': 'Enter the PIN', '4 números': '4 digits', 'Entrar': 'Sign in', 'Falta criar a senha': 'You still need a PIN',
+  'No PC, abra': 'On the PC, open', 'e crie a senha. Depois volte aqui.': 'and create the PIN. Then come back here.',
+  'Crie uma senha': 'Create a PIN', 'Criar senha': 'Create PIN', '4 números. Você vai usar a mesma no celular.': '4 digits. You will use the same PIN on your phone.',
+  'Mais': 'More', 'Seções': 'Sections', 'Na TV': 'On TV', 'Arquivos do PC': 'PC files', 'Fila': 'Queue', 'Assistidos': 'Watched',
+  'Usar o celular': 'Use your phone', 'Navegar': 'Browse', 'Abrir os sites aqui dentro, com bloqueador de anúncios': 'Open the sites right here, with an ad blocker', 'Menu': 'Menu',
+  'Usar o celular como controle': 'Use your phone as the remote', 'Controle pelo celular': 'Phone remote', 'Aponte a câmera ou abra': 'Point the camera at the code or open',
+  'no celular, na mesma Wi-Fi. A senha é a mesma.': 'on your phone, on the same Wi-Fi. The PIN is the same.',
+  'Controle da TV': 'TV controls', 'Voltar 30 segundos': 'Back 30 seconds', 'Avançar 30 segundos': 'Forward 30 seconds', 'Posição do vídeo': 'Video position',
+  'Pular para o próximo': 'Skip to next', 'Pulando…': 'Skipping…', 'Parar': 'Stop', 'Continuar': 'Resume', 'Pausar': 'Pause',
+  'Cole o link do anime ou do episódio': 'Paste the anime or episode link', 'Link do vídeo': 'Video link', 'Passar na TV': 'Play on TV',
+  'Melhora a imagem e abre no player, sem usar a TV': 'Upscales the video and opens it in the player, without the TV', 'Assistir no PC': 'Watch on PC', 'Pôr na fila': 'Add to queue',
+  'Opções': 'Options', 'Áudio': 'Audio', 'Dublado': 'Dubbed', 'Legendado': 'Subtitled', 'dublado': 'dubbed', 'legendado': 'subtitled',
+  'Anime4K, processado na placa de vídeo': 'Anime4K, processed on the graphics card', 'Melhorar imagem': 'Upscale video', 'Método de melhoria': 'Upscaling method',
+  'Qualidade de saída': 'Output quality', 'Qualidade da imagem melhorada': 'Upscaled video quality',
+  'Na TV, o máximo é 1080p. 1440p e 4K valem para Assistir no PC.': 'On the TV the maximum is 1080p. 1440p and 4K apply to Watch on PC.',
+  'Espera uma folga e começa, enquanto o resto ainda é melhorado': 'Waits for a small buffer, then starts while the rest is still being upscaled', 'Começar antes de terminar': 'Start before it finishes',
+  'Termina antes, com menos qualidade': 'Finishes sooner, at lower quality', 'Modo rápido': 'Fast mode', 'Na TV, o máximo é 1080p.': 'On the TV the maximum is 1080p.',
+  'Escolher episódio': 'Choose an episode', 'Fechar': 'Close', 'Já assistidos': 'Watched', 'Limpar histórico': 'Clear history',
+  'Os episódios que você passar na TV aparecem aqui, para repetir com um clique.': 'Episodes you play on the TV show up here, so you can replay them with one click.',
+  'Episódios já melhorados tocam na hora ao repetir': 'Episodes already upscaled replay instantly', 'Liberar espaço': 'Free up space',
+  'Fila de episódios': 'Episode queue', 'A seguir': 'Up next', 'Limpar fila': 'Clear queue',
+  'A fila está vazia. O que você puser aqui é preparado enquanto o episódio atual passa.': 'The queue is empty. Whatever you add here is prepared while the current episode plays.',
+  'Pôr outro episódio desta série': 'Add another episode of this show', 'Começar assim que ficar pronto': 'Start as soon as it is ready',
+  'Sites suportados': 'Supported sites', 'Link de um site novo': 'Link to a new site', 'Link do site para avaliar': 'Link of the site to check', 'Avaliar': 'Check',
+  'Os agentes testam se dá para listar e tocar os episódios. Se der, o site entra na lista sozinho.': 'The agents test whether the episodes can be listed and played. If they can, the site joins the list by itself.',
+  'Abrir o Jellyfin': 'Open Jellyfin', 'Escolher vídeo do PC': 'Choose a video from the PC', 'Melhorar um vídeo do PC': 'Upscale a video from the PC',
+  'A cópia melhorada vai para a pasta “melhorados”, ao lado do original.': 'The upscaled copy goes to the “melhorados” folder, next to the original.',
+  'Subir uma pasta': 'Up one folder', 'Caminho da pasta': 'Folder path', 'Filtrar nesta pasta': 'Filter this folder', 'Opções do arquivo': 'File options', 'Como salvar': 'How to save',
+  'Resolução': 'Resolution', 'Modo rápido, com menos qualidade': 'Fast mode, at lower quality', 'Vídeos em andamento': 'Videos in progress', 'Seus vídeos': 'Your videos', 'Limpar concluídos': 'Clear finished',
+  'Abrir meus arquivos no Jellyfin': 'Open my files in Jellyfin',
+  'Conectando na TV…': 'Connecting to the TV…', 'Procurando o vídeo na página…': 'Looking for the video on the page…', 'Escolhendo a melhor qualidade…': 'Choosing the best quality…',
+  'O PC não respondeu. Veja se o Senpai Cast está aberto nele.': 'The PC did not respond. Check that Senpai Cast is open on it.',
+  'Rápido e fiel ao desenho: deixa os traços nítidos sem mudar a imagem. Numa RTX 2060, um episódio de 24 min leva de 3 a 10 min.': 'Fast and true to the drawing: sharpens the lines without changing the picture. On an RTX 2060, a 24 min episode takes 3 to 10 min.',
+  'Redesenha a imagem: limpa muito mais ruído e borrão, mas pode apagar texturas finas. Numa RTX 2060, um episódio de 24 min leva de 45 min a 3 h, e só dá para assistir no fim. Na primeira vez, baixa 45 MB.': 'Redraws the picture: removes far more noise and blur, but may erase fine textures. On an RTX 2060, a 24 min episode takes 45 min to 3 h, and you can only watch once it is done. Downloads 45 MB the first time.',
+  'imagem original': 'original video', 'Procurando a TV…': 'Looking for the TV…',
+  '{} episódio melhorado ocupa {}': '{} upscaled episode takes up {}', '{} episódios melhorados ocupam {}': '{} upscaled episodes take up {}',
+  'Passar na TV agora esvazia a fila.': 'Playing on the TV now empties the queue.', 'Na fila e no PC, a imagem é sempre melhorada.': 'In the queue and on the PC, the video is always upscaled.', 'Na fila, a imagem é sempre melhorada.': 'In the queue, the video is always upscaled.',
+  'O último vídeo não abriu. {}': 'The last video did not open. {}', 'Melhorando a imagem, {}%': 'Upscaling, {}%', 'Preparando o vídeo…': 'Preparing the video…', 'Carregando na TV…': 'Loading on the TV…',
+  'Imagem melhorada': 'Upscaled', 'imagem melhorada': 'upscaled', 'Melhorando o resto, {}%': 'Upscaling the rest, {}%', 'Melhorando outro vídeo, {}%': 'Upscaling another video, {}%',
+  'Original {}, saída {}': 'Original {}, output {}', ', saída ': ', output ', 'rápido': 'fast', 'falta cerca de {}': 'about {} left',
+  'Processador, sem placa de vídeo compatível': 'Processor, no compatible graphics card', 'Placa de vídeo: {}': 'Graphics card: {}', '. Gravação: processador': '. Encoding: processor', 'modelo não identificado': 'unknown model',
+  'Episódio': 'Episode', 'Episódio {}': 'Episode {}', 'Temporada {}': 'Season {}', 'Pronto: {}': 'Ready: {}', 'Não deu para preparar': 'Could not prepare it', 'Pronto': 'Ready', 'Preparando, {}%': 'Preparing, {}%', 'Esperando': 'Waiting',
+  'Tirar da fila: {}': 'Remove from queue: {}', 'Passar na TV de novo': 'Play on the TV again', 'Pôr na fila: {}': 'Add to queue: {}', 'Assistir no PC: {}': 'Watch on PC: {}',
+  'API própria': 'Own API', 'Links diretos': 'Direct links', 'Players do site': 'Site players', 'nativo': 'built in', '{} episódio, funcionando': '{} episode, working', '{} episódios, funcionando': '{} episodes, working',
+  'falhou na última avaliação': 'failed the last check', 'Testar': 'Test', 'Remover site: {}': 'Remove site: {}', 'Avaliando…': 'Checking…', 'Os agentes estão testando o acesso aos episódios…': 'The agents are testing access to the episodes…',
+  '{}: qual vai para a fila?': '{}: which one goes in the queue?', '{}: qual episódio?': '{}: which episode?', 'último visto': 'last watched', 'já visto': 'watched',
+  'Este PC': 'This PC', 'Vídeos': 'Videos', 'Documentos': 'Documents', 'Área de Trabalho': 'Desktop', 'Melhorar': 'Upscale', 'Nada com esse nome nesta pasta.': 'Nothing with that name in this folder.', 'Não há vídeos nem pastas aqui.': 'No videos or folders here.',
+  'Esperando a vez': 'Waiting its turn', 'Melhorando, {}%': 'Upscaling, {}%', 'Salvo em {}': 'Saved to {}', 'Cancelado': 'Canceled', 'Não deu certo. {}': 'It did not work. {}', 'Cancelar': 'Cancel',
+  'Assistir': 'Watch', 'Comparar com o original': 'Compare with the original', 'Melhorado': 'Upscaled', 'Melhorado {}': 'Upscaled {}', 'Preparando…': 'Preparing…', 'Enviando…': 'Sending…',
+
+  // Servidor: senha, TV e pedidos
+  'A senha já foi criada.': 'The PIN has already been created.', 'A senha precisa ter exatamente 4 números.': 'The PIN must be exactly 4 digits.', 'Muitas tentativas. Espere um minuto.': 'Too many attempts. Wait a minute.',
+  'Senha incorreta.': 'Wrong PIN.', 'Crie a senha pelo PC.': 'Create the PIN on the PC.', 'Entre com a senha.': 'Enter the PIN.',
+  'Não consegui extrair o vídeo desta página (proteção ou DRM).': 'Could not extract the video from this page (protection or DRM).', 'Este vídeo tem DRM e não pode ser reproduzido.': 'This video has DRM and cannot be played.',
+  'A TV parou de responder. Veja se ela está ligada e na mesma rede.': 'The TV stopped responding. Check that it is on and on the same network.', 'O Castor não conseguiu passar este vídeo na TV.': 'Castor could not play this video on the TV.', 'O Castor não conseguiu passar este vídeo na TV. {}': 'Castor could not play this video on the TV. {}',
+  'Castor respondeu {}': 'Castor answered {}', 'Não achei a TV na rede. Ligue a TV e tente de novo.': 'Could not find the TV on the network. Turn it on and try again.', 'O Castor parou de responder.': 'Castor stopped responding.',
+  'O Castor não respondeu. Ele está aberto?': 'Castor did not respond. Is it running?', 'Nada está tocando agora.': 'Nothing is playing right now.', 'ação inválida': 'invalid action',
+  'Pedido grande demais.': 'Request too large.', 'JSON inválido.': 'Invalid JSON.', 'Envie JSON.': 'Send JSON.', 'Endereço não autorizado.': 'Address not allowed.', 'Origem não autorizada.': 'Origin not allowed.', 'Não encontrado.': 'Not found.',
+  'A melhoria de imagem não está disponível.': 'Upscaling is not available.', 'Não consegui abrir essa pasta.': 'Could not open that folder.', 'Pasta não encontrada.': 'Folder not found.', 'Escolha um arquivo de vídeo.': 'Choose a video file.', 'Arquivo não encontrado.': 'File not found.',
+  'A fila precisa da melhoria de imagem.': 'The queue needs upscaling.', 'Cole um link completo, começando com http:// ou https://': 'Paste a full link, starting with http:// or https://',
+  'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.': 'The queue needs a direct video: AnimeFire, AnimesOnline, Infinite Fansub or a file link.',
+  'A melhoria de imagem precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.': 'Upscaling needs a direct video: AnimeFire, AnimesOnline, Infinite Fansub or a file link.',
+  'Nada pronto pra iniciar.': 'Nothing ready to start.', 'Esse site não está na lista.': 'That site is not on the list.', 'O vídeo ainda não tem posição pra pular.': 'The video has no position to skip from yet.', 'Posição inválida.': 'Invalid position.',
+  'Não há próximo episódio na fila.': 'There is no next episode in the queue.', 'A melhoria parou no meio. {}': 'Upscaling stopped halfway. {}', 'Não deu para passar “{}”. {}': 'Could not play “{}”. {}', 'o episódio': 'the episode',
+  // Servidor: sites
+  'O AnimeFire não respondeu. Tente de novo.': 'AnimeFire did not respond. Try again.', 'Não achei isso no AnimeFire. Confira o link.': 'Could not find that on AnimeFire. Check the link.', 'O AnimeFire recusou o pedido ({}). Tente de novo.': 'AnimeFire refused the request ({}). Try again.',
+  'O AnimeFire mudou a resposta. O Senpai Cast pode precisar de atualização.': 'AnimeFire changed its response. Senpai Cast may need an update.', 'Esse anime ainda não tem episódios no AnimeFire.': 'This anime has no episodes on AnimeFire yet.',
+  'Este episódio está fora do ar no AnimeFire.': 'This episode is offline on AnimeFire.', 'O AnimeFire devolveu um link de vídeo inválido.': 'AnimeFire returned an invalid video link.',
+  '{} não respondeu. Tente de novo.': '{} did not respond. Try again.', '{}: não achei essa página. Confira o link.': '{}: page not found. Check the link.', '{} recusou o pedido ({}). Tente de novo.': '{} refused the request ({}). Try again.',
+  'O site': 'The site', 'O player': 'The player', 'O Blogger': 'Blogger', 'O Infinite Fansub': 'Infinite Fansub', 'O TopAnimes': 'TopAnimes', 'O AnimesDigital': 'AnimesDigital', 'O Dailymotion': 'Dailymotion',
+  'Não achei um vídeo tocável neste episódio.': 'Could not find a playable video in this episode.', 'Não achei um vídeo tocável neste episódio no {}.': 'Could not find a playable video for this episode on {}.',
+  'Não achei episódios nesse anime no {}.': 'Could not find episodes of this anime on {}.', 'Não achei o vídeo neste episódio no {}. Ele pode estar fora do ar.': 'Could not find the video for this episode on {}. It may be offline.',
+  'Não achei episódios com link direto nesse projeto.': 'Could not find episodes with a direct link in this project.', 'Não achei episódios nessa página.': 'Could not find episodes on that page.', 'Não achei links de vídeo nessa página no {}.': 'Could not find video links on that page on {}.',
+  'Episódio inválido.': 'Invalid episode.', 'No AnimeFire, cole o link de um anime (a página com a lista de episódios).': 'For AnimeFire, paste the link of an anime (the page with the episode list).', 'Cole o link de um anime ou de um episódio desse site.': 'Paste the link of an anime or an episode from that site.',
+  'No Infinite Fansub, cole o link de um projeto (a página com os episódios).': 'For Infinite Fansub, paste the link of a project (the page with the episodes).',
+  'No {}, cole o link de um anime (a página com a lista de episódios) ou de um episódio.': 'For {}, paste the link of an anime (the page with the episode list) or of an episode.',
+  'curl demorou demais.': 'curl took too long.', 'curl saiu com {}.': 'curl exited with {}.', 'curl não iniciou.': 'curl did not start.',
+  'Já é suportado pelo Senpai Cast.': 'Already supported by Senpai Cast.', 'Arquivo de vídeo': 'Video file', 'É um link de vídeo direto; já funciona sem cadastro.': 'It is a direct video link; it already works as is.', 'O link não abriu (bloqueado ou fora do ar).': 'The link did not open (blocked or offline).', 'Página': 'Page',
+  'Não achei o vídeo do Blogger no episódio.': 'Could not find the Blogger video in the episode.', 'Achei os episódios, mas o vídeo não abriu (bloqueado ou fora do ar).': 'Found the episodes, but the video did not open (blocked or offline).',
+  '{} episódio; o vídeo do 1º abre direto.': '{} episode; the first video opens directly.', '{} episódios; o vídeo do 1º abre direto.': '{} episodes; the first video opens directly.', 'Não achei lista de episódios nem vídeo do Blogger nesta página.': 'Found no episode list or Blogger video on this page.',
+  'Achei links de vídeo, mas o primeiro não abriu (bloqueado ou fora do ar).': 'Found video links, but the first one did not open (blocked or offline).', '{} link de vídeo; o primeiro abre direto.': '{} video link; the first one opens directly.', '{} links de vídeo; o primeiro abre direto.': '{} video links; the first one opens directly.', 'Não achei links de vídeo nesta página.': 'Found no video links on this page.',
+  'Achei players nesta página, mas nenhum vídeo abriu (bloqueado ou fora do ar).': 'Found players on this page, but no video opened (blocked or offline).', 'Achei a lista de episódios, mas nenhum vídeo de amostra abriu (bloqueado ou fora do ar).': 'Found the episode list, but no sample video opened (blocked or offline).',
+  '{} episódio; o vídeo abre direto (HLS/MP4).': '{} episode; the video opens directly (HLS/MP4).', '{} episódios; o vídeo abre direto (HLS/MP4).': '{} episodes; the video opens directly (HLS/MP4).', 'Não achei lista de episódios nem players nesta página.': 'Found no episode list or players on this page.',
+  // Servidor: melhoria de imagem e andamento
+  'Não consegui baixar o Real-ESRGAN. Veja a internet e tente de novo, ou use o Anime4K.': 'Could not download Real-ESRGAN. Check the internet and try again, or use Anime4K.', 'Não consegui melhorar a imagem.': 'Could not upscale the video.', 'Não consegui melhorar a imagem. {}': 'Could not upscale the video. {}',
+  'vídeo incompleto ({}s de {}s)': 'incomplete video ({}s of {}s)', 'Não consegui baixar o vídeo da fonte. Tente de novo.': 'Could not download the source video. Try again.', 'Não consegui baixar o vídeo da fonte.': 'Could not download the source video.', 'Não consegui baixar o vídeo da fonte. {}': 'Could not download the source video. {}', 'Cancelado.': 'Canceled.',
+  'Usando a cópia já melhorada…': 'Using the copy already upscaled…', 'Analisando o vídeo…': 'Analyzing the video…', 'Baixando o vídeo da fonte…': 'Downloading the source video…', 'Analisando o link…': 'Analyzing the link…', 'Colocando na fila…': 'Adding to the queue…',
+  'Preparando o vídeo para assistir no PC…': 'Preparing the video to watch on the PC…', 'Preparando o vídeo para a TV…': 'Preparing the video for the TV…', 'Enviando o vídeo para a TV…': 'Sending the video to the TV…',
+  'Avaliando o site com os agentes…': 'Checking the site with the agents…', 'Avaliando o site novo com os agentes…': 'Checking the new site with the agents…', 'Aguardando o protetor liberar o player… {}s': 'Waiting for the link protector to release the player… {}s',
+  'Abrindo a página do episódio no TopAnimes…': 'Opening the episode page on TopAnimes…', 'Passando pelo protetor do TopAnimes…': 'Going through the TopAnimes link protector…', 'Abrindo o player do TopAnimes…': 'Opening the TopAnimes player…',
+  'Conferindo o vídeo…': 'Checking the video…', 'Conferindo o vídeo em {}…': 'Checking the video in {}…', 'O MP4 não abriu; usando o HLS (plano B)…': 'The MP4 did not open; using HLS (plan B)…',
+  'Abrindo a página do episódio…': 'Opening the episode page…', 'Passando pelo protetor do site…': 'Going through the site’s link protector…', 'Abrindo os players do site…': 'Opening the site’s players…',
+  'Buscando os episódios…': 'Looking for the episodes…', 'Buscando os episódios no {}…': 'Looking for the episodes on {}…', 'Buscando o vídeo no {}…': 'Looking for the video on {}…', 'Buscando no Infinite Fansub…': 'Searching Infinite Fansub…',
+};
+const lang = localStorage.getItem('lang') ?? (/^pt\b/i.test(navigator.language) ? 'pt' : 'en');
+const fill = (s, args) => s.replace(/\{\}/g, () => args.shift() ?? '');
+// t: texto da própria página. tr: texto pronto vindo do servidor, reconhecido também pelo formato.
+const t = (s, ...args) => fill(lang === 'en' ? EN[s] ?? s : s, args);
+const FORMS = Object.keys(EN).filter((k) => k.includes('{}')).map((k) => [new RegExp(`^${k.split('{}').map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('(.*?)')}$`, 's'), EN[k]]);
+function tr(s) {
+  if (lang !== 'en' || !s) return s;
+  if (Object.hasOwn(EN, s)) return EN[s];
+  for (const [re, en] of FORMS) { const m = re.exec(s); if (m) return fill(en, m.slice(1).map(tr)); }
+  return s;
+}
+if (lang === 'en') {
+  document.documentElement.lang = 'en';
+  for (const e of document.body.querySelectorAll('*')) {
+    for (const a of ['title', 'aria-label', 'placeholder']) if (e.hasAttribute(a)) e.setAttribute(a, t(e.getAttribute(a)));
+    if (e.tagName !== 'SCRIPT') for (const n of e.childNodes) if (n.nodeType === 3 && n.data.trim()) n.data = n.data.replace(n.data.trim(), () => t(n.data.trim()));
+  }
+}
+</script>
 <script src="/qrcode.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -482,8 +605,15 @@ $('menubtn').onclick = (e) => {
   const r = e.currentTarget.getBoundingClientRect(), k = devicePixelRatio;
   window.chrome.webview.postMessage({ action: 'menu', x: Math.round(r.right * k), y: Math.round((r.bottom + 4) * k) });
 };
-const PHASES = { connecting:'Conectando na TV…', extracting:'Procurando o vídeo na página…', measuring:'Escolhendo a melhor qualidade…' };
-const OFFLINE = 'O PC não respondeu. Veja se o Senpai Cast está aberto nele.';
+// O app nativo acompanha o idioma daqui no menu, no player e no navegador.
+if (inApp) window.chrome.webview.postMessage({ action: 'lang', value: lang });
+for (const b of document.querySelectorAll('.langbtn')) {
+  b.textContent = lang === 'en' ? 'Português' : 'English';
+  b.lang = lang === 'en' ? 'pt-BR' : 'en';
+  b.closest('button').onclick = () => { localStorage.setItem('lang', lang === 'en' ? 'pt' : 'en'); location.reload(); };
+}
+const PHASES = { connecting:t('Conectando na TV…'), extracting:t('Procurando o vídeo na página…'), measuring:t('Escolhendo a melhor qualidade…') };
+const OFFLINE = t('O PC não respondeu. Veja se o Senpai Cast está aberto nele.');
 let state = {}, dragging = false, offline = false, prefilled = false;
 for (const a of document.querySelectorAll('.jelly')) a.href = `http://${location.hostname}:8096`;
 
@@ -495,7 +625,7 @@ const ENGINES = [
 for (const box of document.querySelectorAll('.engines')) box.append(...ENGINES.map(([id, name, about]) => {
   const label = el('label'), input = el('input');
   Object.assign(input, { type: 'radio', name: box.dataset.name, value: id });
-  label.append(input, el('strong', '', name), el('p', '', about));
+  label.append(input, el('strong', '', name), el('p', '', t(about)));
   return label;
 }));
 for (const id of ['enhance', 'fast', 'localfast', 'live']) {
@@ -515,7 +645,7 @@ function showChoices() {
   $('localfast').closest('label').hidden = radio('localengine') === 'esrgan';
   $('qualityhint').hidden = +radio('quality') <= 1080;
   const picked = (name) => document.querySelector(`input[name=${name}]:checked`).closest('label').querySelector('span, strong').textContent;
-  $('optsum').textContent = [picked('audio'), $('enhance').checked ? `${picked('engine')} ${picked('quality')}` : 'imagem original'].join(', ');
+  $('optsum').textContent = [picked('audio'), $('enhance').checked ? `${picked('engine')} ${picked('quality')}` : t('imagem original')].join(', ');
   $('localsum').textContent = `${picked('localengine')} ${picked('localquality')}`;
 }
 showChoices();
@@ -555,7 +685,7 @@ async function post(path, body = {}) {
   try {
     const r = await fetch('/api/' + path, { method:'POST', headers:{ 'Content-Type':'application/json' }, body: JSON.stringify(body) });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error);
+    if (!r.ok) throw new Error(tr(d.error));
     if (d.file) openPlayer([{ path: d.file, label: [body.title ? epName(body) : hostOf(body.url), quality(d.mode)].filter(Boolean).join(' - ') }]);
     return d;
   } catch (e) {
@@ -587,13 +717,13 @@ function render() {
   if (!inside) {
     $('player').hidden = true;
     const creating = state.setup === 'here';
-    $('pwlabel').textContent = creating ? 'Crie uma senha' : 'Digite a senha';
-    $('pwgo').textContent = creating ? 'Criar senha' : 'Entrar';
-    $('pwhint').textContent = creating ? '4 números. Você vai usar a mesma no celular.' : '';
+    $('pwlabel').textContent = t(creating ? 'Crie uma senha' : 'Digite a senha');
+    $('pwgo').textContent = t(creating ? 'Criar senha' : 'Entrar');
+    $('pwhint').textContent = creating ? t('4 números. Você vai usar a mesma no celular.') : '';
     $('pw').autocomplete = creating ? 'new-password' : 'current-password';
     return;
   }
-  $('tvname').textContent = state.tv ?? 'Procurando a TV…';
+  $('tvname').textContent = state.tv ?? t('Procurando a TV…');
   $('tv').classList.toggle('on', !!state.tv);
   if (!prefilled) {
     if (state.lastLink && !$('link').value) $('link').value = state.lastLink;
@@ -612,10 +742,10 @@ function render() {
   renderSites(state.sites ?? []);
   const cache = state.cache;
   $('cache').hidden = !cache?.count;
-  if (cache?.count) $('cacheinfo').textContent = `${cache.count} ${cache.count === 1 ? 'episódio melhorado ocupa' : 'episódios melhorados ocupam'} ${fmtSize(cache.bytes)}`;
+  if (cache?.count) $('cacheinfo').textContent = t(cache.count === 1 ? '{} episódio melhorado ocupa {}' : '{} episódios melhorados ocupam {}', cache.count, fmtSize(cache.bytes));
   if (!localStarted) { localStarted = true; loadLocal(null); }
   renderLocalJobs(state.local ?? []);
-  const activity = state.activity ?? '';
+  const activity = tr(state.activity) ?? '';
   $('activity').textContent = activity;
   $('activity').hidden = !activity;
   renderTv(state.cast, state.enhancing, state.queue ?? []);
@@ -624,8 +754,8 @@ function render() {
 function renderTv(c, enh, q) {
   const active = !!c && c.phase !== 'ended' && c.phase !== 'failed';
   const loading = active && (c.phase !== 'casting' || c.position == null);
-  $('sendhint').textContent = q.length ? 'Passar na TV agora esvazia a fila.' : inApp ? 'Na fila e no PC, a imagem é sempre melhorada.' : 'Na fila, a imagem é sempre melhorada.';
-  $('failed').textContent = [c?.phase === 'failed' ? `O último vídeo não abriu. ${c.error ?? ''}` : '', state.queueError].filter(Boolean).join(' ');
+  $('sendhint').textContent = t(q.length ? 'Passar na TV agora esvazia a fila.' : inApp ? 'Na fila e no PC, a imagem é sempre melhorada.' : 'Na fila, a imagem é sempre melhorada.');
+  $('failed').textContent = [c?.phase === 'failed' ? t('O último vídeo não abriu. {}', tr(c.error)) : '', tr(state.queueError)].filter(Boolean).join(' ');
   $('failed').hidden = !$('failed').textContent;
   $('player').hidden = !active && !enh;
   $('enhprog').hidden = active || !enh;
@@ -636,16 +766,16 @@ function renderTv(c, enh, q) {
   if (enh) $('enhbar').style.width = enh.progress + '%';
   if (!active) {
     if (enh) {
-      $('now').textContent = [`Melhorando a imagem, ${enh.progress}%`, left(enh.eta)].filter(Boolean).join(', ');
-      site(quality(enh.mode), hwText() || 'Preparando o vídeo…');
+      $('now').textContent = [t('Melhorando a imagem, {}%', enh.progress), left(enh.eta)].filter(Boolean).join(', ');
+      site(quality(enh.mode), hwText() || t('Preparando o vídeo…'));
     }
     return;
   }
 
   // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
   const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
-  $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? 'Carregando na TV…' : h?.title ? epName(h) : hostOf(c.url);
-  site(c.error ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? quality(c.enhanceMode) || 'Imagem melhorada' : '', state.finishing ? `Melhorando o resto, ${state.finishing.progress}%` : '', enh ? `Melhorando outro vídeo, ${enh.progress}%` : '');
+  $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? t('Carregando na TV…') : h?.title ? epName(h) : hostOf(c.url);
+  site(tr(c.error) ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? quality(c.enhanceMode) || t('Imagem melhorada') : '', state.finishing ? t('Melhorando o resto, {}%', state.finishing.progress) : '', enh ? t('Melhorando outro vídeo, {}%', enh.progress) : '');
   $('bar').disabled = !c.duration;
   if (!loading && !dragging) {
     $('bar').max = c.duration ?? 0;
@@ -653,7 +783,7 @@ function renderTv(c, enh, q) {
     paintBar();
   }
   $('dur').textContent = clock(c.duration);
-  if (changed($('toggle'), !!c.paused)) $('toggle').replaceChildren(icon(c.paused ? 'play' : 'pause'), c.paused ? 'Continuar' : 'Pausar');
+  if (changed($('toggle'), !!c.paused)) $('toggle').replaceChildren(icon(c.paused ? 'play' : 'pause'), t(c.paused ? 'Continuar' : 'Pausar'));
 }
 function paintBar() {
   const b = $('bar');
@@ -665,20 +795,20 @@ const site = (...parts) => $('site').replaceChildren(...parts.filter(Boolean).ma
 // O servidor manda "720p → 1080p · rápido"; aqui vira "Original 720p, saída 1080p (rápido)".
 const quality = (mode) => {
   const [, from, to, how] = /^(\d+p) → (\d+p)(?: · (.+))?$/.exec(mode ?? '') ?? [];
-  return from ? `Original ${from}, saída ${to}${how ? ` (${how})` : ''}`.replaceAll('2160p', '4K') : '';
+  return from ? `${t('Original {}, saída {}', from, to)}${how ? ` (${t(how)})` : ''}`.replaceAll('2160p', '4K') : '';
 };
 // "falta 1 h 20 min": aparece só quando já dá para estimar.
 const left = (s) => {
   if (s == null) return '';
   const m = Math.max(1, Math.round(s / 60)), h = Math.floor(m / 60);
-  return `falta cerca de ${[h ? `${h} h` : '', m % 60 || !h ? `${m % 60} min` : ''].filter(Boolean).join(' ')}`;
+  return t('falta cerca de {}', [h ? `${h} h` : '', m % 60 || !h ? `${m % 60} min` : ''].filter(Boolean).join(' '));
 };
 // O filtro roda sempre na placa (Vulkan); a gravação cai para o processador sem NVIDIA ou AMD.
 const hwText = () => {
   const h = state.hardware;
-  return !h ? '' : !h.gpu ? 'Processador, sem placa de vídeo compatível' : `Placa de vídeo: ${h.gpu}${h.encoder === 'libx264' ? '. Gravação: processador' : ''}`;
+  return !h ? '' : !h.gpu ? t('Processador, sem placa de vídeo compatível') : t('Placa de vídeo: {}', tr(h.gpu)) + (h.encoder === 'libx264' ? t('. Gravação: processador') : '');
 };
-const epName = (it) => `${it.number != null ? it.number + '. ' : ''}${it.title ?? 'Episódio'}`;
+const epName = (it) => `${it.number != null ? it.number + '. ' : ''}${it.title ?? t('Episódio')}`;
 // Compara links/episódios ignorando barra final, caixa e www (o mesmo episódio pode vir com ou sem).
 const cleanId = (u) => {
   const s = String(u ?? '').trim();
@@ -689,17 +819,17 @@ const cleanId = (u) => {
 function renderQueue(q, pending) {
   $('pending').hidden = !pending;
   $('qbadge').textContent = q.length + (pending ? 1 : 0) || '';
-  if (pending) $('pendinglabel').textContent = `Pronto: ${epName(pending)}`;
+  if (pending) $('pendinglabel').textContent = t('Pronto: {}', epName(pending));
   $('qclear').hidden = !q.length;
   $('qempty').hidden = !!q.length || !!pending;
   if (!changed($('qlist'), [q, state.hardware])) return;
   $('qlist').replaceChildren(...q.map((it, i) => {
-    const row = el('div', 'row'), name = el('div', 'name', it.title ?? 'Episódio');
+    const row = el('div', 'row'), name = el('div', 'name', it.title ?? t('Episódio'));
     if (it.number != null) row.append(el('span', 'num', it.number));
-    name.append(el('small', '', it.error ? 'Não deu para preparar' : it.ready ? 'Pronto' : it.preparing ? `Preparando, ${it.progress}%` : 'Esperando'));
+    name.append(el('small', '', it.error ? t('Não deu para preparar') : it.ready ? t('Pronto') : it.preparing ? t('Preparando, {}%', it.progress) : t('Esperando')));
     const more = [it.preparing ? hwText() : '', quality(it.mode)].filter(Boolean).join('. ');
     if (more) name.append(el('small', 'extra', more));
-    const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Tirar da fila: ${epName(it)}`);
+    const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', t('Tirar da fila: {}', epName(it)));
     rm.onclick = () => post('queue/remove', { index: i });
     row.append(name, rm);
     return row;
@@ -712,9 +842,9 @@ function renderHistory(hist) {
   if (!changed($('histlist'), hist)) return;
   $('histlist').replaceChildren(...hist.map((it) => {
     const row = el('div', 'row'), again = el('button', 'again'), name = el('span', 'name', it.title ?? hostOf(it.link)), meta = el('span', 'meta');
-    const day = new Date(it.at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
-    meta.append(...[it.title ? hostOf(it.link) : '', it.audio ?? '', it.enhance ? quality(it.mode) || 'imagem melhorada' : '', day].map((t) => el('span', '', t)));
-    again.title = 'Passar na TV de novo';
+    const day = new Date(it.at).toLocaleDateString(lang === 'en' ? 'en-GB' : 'pt-BR', { day: '2-digit', month: lang === 'en' ? 'short' : '2-digit' });
+    meta.append(...[it.title ? hostOf(it.link) : '', tr(it.audio) ?? '', it.enhance ? quality(it.mode) || t('imagem melhorada') : '', day].map((t) => el('span', '', t)));
+    again.title = t('Passar na TV de novo');
     again.append(el('span', 'num', it.number ?? ''), name, meta);
     const play = async (path) => {
       if (path === 'cast' && view !== 'tv') show('tv'); // no celular, o andamento aparece em Na TV
@@ -725,12 +855,12 @@ function renderHistory(hist) {
       else if (data?.link) $('link').value = data.link;
     };
     again.onclick = () => play('cast');
-    const add = el('button', 'plain addq'); add.append(icon('queue'), el('span', '', 'Pôr na fila')); add.setAttribute('aria-label', `Pôr na fila: ${name.textContent}`);
+    const add = el('button', 'plain addq'); add.append(icon('queue'), el('span', '', t('Pôr na fila'))); add.setAttribute('aria-label', t('Pôr na fila: {}', name.textContent));
     add.onclick = () => play('queue');
     const box = el('div', 'againbox'); box.append(again);
     row.append(box);
     if (inApp) {
-      const pc = el('button', 'plain', 'Assistir no PC'); pc.setAttribute('aria-label', `Assistir no PC: ${name.textContent}`);
+      const pc = el('button', 'plain', t('Assistir no PC')); pc.setAttribute('aria-label', t('Assistir no PC: {}', name.textContent));
       pc.onclick = () => play('watch');
       row.append(pc);
     }
@@ -746,14 +876,14 @@ function renderSites(sites) {
   if (!changed($('sitelist'), sites)) return;
   $('sitelist').replaceChildren(...sites.map((s) => {
     const row = el('div', 'row'), name = el('div', 'name', s.name);
-    const status = s.builtin ? 'nativo' : s.ok ? `${s.episodes ?? 0} ${(s.episodes ?? 0) === 1 ? 'episódio' : 'episódios'}, funcionando` : 'falhou na última avaliação';
+    const status = s.builtin ? t('nativo') : s.ok ? t(s.episodes === 1 ? '{} episódio, funcionando' : '{} episódios, funcionando', s.episodes ?? 0) : t('falhou na última avaliação');
     const langs = (s.langs ?? []).map(langLabel).join(' + ');
-    name.append(el('small', '', [s.host, SITE_KINDS[s.kind] ?? s.kind, langs, status].filter(Boolean).join(' · ')));
+    name.append(el('small', '', [s.host, t(SITE_KINDS[s.kind] ?? s.kind), langs, status].filter(Boolean).join(' · ')));
     row.append(name);
     if (!s.builtin) {
-      const test = el('button', 'plain', 'Testar');
+      const test = el('button', 'plain', t('Testar'));
       test.onclick = () => runProbe({ host: s.host }, test);
-      const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', `Remover site: ${s.name}`);
+      const rm = el('button', 'icon'); rm.append(icon('x')); rm.setAttribute('aria-label', t('Remover site: {}', s.name));
       rm.onclick = () => post('sites/remove', { host: s.host });
       row.append(test, rm);
     }
@@ -762,14 +892,14 @@ function renderSites(sites) {
 }
 async function runProbe(body, btn) {
   const label = btn.textContent;
-  btn.disabled = true; btn.textContent = 'Avaliando…';
-  $('sitereport').replaceChildren(el('p', 'hint', 'Os agentes estão testando o acesso aos episódios…'));
+  btn.disabled = true; btn.textContent = t('Avaliando…');
+  $('sitereport').replaceChildren(el('p', 'hint', t('Os agentes estão testando o acesso aos episódios…')));
   const data = await post(body.host ? 'sites/check' : 'sites/probe', body);
   btn.disabled = false; btn.textContent = label;
   if (!data) { $('sitereport').replaceChildren(); return; }
   $('sitereport').replaceChildren(...data.report.map((r) => {
     const row = el('div', 'verdict');
-    row.append(el('strong', r.ok ? 'ok' : 'bad', r.ok ? '✓' : '✗'), el('span', '', r.name), el('span', 'hint', r.detail));
+    row.append(el('strong', r.ok ? 'ok' : 'bad', r.ok ? '✓' : '✗'), el('span', '', tr(r.name)), el('span', 'hint', tr(r.detail)));
     return row;
   }));
   if (data.ok && data.site) $('siteurl').value = '';
@@ -781,7 +911,7 @@ function hideEpisodes() { $('eps').hidden = true; $('eplist').replaceChildren();
 $('epsclose').onclick = hideEpisodes;
 function showEpisodes({ title, episodes }, url, path) {
   if (view !== 'tv') show('tv');
-  $('epstitle').textContent = path === 'queue' ? `${title}: qual vai para a fila?` : `${title}: qual episódio?`;
+  $('epstitle').textContent = t(path === 'queue' ? '{}: qual vai para a fila?' : '{}: qual episódio?', title);
   const list = $('eplist');
   list.replaceChildren();
   const hist = (state.history ?? []).filter((x) => cleanId(x.link) === cleanId(url) && x.episode != null);
@@ -789,12 +919,12 @@ function showEpisodes({ title, episodes }, url, path) {
   const lastSeen = hist[0]?.episode;
   let season = null;
   for (const ep of episodes) {
-    if (ep.season !== season) { season = ep.season; list.append(el('h3', '', `Temporada ${season}`)); }
-    const b = el('button', 'ep'), name = el('span', '', ep.title ?? 'Episódio ' + ep.number);
-    if (ep.audio) name.append(el('small', '', ep.audio));
+    if (ep.season !== season) { season = ep.season; list.append(el('h3', '', t('Temporada {}', season))); }
+    const b = el('button', 'ep'), name = el('span', '', ep.title ?? t('Episódio {}', ep.number));
+    if (ep.audio) name.append(el('small', '', tr(ep.audio)));
     if (seen.has(cleanId(ep.id))) {
       b.classList.add('seen');
-      name.append(el('small', 'seen', cleanId(lastSeen) === cleanId(ep.id) ? 'último visto' : 'já visto'));
+      name.append(el('small', 'seen', t(cleanId(lastSeen) === cleanId(ep.id) ? 'último visto' : 'já visto')));
     }
     b.append(el('span', 'num', ep.number), name);
     b.onclick = async () => {
@@ -814,12 +944,12 @@ function showEpisodes({ title, episodes }, url, path) {
 
 // ---- Arquivos do PC: pastas + vídeos em andamento ----
 let localCur = null, localStarted = false, localFilter = '';
-const fmtSize = (b) => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', ',') + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.round(b / 1e3) + ' KB';
+const fmtSize = (b) => b >= 1e9 ? (b / 1e9).toFixed(1).replace('.', lang === 'en' ? '.' : ',') + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(0) + ' MB' : Math.round(b / 1e3) + ' KB';
 async function loadLocal(dir) {
   let data;
   try { data = await (await fetch('/api/local/list' + (dir ? '?path=' + encodeURIComponent(dir) : ''))).json(); }
   catch { $('localpath').textContent = OFFLINE; return; }
-  if (data.error || data.login) { $('localpath').textContent = data.error ?? 'Entre com a senha.'; return; }
+  if (data.error || data.login) { $('localpath').textContent = tr(data.error) ?? t('Entre com a senha.'); return; }
   localCur = data; localFilter = ''; $('localsearch').value = '';
   renderLocalChrome();
   renderLocalList();
@@ -828,11 +958,11 @@ function renderLocalChrome() {
   const data = localCur;
   $('localup').disabled = data.path == null;
   $('localshortcuts').replaceChildren(...(data.shortcuts ?? []).map((s) => {
-    const b = el('button', '', s.name); b.onclick = () => loadLocal(s.path); return b;
+    const b = el('button', '', tr(s.name)); b.onclick = () => loadLocal(s.path); return b;
   }));
   const cr = $('localpath'); cr.replaceChildren();
   const crumb = (label, target) => { const b = el('button', '', label); b.onclick = () => loadLocal(target); cr.append(b); };
-  crumb('Este PC', null);
+  crumb(t('Este PC'), null);
   let acc = '';
   for (const p of (data.path ?? '').split('\\').filter(Boolean)) { acc += p + '\\'; cr.append('›'); crumb(p, acc); }
 }
@@ -842,13 +972,13 @@ function renderLocalList() {
   list.replaceChildren();
   const item = (ic, label, onclick, size) => {
     const b = el('button', 'file'); b.append(icon(ic), el('span', 'name', label));
-    if (size != null) b.append(el('span', 'size', fmtSize(size)), el('span', 'do', 'Melhorar'));
+    if (size != null) b.append(el('span', 'size', fmtSize(size)), el('span', 'do', t('Melhorar')));
     b.onclick = onclick; list.append(b);
   };
   for (const d of data.drives ?? []) if (has({ name: d })) item('drive', d, () => loadLocal(d));
   for (const d of (data.dirs ?? []).filter(has)) item('folder', d.name, () => loadLocal(d.path));
   for (const x of (data.files ?? []).filter(has)) item('film', x.name, () => post('local/enhance', { path: x.path, fast: $('localfast').checked, quality: +radio('localquality'), engine: radio('localengine') }), x.size);
-  if (!list.children.length) list.append(el('p', 'nothing', f ? 'Nada com esse nome nesta pasta.' : 'Não há vídeos nem pastas aqui.'));
+  if (!list.children.length) list.append(el('p', 'nothing', t(f ? 'Nada com esse nome nesta pasta.' : 'Não há vídeos nem pastas aqui.')));
 }
 $('localsearch').oninput = () => { localFilter = $('localsearch').value; renderLocalList(); };
 $('localup').onclick = () => { if (localCur && localCur.path != null) loadLocal(localCur.parent); };
@@ -863,15 +993,15 @@ function renderLocalJobs(jobs) {
     const row = el('div', 'job'), acts = el('div', 'acts');
     const act = (label, cls, fn) => { const b = el('button', cls, label); b.onclick = fn; acts.append(b); };
     row.append(el('strong', '', j.name));
-    row.append(el('span', 'hint', { queued:'Esperando a vez', transcoding:[`Melhorando, ${j.progress}%`, left(j.eta)].filter(Boolean).join(', '), ready:`Salvo em ${j.outPath}`, cancelled:'Cancelado' }[j.phase] ?? `Não deu certo. ${j.error ?? ''}`));
+    row.append(el('span', 'hint', { queued:t('Esperando a vez'), transcoding:[t('Melhorando, {}%', j.progress), left(j.eta)].filter(Boolean).join(', '), ready:t('Salvo em {}', j.outPath), cancelled:t('Cancelado') }[j.phase] ?? t('Não deu certo. {}', tr(j.error))));
     if (j.mode) row.append(el('span', 'hint', quality(j.mode)));
     if (j.phase === 'transcoding' && hwText()) row.append(el('span', 'hint', hwText()));
     if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
-    if (live(j)) act('Cancelar', 'stop', () => post('local/cancel', { id: j.id }));
+    if (live(j)) act(t('Cancelar'), 'stop', () => post('local/cancel', { id: j.id }));
     if (j.phase === 'ready' && inApp) {
-      act('Assistir', 'go', () => openPlayer([{ path: j.outPath, label: [j.name, quality(j.mode)].filter(Boolean).join(' - ') }]));
-      const [from, to] = quality(j.mode).split(', saída ');
-      act('Comparar com o original', '', () => openPlayer([{ path: j.path, label: from || 'Original' }, { path: j.outPath, label: to ? `Melhorado ${to}` : 'Melhorado' }]));
+      act(t('Assistir'), 'go', () => openPlayer([{ path: j.outPath, label: [j.name, quality(j.mode)].filter(Boolean).join(' - ') }]));
+      const [from, to] = quality(j.mode).split(t(', saída '));
+      act(t('Comparar com o original'), '', () => openPlayer([{ path: j.path, label: from || 'Original' }, { path: j.outPath, label: to ? t('Melhorado {}', to) : t('Melhorado') }]));
     }
     if (acts.children.length) row.append(acts);
     return row;
@@ -883,17 +1013,17 @@ $('auth').onsubmit = async (e) => { e.preventDefault(); if (await post(state.set
 $('send').onsubmit = async (e) => {
   e.preventDefault();
   const btn = e.submitter ?? $('sendgo'), path = btn.value, label = btn.textContent, url = $('link').value;
-  $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = true; btn.textContent = path === 'watch' ? 'Preparando…' : 'Enviando…';
-  $('activity').textContent = 'Analisando o link…'; $('activity').hidden = false;
+  $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = true; btn.textContent = t(path === 'watch' ? 'Preparando…' : 'Enviando…');
+  $('activity').textContent = t('Analisando o link…'); $('activity').hidden = false;
   const data = await post(path, { url, enhance: $('enhance').checked, ...choices(), audio: radio('audio') });
   if (data?.choose) { if (data.link) $('link').value = data.link; showEpisodes(data.choose, data.link ?? url, path); }
   else if (data) { hideEpisodes(); $('link').value = data.link ?? url; }
   $('sendgo').disabled = $('sendq').disabled = $('sendpc').disabled = false; btn.textContent = label;
 };
 $('skip').onclick = async () => {
-  $('skip').disabled = true; $('skip').textContent = 'Pulando…';
+  $('skip').disabled = true; $('skip').textContent = t('Pulando…');
   await post('queue/next');
-  $('skip').disabled = false; $('skip').textContent = 'Pular para o próximo';
+  $('skip').disabled = false; $('skip').textContent = t('Pular para o próximo');
 };
 $('next').onclick = () => {
   if (view !== 'tv') show('tv');

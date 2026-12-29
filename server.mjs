@@ -1504,14 +1504,17 @@ function siteName(html, host) {
 
 // Página inicial do navegador embutido ("Navegar"): cartões dos sites suportados.
 // É servida em /browse e não precisa de senha (não expõe nada além dos hosts).
-export function browseHome(sites) {
+export function browseHome(sites, en = false) {
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const cards = (sites ?? []).filter((s) => s?.host).map((s) => {
     const langs = Array.isArray(s.langs) ? s.langs.filter(Boolean).join(' + ') : '';
     return `<a href="https://${esc(s.host)}/"><strong>${esc(s.name ?? s.host)}</strong><span>${esc(s.host + (langs ? ' · ' + langs : ''))}</span></a>`;
   }).join('\n');
-  return BROWSE_TEMPLATE.replace('<!--cards-->', cards);
+  const page = en ? BROWSE_TEMPLATE.replace('lang="pt-BR"', 'lang="en"').replace('Navegar nos sites', 'Browse the sites').replace(BROWSE_HINT, BROWSE_HINT_EN) : BROWSE_TEMPLATE;
+  return page.replace('<!--cards-->', () => cards);
 }
+const BROWSE_HINT = 'Abra um site, ache o anime e, na página do episódio, clique em <strong>Usar este link</strong> na barra de cima. O Senpai Cast reconhece o link e continua dali. Para um site novo, digite o endereço na barra de cima.';
+const BROWSE_HINT_EN = 'Open a site, find the anime and, on the episode page, click <strong>Use this link</strong> in the bar above. Senpai Cast recognizes the link and takes it from there. For a new site, type the address in the bar above.';
 const BROWSE_TEMPLATE = `<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sites — Senpai Cast</title>
 <style>
@@ -1528,7 +1531,7 @@ a span{font-size:12px;color:#93a1b5}
 </style></head>
 <body>
 <h1>Navegar nos sites</h1>
-<p class="hint">Abra um site, ache o anime e, na página do episódio, clique em <strong>Usar este link</strong> na barra de cima. O Senpai Cast reconhece o link e continua dali. Para um site novo, digite o endereço na barra de cima.</p>
+<p class="hint">${BROWSE_HINT}</p>
 <div class="grid">
 <!--cards--></div>
 </body></html>`;
@@ -2734,7 +2737,7 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; frame-ancestors 'none'");
       return send(200, page(), 'text/html; charset=utf-8');
     }
-    if (req.method === 'GET' && url === '/browse') return send(200, browseHome(sites.publicList()), 'text/html; charset=utf-8');
+    if (req.method === 'GET' && url === '/browse') return send(200, browseHome(sites.publicList(), /[?&]lang=en\b/.test(req.url)), 'text/html; charset=utf-8');
     if (req.method === 'GET' && url === '/qrcode.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(fs.readFileSync(QRCODE));
