@@ -98,6 +98,14 @@ async Task Answer(HttpListenerContext c)
     if (url == "/gg/show-episode-1-english-subbed/") { c.Response.ContentType = "text/html"; reply = """<html lang="en-US"><body><li class="player-type-link" data-src="http://localhost:18091/gg/player?source=blogger"><span>SD</span></li></body></html>"""; }
     if (url.StartsWith("/gg/player")) { c.Response.ContentType = "text/html"; reply = """<script>var fileUrl = "http://localhost:18091/gg/sd.mp4";</script>"""; }
     if (url == "/gg/sd.mp4") { c.Response.StatusCode = 206; reply = "video"; }
+    // Site falso do Meus Animes: lista com temporadas (se-t) e player meusdoramas
+    // (SPA #/video/<tmdb>/<temp>/<ep> que resolve por posts/get-video.php).
+    if (url == "/ms/a/show/") { c.Response.ContentType = "text/html"; reply = """<html lang="pt-BR"><head><title>Assistir MS Show Todos os Episodios Online - Meus Animes</title></head><body><div class='se-c'><div class='se-q'><span class='se-t se-o'>1</span></div><ul class='episodios'><li class='mark-1'><div class='numerando'>1 - 1</div><div class='episodiotitle'><a href='http://localhost:18091/ms/e/show-1-episodio-1/'>Episódio 1</a></div></li></ul></div><div class='se-c'><div class='se-q'><span class='se-t'>2</span></div><ul class='episodios'><li class='mark-1'><div class='numerando'>2 - 1</div><div class='episodiotitle'><a href='http://localhost:18091/ms/e/show-2-episodio-1/'>Episódio 1</a></div></li></ul></div></body></html>"""; }
+    if (url == "/ms/e/show-1-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='option-2'><iframe src='http://localhost:18091/ms/serv/#/video/62255/1/1/'></iframe></div>"""; }
+    if (url == "/ms/e/show-2-episodio-1/") { c.Response.ContentType = "text/html"; reply = """<div id='option-2'><iframe src='http://localhost:18091/ms/serv/#/video/62255/2/1/'></iframe></div>"""; }
+    if (url == "/posts/get-video.php?episode_number=1&season_number=1&tmdb=62255") { c.Response.ContentType = "application/json"; reply = """{"success":true,"videoUrl":"http://localhost:18091/ms/720.mp4"}"""; }
+    if (url == "/posts/get-video.php?episode_number=1&season_number=2&tmdb=62255") { c.Response.ContentType = "application/json"; reply = """{"success":true,"videoUrl":[{"label":"720p","file":"http://localhost:18091/ms/720.mp4"}]}"""; }
+    if (url == "/ms/720.mp4") { c.Response.StatusCode = 206; c.Response.ContentType = "video/mp4"; reply = "video"; }
     // Site falso com "protetor" (tap_secure_issue): o episódio não tem iframe; o
     // link sai pelo admin-ajax → prot.php (destination) → bridge (302) → página
     // com timer/cookie → unlock → player.php?id= → iframe do player de verdade.
@@ -403,6 +411,20 @@ Check(await Until(() => local.Jobs[0].Phase == "failed") && File.ReadAllText(goo
     Check(ggJson.Contains("show-episode-2") && ggJson.Contains("show-episode-3") && !ggJson.Contains("Archives") && !ggJson.Contains("other-episode"), "site com slug lista episódios de todas as páginas, sem sidebar nem Archives");
     var ggOne = await Resolvers.ResolveLink(Api + "/gg/category/show/", Api + "/gg/show-episode-1-english-subbed/", null);
     Check(ggOne.StreamUrl == Api + "/gg/sd.mp4", "site com slug resolve o episódio pelo player data-src");
+
+    // Meus Animes: lista com temporadas (se-t) e player meusdoramas (SPA get-video.php).
+    var msStore = new SiteStore();
+    var msList = Resolvers.ParseDooPlayEpisodes("""<div class='se-c'><span class='se-t se-o'>1</span><div class='episodiotitle'><a href='/e/show-1-episodio-1/'>Episódio 1</a></div></div><div class='se-c'><span class='se-t'>2</span><div class='episodiotitle'><a href='/e/show-2-episodio-1/'>Episódio 1</a></div></div>""", Api);
+    Check(msList.Count == 2 && msList[0].Season == 1 && msList[1].Season == 2 && msList[1].Number == 1, "lista DooPlay separa temporadas pelos marcadores se-t");
+    Check(Resolvers.MeusPlayerVideo(Api + "/ms/serv/#/video/62255/2/1/") == (Api, "62255", "2", "1") && Resolvers.MeusPlayerVideo("https://outro.example/embed/1") == null, "reconhece o hash #/video/<tmdb>/<temp>/<ep> do player meusdoramas");
+    var msProbe = await SiteAgents.Probe(Api + "/ms/a/show/", msStore);
+    Check(msProbe.Ok && msProbe.Site!.Kind == "players" && msProbe.Site.Episodes == 2 && msProbe.Site.Langs.Contains("pt-BR"), "agente players aprova Meus Animes pelo player meusdoramas");
+    Resolvers.Sites = msStore;
+    var msJson = JsonSerializer.Serialize((await Resolvers.ResolveLink(Api + "/ms/a/show/", null, null)).Choose);
+    Check(msJson.Contains("show-2-episodio-1") && msJson.Contains("MS Show"), "Meus Animes lista as duas temporadas com o título limpo");
+    var msOne = await Resolvers.ResolveLink(Api + "/ms/a/show/", Api + "/ms/e/show-1-episodio-1/", null);
+    var msTwo = await Resolvers.ResolveLink(Api + "/ms/a/show/", Api + "/ms/e/show-2-episodio-1/", null);
+    Check(msOne.StreamUrl == Api + "/ms/720.mp4" && msTwo.StreamUrl == Api + "/ms/720.mp4", "player meusdoramas resolve videoUrl em texto e em lista rotulada");
 
     // AnimesDigital: lista item_ep e o base64 escondido no iframe.
     Check(Resolvers.AnimesdigitalKind("https://animesdigital.org/anime/a/1") == "anime" && Resolvers.AnimesdigitalKind("https://animesdigital.org/video/a/11/") == "episode" && Resolvers.AnimesdigitalKind("https://evil.com/anime/a/1") == null, "AnimesDigital reconhece anime e episódio");
