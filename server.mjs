@@ -113,7 +113,7 @@ export class History {
     this.items = this.items.filter((it) => `${it.link}|${it.episode ?? ''}` !== key);
     this.items.unshift({ link, episode: episode ?? null, title: title ?? null, number: number ?? null, enhance: !!enhance, fast: !!fast, audio: audio ?? null, mode: mode ?? null, at: Date.now() });
     this.items = this.items.slice(0, 30);
-    this.lastLink = link;
+    if (parseLink(link)) this.lastLink = link; // um arquivo do PC não toma o campo do link
     this.save();
   }
   clear() { this.items = []; this.save(); }
@@ -1752,6 +1752,7 @@ export class Enhancer {
   // do Anime4K dobra a resolução até alcançar o alvo (1080/1440/2160). O 1º passe
   // restaura as linhas; os seguintes só upsam. Sem limite de nível h264 — é pra PC.
   label(height, fast, targetH = 1080, engine) {
+    if (engine === 'none') return `${height ?? 720}p → ${Math.min(height ?? 720, targetH)}p · com legenda`;
     return `${height ?? 720}p → ${targetH}p${engine === 'esrgan' ? ' · Real-ESRGAN' : fast ? ' · rápido' : ''}`;
   }
   localUpscale(height, fast, targetH) {
@@ -1873,9 +1874,10 @@ export class Enhancer {
     const base = ['-hide_banner', '-loglevel', 'error', '-nostats'], tail = [...encoder, '-c:a', 'aac', '-b:a', '192k', '-ac', '2', ...out];
     const bad = (err) => new Error(`Não consegui melhorar a imagem. ${err.slice(-300)}`.trim());
     if (engine !== 'esrgan') {
-      const { vf, shaders } = this.localUpscale(height, fast, targetH);
+      const plain = engine === 'none'; // sem melhoria: só grava a legenda na imagem, que a TV não mostra sozinha
+      const { vf, shaders } = plain ? { shaders: {}, vf: `scale=w='min(iw,${Math.round(targetH * 16 / 9)})':h='min(ih,${targetH})':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p` } : this.localUpscale(height, fast, targetH);
       for (const [name, content] of Object.entries(shaders)) fs.writeFileSync(path.join(work, name), content);
-      const args = [...base, '-nostdin', ...options, '-i', input, '-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk',
+      const args = [...base, '-nostdin', ...options, '-i', input, ...(plain ? [] : ['-init_hw_device', 'vulkan=vk', '-filter_hw_device', 'vk']),
         '-vf', vf + burn, '-map', '0:v:0', '-map', '0:a:0?', ...tail, '-progress', 'pipe:1'];
       const { code, err } = await run(this.ffmpeg, args, { cwd: work, stdio: ['ignore', 'pipe', 'pipe'], onProc: (p) => {
         let buf = '';
@@ -2171,6 +2173,31 @@ export class Enhancer {
 // do Enhancer. Um job por vez (GPU); os demais esperam na fila.
 const LOCAL_VIDEO_EXT = /\.(mp4|m4v|mkv|webm|mov|avi|ts|m2ts|flv|wmv)$/i;
 
+function localVideo(filePath) {
+  if (typeof filePath !== 'string' || !LOCAL_VIDEO_EXT.test(filePath)) throw new Error('Escolha um arquivo de vídeo.');
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Arquivo não encontrado.');
+  return resolved;
+}
+// O vídeo do PC que veio no lugar de um link; null se não for um caminho do Windows.
+const videoFromPath = (value) => /^([a-z]:[\\/]|\\\\)/i.test(value ?? '') ? localVideo(value) : null;
+const VIDEO_TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.mov': 'video/quicktime', '.avi': 'video/x-msvideo', '.ts': 'video/mp2t', '.m2ts': 'video/mp2t', '.flv': 'video/x-flv', '.wmv': 'video/x-ms-wmv' };
+
+// Entrega o arquivo inteiro ou o pedaço pedido (Range), sem carregar tudo na memória.
+function sendFile(req, res, file) {
+  const { size } = fs.statSync(file), m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? ''), part = m && (m[1] || m[2]);
+  const start = !part ? 0 : m[1] ? +m[1] : Math.max(0, size - m[2]), end = part && m[1] && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+  const headers = { 'Content-Type': VIDEO_TYPES[path.extname(file).toLowerCase()], 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  if (part && start > end) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+  if (part) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  res.writeHead(part ? 206 : 200, { ...headers, 'Content-Length': end - start + 1 });
+  if (req.method === 'HEAD' || !size) return res.end();
+  const stream = fs.createReadStream(file, { start, end });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
 export class LocalEnhancer {
   constructor({ enhancer, outputDirName = 'melhorados' } = {}) {
     this.enhancer = enhancer;
@@ -2192,7 +2219,7 @@ export class LocalEnhancer {
     return defs.map((d) => ({ name: d.name, icon: d.icon, path: d.paths.find((p) => fs.existsSync(p)) })).filter((s) => s.path);
   }
   // Sem caminho, lista as unidades (C:\, D:\…). Com caminho, lista subpastas e
-  // arquivos de vídeo. Só nomes são expostos; o conteúdo não é servido por HTTP.
+  // arquivos de vídeo. Só nomes são expostos; o conteúdo só sai para o Castor, neste PC.
   // Pastas de sistema/ocultas ficam de fora pra navegação ficar limpa.
   list(dir) {
     const shortcuts = this.shortcuts();
@@ -2215,9 +2242,7 @@ export class LocalEnhancer {
   }
   add(filePath, fast, quality, engine) {
     if (!this.enhancer) throw new Error('A melhoria de imagem não está disponível.');
-    if (typeof filePath !== 'string' || !LOCAL_VIDEO_EXT.test(filePath)) throw new Error('Escolha um arquivo de vídeo.');
-    const resolved = path.resolve(filePath);
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('Arquivo não encontrado.');
+    const resolved = localVideo(filePath);
     const targetH = [1080, 1440, 2160].includes(+quality) ? +quality : 1080;
     const dir = path.dirname(resolved), stem = (n) => path.basename(n, path.extname(n)).toLowerCase();
     // ep.mkv e ep.mp4 na mesma pasta: o nome completo evita que uma cópia apague a outra.
@@ -2726,7 +2751,32 @@ function isLocalSocket(req) {
 export function createApp({ castor, auth, page, enhancer, history = new History(), sites = new SiteStore(SITES_FILE) }) {
   const queue = enhancer ? new Queue({ castor, enhancer }) : null;
   const local = enhancer ? new LocalEnhancer({ enhancer }) : null;
-  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: true, fast: info.fast, audio: info.audio, mode: info.mode });
+  if (queue) queue.onCast = (info) => history.record({ link: info.link, episode: info.episode, title: info.title, number: info.number, enhance: info.engine !== 'none', fast: info.fast, audio: info.audio, mode: info.mode });
+  // O que tocar: link de site ou caminho de um vídeo do PC, que já é o próprio vídeo.
+  const readLink = async (body) => {
+    const file = videoFromPath(body.url);
+    if (file) return { link: file, file: { streamUrl: file, cacheTag: String(fs.statSync(file).mtimeMs) } }; // trocou o arquivo: melhora de novo
+    const input = parseLink(body.url);
+    if (!input) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
+    const found = await canonicalizeLink(input, body.episode, sites);
+    history.link(found.link);
+    return found;
+  };
+  let casting = null; // o arquivo do PC que a TV está passando sem melhoria
+  // O arquivo original vai para a TV. Com legenda dentro, ela é gravada na imagem: nem toda TV mostra a que vem à parte.
+  const castFile = async (file, body, resolved, port, progress) => {
+    progress('Analisando o vídeo…');
+    const info = await enhancer?.probe(file, null, false).catch(() => null); // sem conseguir ler, deixa o Castor tentar
+    if (info?.subtitle != null) {
+      const item = queueItem(file, body, { ...resolved, cacheTag: `${resolved.cacheTag}|legenda` }, true, null);
+      return queue.playNow({ ...item, engine: 'none', quality: 1080, live: true }, progress);
+    }
+    // O Castor só lê http: o arquivo é entregue por aqui.
+    casting = { token: randomBytes(8).toString('hex'), file };
+    progress('Enviando o vídeo para a TV…');
+    await castor.start(file, `http://127.0.0.1:${port}/file/${casting.token}/video${path.extname(file).toLowerCase()}`, { delivery: 'DELIVERY_SERVE' });
+    history.record({ link: file, title: body.title, enhance: false });
+  };
   const handler = async (req, res) => {
     const url = (req.url ?? '/').split('?')[0];
     const send = (code, body, type = 'application/json; charset=utf-8') => {
@@ -2752,6 +2802,12 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       const type = hls[2] === 'ready' ? 'application/json' : hls[2].endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t';
       res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
       return res.end(data);
+    }
+    // Só o Castor, neste PC, busca o arquivo; para a TV quem entrega é ele.
+    const own = /^\/file\/([a-f0-9]{16})\/video\.\w+$/.exec(url);
+    if (own && (req.method === 'GET' || req.method === 'HEAD')) {
+      if (!isLocalSocket(req) || casting?.token !== own[1]) return send(404, '');
+      return fs.existsSync(casting.file) ? sendFile(req, res, casting.file) : send(404, '');
     }
     try {
       if (url.startsWith('/api/')) {
@@ -2810,19 +2866,16 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (!auth.valid(req)) throw new HttpError(401, 'Entre com a senha.');
       if (url === '/api/queue') {
         if (!queue) throw new HttpError(400, 'A fila precisa da melhoria de imagem.');
-        const input = parseLink(body.url);
-        if (!input) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
-        const { link, episode } = await canonicalizeLink(input, body.episode, sites);
-        history.link(link);
+        const { link, episode, file } = await readLink(body);
         const act = beginActivity();
         try {
           act.set('Analisando o link…');
-          const resolved = await resolveLink(link, episode, body.audio, sites, act.set);
+          const resolved = file ?? await resolveLink(link, episode, body.audio, sites, act.set);
           if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose, link }));
           if (!resolved.streamUrl) throw new HttpError(400, 'A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.');
           act.set('Colocando na fila…');
           queue.add(queueItem(link, body, resolved, true, episode));
-          return send(200, JSON.stringify({ ok: true, queued: true, link }));
+          return send(200, JSON.stringify({ ok: true, queued: true, link: file ? null : link }));
         } finally { act.done(); }
       }
       if (url === '/api/queue/clear') { queue?.clear(); return send(200, JSON.stringify({ ok: true })); }
@@ -2858,15 +2911,12 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
       if (!action) throw new HttpError(404, 'Não encontrado.');
       let replyLink = null;
       if (action === 'cast' || action === 'watch') {
-        const input = parseLink(body.url);
-        if (!input) throw new HttpError(400, 'Cole um link completo, começando com http:// ou https://');
-        const { link, episode } = await canonicalizeLink(input, body.episode, sites);
-        replyLink = link;
-        history.link(link);
+        const { link, episode, file } = await readLink(body);
+        replyLink = file ? null : link; // o campo do link fica para os sites
         const act = beginActivity();
         try {
           act.set('Analisando o link…');
-          const resolved = await resolveLink(link, episode, body.audio, sites, act.set);
+          const resolved = file ?? await resolveLink(link, episode, body.audio, sites, act.set);
           if (resolved.choose) return send(200, JSON.stringify({ choose: resolved.choose, link }));
           const { streamUrl, delivery, headers, captions } = resolved;
           if (body.enhance || action === 'watch') {
@@ -2875,10 +2925,14 @@ export function createApp({ castor, auth, page, enhancer, history = new History(
             const item = queueItem(link, body, resolved, action === 'cast', episode);
             if (action === 'watch') {
               act.set('Preparando o vídeo para assistir no PC…');
-              return send(200, JSON.stringify({ ok: true, file: await queue.watch(item, act.set), mode: item.mode ?? null, link }));
+              return send(200, JSON.stringify({ ok: true, file: await queue.watch(item, act.set), mode: item.mode ?? null, link: replyLink }));
             }
             act.set('Preparando o vídeo para a TV…');
             await queue.playNow(item, act.set);
+          } else if (file) {
+            queue?.cancelAll();
+            enhancer?.stop();
+            await castFile(link, body, file, req.socket.localPort, act.set);
           } else {
             queue?.cancelAll();
             enhancer?.stop();

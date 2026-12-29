@@ -19,7 +19,7 @@ It runs on Windows, works with DLNA and Chromecast TVs, and stays entirely insid
 - **Prepares the next episode.** The queue processes the next one while the current one plays, and moves on by itself.
 - **Lets you pick dubbed or subtitled**, when the episode has both.
 - **Burns the subtitles into the video.** Subtitles embedded in MKV files show up on any TV.
-- **Upscales videos already on your PC.** It saves a 1080p, 1440p or 4K copy in a folder named `melhorados` (Portuguese for “upscaled”), next to the original.
+- **Plays videos already on your PC.** On the TV or in the app's player, with the original picture, upscaled while you watch, or only once it is done. They can join the queue too. If you would rather keep it, it saves a 1080p, 1440p or 4K copy in a folder named `melhorados` (Portuguese for “upscaled”), next to the original.
 - **Compares before and after.** The app's player shows the original and the upscaled version side by side, in sync.
 - **Remembers what you watched.** The history replays an episode with one tap, and the ones already upscaled play instantly. The anime link stays in the field, and the episode list marks the ones you have seen and the last one.
 - **Fits your phone.** There, the screen becomes tabs (On TV, Queue, Watched and More), with the options collapsed.
@@ -80,7 +80,7 @@ The same server also exists in Node.js (22 or newer) as an alternative, chosen i
 
 Under **On TV**, paste the link and choose **Play on TV** or **Add to queue**. If the link is for a show, the episode list appears next. Playing something right away empties the queue. The player sits at the bottom on the PC and at the top on the phone.
 
-Under **PC files**, choose the resolution and click a video to create the upscaled copy.
+Under **PC files**, click a video and choose **Play on TV**, **Watch on PC**, **Add to queue** or **Save upscaled copy**. In the options, clear **Upscale while watching** to see the original, or **Start before it finishes** to wait for the whole video.
 
 In the app, **Browse** opens the sites inside the window (with an ad blocker you can turn off in the bar). On the anime or episode page, **Use this link** returns the address to the link field and carries on as if you had pasted it.
 

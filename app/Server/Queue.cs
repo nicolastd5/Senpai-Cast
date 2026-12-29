@@ -15,7 +15,7 @@ sealed class QueueItem
     public string? CacheKey { get; set; }
     public string? Mode { get; set; } // original e saída, depois que o vídeo é lido
     public int Quality { get; set; } = 1080;
-    public string Engine { get; set; } = "anime4k";
+    public string Engine { get; set; } = "anime4k"; // "none": sem melhoria, só com a legenda gravada
     public bool Live { get; set; } // começa antes de terminar
 }
 

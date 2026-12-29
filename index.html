@@ -168,7 +168,10 @@
   .file .name { flex:1; }
   .file .ico, .file .size { color:var(--dim); }
   .file .size { font-size:.9rem; white-space:nowrap; font-variant-numeric:tabular-nums; }
-  .file .do { color:var(--accent); font-weight:600; }
+  .pick > summary { display:flex; align-items:center; gap:.5rem; border-radius:6px; cursor:pointer; list-style:none; }
+  .pick > summary::-webkit-details-marker { display:none; }
+  .pick[open] { background:var(--panel); border-radius:6px; }
+  .pick .acts { justify-content:flex-start; flex-wrap:wrap; padding:.2rem .8rem .8rem; }
   .nothing { padding:1.2rem .8rem; color:var(--dim); }
   .field { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.4rem 1rem; }
   #localjobs { display:grid; gap:.5rem; }
@@ -421,8 +424,8 @@
 
   <main id="viewpc" class="view" hidden>
     <section aria-label="Escolher vídeo do PC" style="min-width:0">
-      <h1>Melhorar um vídeo do PC</h1>
-      <p class="hint">A cópia melhorada vai para a pasta “melhorados”, ao lado do original.</p>
+      <h1>Vídeos do PC</h1>
+      <p class="hint">Escolha um vídeo para passar na TV, assistir aqui ou salvar melhorado.</p>
       <div id="localshortcuts" class="places"></div>
       <div class="pathrow">
         <button id="localup" type="button" class="icon" aria-label="Subir uma pasta"><svg class="ico"><use href="#i-back"/></svg></button>
@@ -435,8 +438,10 @@
     <div class="col aside">
       <section aria-label="Opções do arquivo">
         <details class="fold" open>
-        <summary>Como salvar <span id="localsum"></span></summary>
-        <div class="head"><h2>Como salvar</h2></div>
+        <summary>Opções <span id="localsum"></span></summary>
+        <div class="head"><h2>Opções</h2></div>
+        <label class="check"><input type="checkbox" id="localenhance"><span>Melhorar imagem ao assistir</span></label>
+        <label class="check" title="Espera uma folga e começa, enquanto o resto ainda é melhorado"><input type="checkbox" id="locallive"><span>Começar antes de terminar</span></label>
         <fieldset class="engines" aria-label="Método de melhoria" data-name="localengine"></fieldset>
         <div class="field"><span>Qualidade de saída</span>
           <fieldset class="seg" aria-label="Resolução">
@@ -446,6 +451,7 @@
           </fieldset>
         </div>
         <label class="check"><input type="checkbox" id="localfast"><span>Modo rápido, com menos qualidade</span></label>
+        <p class="hint">Na TV, o máximo é 1080p. A cópia salva vai para a pasta “melhorados”, ao lado do original.</p>
         </details>
       </section>
       <section id="jobs" hidden aria-label="Vídeos em andamento">
@@ -486,9 +492,10 @@ const EN = {
   'Pôr outro episódio desta série': 'Add another episode of this show', 'Começar assim que ficar pronto': 'Start as soon as it is ready',
   'Sites suportados': 'Supported sites', 'Link de um site novo': 'Link to a new site', 'Link do site para avaliar': 'Link of the site to check', 'Avaliar': 'Check',
   'Os agentes testam se dá para listar e tocar os episódios. Se der, o site entra na lista sozinho.': 'The agents test whether the episodes can be listed and played. If they can, the site joins the list by itself.',
-  'Escolher vídeo do PC': 'Choose a video from the PC', 'Melhorar um vídeo do PC': 'Upscale a video from the PC',
-  'A cópia melhorada vai para a pasta “melhorados”, ao lado do original.': 'The upscaled copy goes to the “melhorados” folder, next to the original.',
-  'Subir uma pasta': 'Up one folder', 'Caminho da pasta': 'Folder path', 'Filtrar nesta pasta': 'Filter this folder', 'Opções do arquivo': 'File options', 'Como salvar': 'How to save',
+  'Escolher vídeo do PC': 'Choose a video from the PC', 'Vídeos do PC': 'Videos on the PC',
+  'Escolha um vídeo para passar na TV, assistir aqui ou salvar melhorado.': 'Pick a video to play on the TV, watch here or save upscaled.', 'Melhorar imagem ao assistir': 'Upscale while watching',
+  'Na TV, o máximo é 1080p. A cópia salva vai para a pasta “melhorados”, ao lado do original.': 'On the TV the maximum is 1080p. The saved copy goes to the “melhorados” folder, next to the original.',
+  'Subir uma pasta': 'Up one folder', 'Caminho da pasta': 'Folder path', 'Filtrar nesta pasta': 'Filter this folder', 'Opções do arquivo': 'File options',
   'Resolução': 'Resolution', 'Modo rápido, com menos qualidade': 'Fast mode, at lower quality', 'Vídeos em andamento': 'Videos in progress', 'Seus vídeos': 'Your videos', 'Limpar concluídos': 'Clear finished',
   'Conectando na TV…': 'Connecting to the TV…', 'Procurando o vídeo na página…': 'Looking for the video on the page…', 'Escolhendo a melhor qualidade…': 'Choosing the best quality…',
   'O PC não respondeu. Veja se o Senpai Cast está aberto nele.': 'The PC did not respond. Check that Senpai Cast is open on it.',
@@ -499,6 +506,7 @@ const EN = {
   'Passar na TV agora esvazia a fila.': 'Playing on the TV now empties the queue.', 'Na fila e no PC, a imagem é sempre melhorada.': 'In the queue and on the PC, the video is always upscaled.', 'Na fila, a imagem é sempre melhorada.': 'In the queue, the video is always upscaled.',
   'O último vídeo não abriu. {}': 'The last video did not open. {}', 'Melhorando a imagem, {}%': 'Upscaling, {}%', 'Preparando o vídeo…': 'Preparing the video…', 'Carregando na TV…': 'Loading on the TV…',
   'Imagem melhorada': 'Upscaled', 'imagem melhorada': 'upscaled', 'Melhorando o resto, {}%': 'Upscaling the rest, {}%', 'Melhorando outro vídeo, {}%': 'Upscaling another video, {}%',
+  'Gravando a legenda, {}%': 'Burning in subtitles, {}%', 'Preparando o resto, {}%': 'Preparing the rest, {}%', 'com legenda': 'with subtitles',
   'Original {}, saída {}': 'Original {}, output {}', ', saída ': ', output ', 'rápido': 'fast', 'falta cerca de {}': 'about {} left',
   'Processador, sem placa de vídeo compatível': 'Processor, no compatible graphics card', 'Placa de vídeo: {}': 'Graphics card: {}', '. Gravação: processador': '. Encoding: processor', 'modelo não identificado': 'unknown model',
   'Episódio': 'Episode', 'Episódio {}': 'Episode {}', 'Temporada {}': 'Season {}', 'Pronto: {}': 'Ready: {}', 'Não deu para preparar': 'Could not prepare it', 'Pronto': 'Ready', 'Preparando, {}%': 'Preparing, {}%', 'Esperando': 'Waiting',
@@ -506,7 +514,7 @@ const EN = {
   'API própria': 'Own API', 'Links diretos': 'Direct links', 'Players do site': 'Site players', 'nativo': 'built in', '{} episódio, funcionando': '{} episode, working', '{} episódios, funcionando': '{} episodes, working',
   'falhou na última avaliação': 'failed the last check', 'Testar': 'Test', 'Remover site: {}': 'Remove site: {}', 'Avaliando…': 'Checking…', 'Os agentes estão testando o acesso aos episódios…': 'The agents are testing access to the episodes…',
   '{}: qual vai para a fila?': '{}: which one goes in the queue?', '{}: qual episódio?': '{}: which episode?', 'último visto': 'last watched', 'já visto': 'watched',
-  'Este PC': 'This PC', 'Vídeos': 'Videos', 'Documentos': 'Documents', 'Área de Trabalho': 'Desktop', 'Melhorar': 'Upscale', 'Nada com esse nome nesta pasta.': 'Nothing with that name in this folder.', 'Não há vídeos nem pastas aqui.': 'No videos or folders here.',
+  'Este PC': 'This PC', 'Vídeos': 'Videos', 'Documentos': 'Documents', 'Área de Trabalho': 'Desktop', 'Salvar cópia melhorada': 'Save upscaled copy', 'Nada com esse nome nesta pasta.': 'Nothing with that name in this folder.', 'Não há vídeos nem pastas aqui.': 'No videos or folders here.',
   'Esperando a vez': 'Waiting its turn', 'Melhorando, {}%': 'Upscaling, {}%', 'Salvo em {}': 'Saved to {}', 'Cancelado': 'Canceled', 'Não deu certo. {}': 'It did not work. {}', 'Cancelar': 'Cancel',
   'Assistir': 'Watch', 'Comparar com o original': 'Compare with the original', 'Melhorado': 'Upscaled', 'Melhorado {}': 'Upscaled {}', 'Preparando…': 'Preparing…', 'Enviando…': 'Sending…',
 
@@ -580,7 +588,8 @@ const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls)
 const icon = (id) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), u = document.createElementNS(s.namespaceURI, 'use'); s.setAttribute('class', 'ico'); s.setAttribute('aria-hidden', 'true'); u.setAttribute('href', '#i-' + id); s.append(u); return s; };
 // O estado chega a cada segundo; só redesenha a lista se mudou (não perde foco nem clique).
 const changed = (node, data) => { const sig = JSON.stringify(data); if (node.dataset.sig === sig) return false; node.dataset.sig = sig; return true; };
-const hostOf = (u) => { try { return new URL(u).hostname; } catch { return u; } };
+const isFile = (u) => /^([a-z]:[\\/]|\\\\)/i.test(u ?? ''); // vídeo do PC no lugar do link
+const hostOf = (u) => { if (isFile(u)) return t('Arquivos do PC'); try { return new URL(u).hostname; } catch { return u; } };
 const onPc = ['localhost', '127.0.0.1'].includes(location.hostname);
 const inApp = !!(window.chrome && window.chrome.webview);
 const openPlayer = (files) => { if (inApp) window.chrome.webview.postMessage({ action: 'player', files }); };
@@ -623,8 +632,8 @@ for (const box of document.querySelectorAll('.engines')) box.append(...ENGINES.m
   label.append(input, el('strong', '', name), el('p', '', t(about)));
   return label;
 }));
-for (const id of ['enhance', 'fast', 'localfast', 'live']) {
-  $(id).checked = (localStorage.getItem(id) ?? (id === 'live' ? '1' : '0')) === '1';
+for (const id of ['enhance', 'fast', 'localfast', 'live', 'localenhance', 'locallive']) {
+  $(id).checked = (localStorage.getItem(id) ?? (['live', 'localenhance', 'locallive'].includes(id) ? '1' : '0')) === '1';
   $(id).onchange = () => { localStorage.setItem(id, $(id).checked ? '1' : '0'); showChoices(); };
 }
 const radio = (name) => document.querySelector(`input[name=${name}]:checked`).value;
@@ -638,6 +647,7 @@ function showChoices() {
   const slow = radio('engine') === 'esrgan';
   $('live').closest('label').hidden = $('fast').closest('label').hidden = slow;
   $('localfast').closest('label').hidden = radio('localengine') === 'esrgan';
+  $('locallive').closest('label').hidden = radio('localengine') === 'esrgan' || !$('localenhance').checked;
   $('qualityhint').hidden = +radio('quality') <= 1080;
   const picked = (name) => document.querySelector(`input[name=${name}]:checked`).closest('label').querySelector('span, strong').textContent;
   $('optsum').textContent = [picked('audio'), $('enhance').checked ? `${picked('engine')} ${picked('quality')}` : t('imagem original')].join(', ');
@@ -761,7 +771,7 @@ function renderTv(c, enh, q) {
   if (enh) $('enhbar').style.width = enh.progress + '%';
   if (!active) {
     if (enh) {
-      $('now').textContent = [t('Melhorando a imagem, {}%', enh.progress), left(enh.eta)].filter(Boolean).join(', ');
+      $('now').textContent = [t(plain(enh.mode) ? 'Gravando a legenda, {}%' : 'Melhorando a imagem, {}%', enh.progress), left(enh.eta)].filter(Boolean).join(', ');
       site(quality(enh.mode), hwText() || t('Preparando o vídeo…'));
     }
     return;
@@ -770,7 +780,7 @@ function renderTv(c, enh, q) {
   // O cast só traz o link; o nome do episódio vem do histórico, gravado quando começa a passar.
   const h = c.phase === 'casting' ? (state.history ?? []).find((x) => x.link === c.url) : null;
   $('now').textContent = c.phase !== 'casting' ? PHASES[c.phase] ?? c.phase : c.position == null ? t('Carregando na TV…') : h?.title ? epName(h) : hostOf(c.url);
-  site(tr(c.error) ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? quality(c.enhanceMode) || t('Imagem melhorada') : '', state.finishing ? t('Melhorando o resto, {}%', state.finishing.progress) : '', enh ? t('Melhorando outro vídeo, {}%', enh.progress) : '');
+  site(tr(c.error) ?? (h?.title || loading ? hostOf(c.url) : ''), c.enhanceId ? quality(c.enhanceMode) || t('Imagem melhorada') : '', state.finishing ? t(plain(c.enhanceMode) ? 'Preparando o resto, {}%' : 'Melhorando o resto, {}%', state.finishing.progress) : '', enh ? t('Melhorando outro vídeo, {}%', enh.progress) : '');
   $('bar').disabled = !c.duration;
   if (!loading && !dragging) {
     $('bar').max = c.duration ?? 0;
@@ -787,6 +797,7 @@ function paintBar() {
   b.setAttribute('aria-valuetext', clock(+b.value));
 }
 const site = (...parts) => $('site').replaceChildren(...parts.filter(Boolean).map((t) => el('span', '', t)));
+const plain = (mode) => !!mode?.endsWith('com legenda'); // original, só com a legenda gravada na imagem
 // O servidor manda "720p → 1080p · rápido"; aqui vira "Original 720p, saída 1080p (rápido)".
 const quality = (mode) => {
   const [, from, to, how] = /^(\d+p) → (\d+p)(?: · (.+))?$/.exec(mode ?? '') ?? [];
@@ -843,7 +854,7 @@ function renderHistory(hist) {
     again.append(el('span', 'num', it.number ?? ''), name, meta);
     const play = async (path) => {
       if (path === 'cast' && view !== 'tv') show('tv'); // no celular, o andamento aparece em Na TV
-      const payload = { url: it.link, enhance: it.enhance, ...choices(), audio: it.audio ?? radio('audio'), title: it.title, number: it.number };
+      const payload = { url: it.link, enhance: it.enhance, ...choices(), audio: isFile(it.link) ? null : it.audio ?? radio('audio'), title: it.title, number: it.number };
       if (it.episode != null) payload.episode = it.episode;
       const data = await post(path, payload);
       if (data?.choose) { if (data.link) $('link').value = data.link; showEpisodes(data.choose, data.link ?? it.link, path); }
@@ -961,18 +972,35 @@ function renderLocalChrome() {
   let acc = '';
   for (const p of (data.path ?? '').split('\\').filter(Boolean)) { acc += p + '\\'; cr.append('›'); crumb(p, acc); }
 }
+const localChoices = () => ({ fast: $('localfast').checked, quality: +radio('localquality'), engine: radio('localengine') });
+// O caminho do arquivo vai no lugar do link: TV, player, fila e histórico seguem iguais aos dos sites.
+function playLocal(path, file, enhance = $('localenhance').checked) {
+  const title = file.name.replace(/\.[^.]+$/, '');
+  if (path === 'watch' && !enhance) return openPlayer([{ path: file.path, label: title }]);
+  if (path === 'cast' && narrow.matches) show('tv'); // no celular, o andamento aparece em Na TV
+  return post(path, { url: file.path, title, enhance, ...localChoices(), live: $('locallive').checked });
+}
 function renderLocalList() {
   const data = localCur; if (!data) return;
   const f = localFilter.trim().toLowerCase(), list = $('locallist'), has = (x) => !f || x.name.toLowerCase().includes(f);
   list.replaceChildren();
-  const item = (ic, label, onclick, size) => {
+  const item = (ic, label, onclick) => {
     const b = el('button', 'file'); b.append(icon(ic), el('span', 'name', label));
-    if (size != null) b.append(el('span', 'size', fmtSize(size)), el('span', 'do', t('Melhorar')));
     b.onclick = onclick; list.append(b);
   };
   for (const d of data.drives ?? []) if (has({ name: d })) item('drive', d, () => loadLocal(d));
   for (const d of (data.dirs ?? []).filter(has)) item('folder', d.name, () => loadLocal(d.path));
-  for (const x of (data.files ?? []).filter(has)) item('film', x.name, () => post('local/enhance', { path: x.path, fast: $('localfast').checked, quality: +radio('localquality'), engine: radio('localengine') }), x.size);
+  for (const x of (data.files ?? []).filter(has)) {
+    const pick = el('details', 'pick'), sum = el('summary', 'file'), acts = el('div', 'acts');
+    pick.name = 'localfile'; // abrir um fecha o outro
+    sum.append(icon('film'), el('span', 'name', x.name), el('span', 'size', fmtSize(x.size)));
+    const act = (label, cls, fn) => { const b = el('button', cls, label); b.onclick = async () => { b.disabled = true; b.textContent = t('Preparando…'); await fn(); b.disabled = false; b.textContent = label; }; acts.append(b); };
+    act(t('Passar na TV'), 'go', () => playLocal('cast', x));
+    if (inApp) act(t('Assistir no PC'), '', () => playLocal('watch', x));
+    act(t('Pôr na fila'), '', () => playLocal('queue', x));
+    act(t('Salvar cópia melhorada'), '', () => post('local/enhance', { path: x.path, ...localChoices() }));
+    pick.append(sum, acts); list.append(pick);
+  }
   if (!list.children.length) list.append(el('p', 'nothing', t(f ? 'Nada com esse nome nesta pasta.' : 'Não há vídeos nem pastas aqui.')));
 }
 $('localsearch').oninput = () => { localFilter = $('localsearch').value; renderLocalList(); };
@@ -993,6 +1021,7 @@ function renderLocalJobs(jobs) {
     if (j.phase === 'transcoding' && hwText()) row.append(el('span', 'hint', hwText()));
     if (j.phase === 'transcoding') { const t = el('div', 'track'), b = el('div'); b.style.width = j.progress + '%'; t.append(b); row.append(t); }
     if (live(j)) act(t('Cancelar'), 'stop', () => post('local/cancel', { id: j.id }));
+    if (j.phase === 'ready') act(t('Passar na TV'), inApp ? '' : 'go', () => playLocal('cast', { path: j.outPath, name: j.name }, false));
     if (j.phase === 'ready' && inApp) {
       act(t('Assistir'), 'go', () => openPlayer([{ path: j.outPath, label: [j.name, quality(j.mode)].filter(Boolean).join(' - ') }]));
       const [from, to] = quality(j.mode).split(t(', saída '));
@@ -1021,6 +1050,7 @@ $('skip').onclick = async () => {
   $('skip').disabled = false; $('skip').textContent = t('Pular para o próximo');
 };
 $('next').onclick = () => {
+  if (isFile(state.cast?.url)) return show('pc');
   if (view !== 'tv') show('tv');
   $('link').value = state.cast?.url ?? '';
   $('send').scrollIntoView({ behavior: 'smooth', block: 'center' });

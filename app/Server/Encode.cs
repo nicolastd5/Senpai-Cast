@@ -63,8 +63,11 @@ sealed partial class Enhancer
         if (job.Engine == "esrgan") { await EncodeEsrgan(job, start, tail); return; }
 
         var (vf, _, shaders, _) = LocalUpscale(job.Info.Height, job.Fast, job.TargetH);
+        string[] gpu = ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"];
+        // Sem melhoria: só grava a legenda na imagem, que a TV não mostra sozinha.
+        if (job.Engine == "none") (vf, shaders, gpu) = ($"scale=w='min(iw,{(int)Math.Round(job.TargetH * 16.0 / 9)})':h='min(ih,{job.TargetH})':force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p", new(), []);
         foreach (var kv in shaders) File.WriteAllText(Path.Combine(job.Work, kv.Key), kv.Value);
-        using var p = Run(Ffmpeg, [.. start, "-nostdin", .. job.Options, "-i", job.Input, "-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk",
+        using var p = Run(Ffmpeg, [.. start, "-nostdin", .. job.Options, "-i", job.Input, .. gpu,
             "-vf", vf + job.Burn, "-map", "0:v:0", "-map", "0:a:0?", .. tail, "-progress", "pipe:1"], job.Work);
         job.OnKill(() => p.Kill(true));
         var err = p.StandardError.ReadToEndAsync();

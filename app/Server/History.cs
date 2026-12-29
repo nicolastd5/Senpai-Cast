@@ -59,7 +59,7 @@ sealed class History
         lock (_gate)
         {
             Items = Items.Where(x => $"{x.Link}|{x.Episode ?? ""}" != key).Prepend(item).Take(30).ToList();
-            LastLink = link;
+            if (Resolvers.ParseLink(link) != null) LastLink = link; // um arquivo do PC não toma o campo do link
             Save();
         }
     }

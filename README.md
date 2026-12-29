@@ -19,7 +19,7 @@ Funciona no Windows, com TVs DLNA e Chromecast, tudo dentro da sua rede de casa.
 - **Prepara o próximo episódio.** A fila processa o seguinte enquanto o atual passa e avança sozinha.
 - **Escolhe dublado ou legendado**, quando o episódio tem os dois.
 - **Grava a legenda no vídeo.** Legendas embutidas em MKV aparecem em qualquer TV.
-- **Melhora vídeos que já estão no PC.** Salva uma cópia em 1080p, 1440p ou 4K na pasta `melhorados`, ao lado do original.
+- **Passa os vídeos que já estão no PC.** Na TV ou no player do aplicativo, com a imagem original, melhorada enquanto você assiste ou só depois de pronta. Também entram na fila. Se preferir guardar, salva uma cópia em 1080p, 1440p ou 4K na pasta `melhorados`, ao lado do original.
 - **Compara antes e depois.** O player do aplicativo mostra o original e o melhorado lado a lado, sincronizados.
 - **Lembra o que você viu.** O histórico repete um episódio com um toque, e os já melhorados tocam na hora. O link do anime fica salvo no campo, e a lista de episódios marca os já vistos e o último.
 - **Cabe bem no celular.** Lá, a tela vira abas (Na TV, Fila, Assistidos e Mais), com as opções recolhidas.
@@ -80,7 +80,7 @@ O mesmo servidor existe em Node.js (22 ou mais novo) como alternativa, escolhida
 
 Em **Na TV**, cole o link e escolha **Passar na TV** ou **Pôr na fila**. Se o link for de uma série, a lista de episódios aparece em seguida. Passar algo na hora esvazia a fila. O tocador fica embaixo no PC e no topo no celular.
 
-Em **Arquivos do PC**, escolha a resolução e clique em um vídeo para criar a cópia melhorada.
+Em **Arquivos do PC**, clique em um vídeo e escolha: **Passar na TV**, **Assistir no PC**, **Pôr na fila** ou **Salvar cópia melhorada**. Nas opções, desmarque **Melhorar imagem ao assistir** para ver o original, ou **Começar antes de terminar** para esperar a melhoria inteira.
 
 No aplicativo, **Navegar** abre os sites dentro da janela (com bloqueador de anúncios, que pode ser desligado na barra). Na página do anime ou do episódio, **Usar este link** devolve o endereço ao campo de link e já segue como se você tivesse colado.
 

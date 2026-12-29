@@ -28,6 +28,7 @@ sealed class MidiServer
     readonly LocalEnhancer _local;
     readonly SiteStore _sites;
     WebApplication? _app;
+    (string token, string path)? _file; // o arquivo do PC que a TV está passando sem melhoria
 
     public MidiServer(string root, int port = 8090, string castorApi = "http://127.0.0.1:8091")
     {
@@ -42,7 +43,7 @@ sealed class MidiServer
         _castor.Enhancer = _enh;
         _queue = new Queue(_castor, _enh);
         _local = new LocalEnhancer(_enh);
-        _queue.OnCast = info => _history.Record(info.Link, info.Episode, info.Title, info.Number, true, info.Fast, info.Audio, info.Mode);
+        _queue.OnCast = info => _history.Record(info.Link, info.Episode, info.Title, info.Number, info.Engine != "none", info.Fast, info.Audio, info.Mode);
     }
 
     public async Task StartAsync()
@@ -135,6 +136,46 @@ sealed class MidiServer
         return anime == null ? (link, null) : (anime, link);
     }
 
+    // O que tocar: link de site ou caminho de um vídeo do PC, que já é o próprio vídeo.
+    async Task<(string link, string? episode, Resolved? file)> ReadLink(JsonElement body)
+    {
+        var url = Str(body, "url");
+        if (LocalEnhancer.FromPath(url) is { } path)
+            return (path, null, new Resolved { StreamUrl = path, CacheTag = $"{File.GetLastWriteTimeUtc(path).Ticks}" }); // trocou o arquivo: melhora de novo
+        var input = Resolvers.ParseLink(url) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
+        var (link, episode) = await CanonicalizeAsync(input, Str(body, "episode"));
+        _history.Link(link);
+        return (link, episode, null);
+    }
+
+    // O arquivo original vai para a TV. Com legenda dentro, ela é gravada na imagem: nem toda TV mostra a que vem à parte.
+    async Task CastFile(string path, JsonElement body, Resolved file, Action<string> progress)
+    {
+        progress("Analisando o vídeo…");
+        SourceInfo? info = null;
+        try { info = await _enh.Probe(path, null, false); } catch { } // sem conseguir ler, deixa o Castor tentar
+        if (info?.Subtitle != null)
+        {
+            file.CacheTag += "|legenda";
+            var item = Item(path, body, file, tv: true);
+            (item.Engine, item.Quality, item.Live) = ("none", 1080, true);
+            await _queue.PlayNow(item, progress);
+            return;
+        }
+        // O Castor só lê http: o arquivo é entregue por aqui.
+        var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        _file = (token, path);
+        progress("Enviando o vídeo para a TV…");
+        await _castor.Start(path, $"http://127.0.0.1:{_port}/file/{token}/video{Path.GetExtension(path).ToLowerInvariant()}", "DELIVERY_SERVE");
+        _history.Record(path, null, Str(body, "title"), null, false, false, null);
+    }
+
+    static string VideoType(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".mp4" or ".m4v" => "video/mp4", ".mkv" => "video/x-matroska", ".webm" => "video/webm", ".mov" => "video/quicktime",
+        ".avi" => "video/x-msvideo", ".ts" or ".m2ts" => "video/mp2t", ".flv" => "video/x-flv", ".wmv" => "video/x-ms-wmv", _ => "application/octet-stream",
+    };
+
     Session? Making() => _castor.Cast?.EnhanceId is { } id && _enh.Sessions.TryGetValue(id, out var s) && s.Phase == "transcoding" ? s : null;
 
     static string? Str(JsonElement b, string name) => b.ValueKind == JsonValueKind.Object && b.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
@@ -160,6 +201,13 @@ sealed class MidiServer
             try { data = await _enh.Serve(id, name, ctx.RequestAborted); } catch (OperationCanceledException) { return Results.Empty; }
             if (data == null) return Results.NotFound();
             return Results.Bytes(data, name == "ready" ? "application/json" : name.EndsWith(".m3u8") ? "application/vnd.apple.mpegurl" : "video/mp2t");
+        });
+
+        // Só o Castor, neste PC, busca o arquivo; para a TV quem entrega é ele.
+        app.MapMethods("/file/{token}/{name}", ["GET", "HEAD"], (string token, HttpContext ctx) =>
+        {
+            if (!IsLocalSocket(ctx) || _file is not { } f || f.token != token) return Results.NotFound();
+            return File.Exists(f.path) ? Results.File(f.path, VideoType(f.path), enableRangeProcessing: true) : Results.NotFound();
         });
 
         // Playlist/legenda do Dailymotion servidas pelo próprio PC (o Castor e o
@@ -240,17 +288,15 @@ sealed class MidiServer
 
                 if (url == "/api/queue")
                 {
-                    var input = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
-                    var (link, episode) = await CanonicalizeAsync(input, Str(body, "episode"));
-                    _history.Link(link);
+                    var (link, episode, file) = await ReadLink(body);
                     using var queueAct = ActivityLog.Begin();
                     queueAct.Set("Analisando o link…");
-                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"), queueAct.Set);
+                    var resolved = file ?? await Resolvers.ResolveLink(link, episode, Str(body, "audio"), queueAct.Set);
                     if (resolved.Choose != null) return Send(new { choose = resolved.Choose, link });
                     if (resolved.StreamUrl == null) throw new HttpErr(400, "A fila precisa de um vídeo direto: AnimeFire, AnimesOnline, Infinite Fansub ou um link de arquivo.");
                     queueAct.Set("Colocando na fila…");
                     _queue.Add(Item(link, body, resolved, tv: true, episode));
-                    return Send(new { ok = true, queued = true, link });
+                    return Send(new { ok = true, queued = true, link = file == null ? link : null });
                 }
                 if (url == "/api/queue/clear") { _queue.Clear(); return Send(new { ok = true }); }
                 if (url == "/api/queue/remove") { _queue.Remove((int)(Num(body, "index") ?? 0)); return Send(new { ok = true }); }
@@ -284,13 +330,11 @@ sealed class MidiServer
                 string? linkOut = null;
                 if (act is "cast" or "watch")
                 {
-                    var input = Resolvers.ParseLink(Str(body, "url")) ?? throw new HttpErr(400, "Cole um link completo, começando com http:// ou https://");
-                    var (link, episode) = await CanonicalizeAsync(input, Str(body, "episode"));
-                    linkOut = link;
-                    _history.Link(link);
+                    var (link, episode, local) = await ReadLink(body);
+                    linkOut = local == null ? link : null; // o campo do link fica para os sites
                     using var actScope = ActivityLog.Begin();
                     actScope.Set("Analisando o link…");
-                    var resolved = await Resolvers.ResolveLink(link, episode, Str(body, "audio"), actScope.Set);
+                    var resolved = local ?? await Resolvers.ResolveLink(link, episode, Str(body, "audio"), actScope.Set);
                     if (resolved.Choose != null) return Send(new { choose = resolved.Choose, link });
                     if (Bool(body, "enhance") || act == "watch")
                     {
@@ -300,11 +344,12 @@ sealed class MidiServer
                         {
                             actScope.Set("Preparando o vídeo para assistir no PC…");
                             var file = await _queue.Watch(item, actScope.Set);
-                            return Send(new { ok = true, file, mode = item.Mode, link });
+                            return Send(new { ok = true, file, mode = item.Mode, link = linkOut });
                         }
                         actScope.Set("Preparando o vídeo para a TV…");
                         await _queue.PlayNow(item, actScope.Set);
                     }
+                    else if (local != null) { _queue.CancelAll(); _enh.Stop(); await CastFile(link, body, local, actScope.Set); }
                     else
                     {
                         _queue.CancelAll(); _enh.Stop();

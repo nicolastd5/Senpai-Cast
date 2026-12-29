@@ -291,6 +291,48 @@ test('Anime4K: upscale local multipasse até o alvo (sem o teto de 1080p da TV)'
   assert.ok(r.shaders['p1.glsl'] && r.shaders['up.glsl']);
 });
 
+test('arquivo do PC no lugar do link: TV sem melhoria, melhorado e no player', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'senpaicast-pc-')), mine = path.join(root, 'Meu anime #1.mkv');
+  writeFileSync(mine, '0123456789'); writeFileSync(path.join(root, 'senha.json'), '{}');
+  const calls = [], prepared = [], hist = new History();
+  const castor = { device: { name: 'TV' }, cast: null, async start(...a) { calls.push(a); }, async control() {} };
+  const enh = new Enhancer({ port: 8090 }), id = 'cd'.repeat(8);
+  let subtitle = null;
+  enh.probe = async () => ({ subtitle });
+  enh.prepare = async (url, opts) => { prepared.push([url, opts.quality, opts.engine]); enh.sessions.set(id, { id, dir: root, phase: 'ready', cached: true });
+    return { id, done: Promise.resolve({ id, url: `http://127.0.0.1:8090/hls/${id}/index.m3u8`, duration: 10, mode: '720p → 1080p' }) }; };
+  const app = createApp({ castor, auth, page: () => '', enhancer: enh, history: hist });
+  await new Promise((r) => app.listen(0, '127.0.0.1', r));
+  t.after(() => { app.close(); rmSync(root, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${app.address().port}`, headers = { 'Content-Type': 'application/json', Cookie: `senpaicast=${auth.cookie()}` };
+  const go = (p, body) => fetch(`${base}/api/${p}`, { method: 'POST', headers, body: JSON.stringify(body) });
+
+  assert.equal((await go('cast', { url: mine, title: 'Meu anime #1' })).status, 200);
+  const [link, url, opts] = calls[0];
+  assert.equal(link, mine);
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/file\/[a-f0-9]{16}\/video\.mkv$/);
+  assert.equal(opts.delivery, 'DELIVERY_SERVE');
+  assert.equal(await (await fetch(url)).text(), '0123456789');
+  for (const [range, status, text] of [['bytes=2-4', 206, '234'], ['bytes=7-', 206, '789'], ['bytes=-2', 206, '89'], ['bytes=50-', 416, '']]) {
+    const r = await fetch(url, { headers: { Range: range } });
+    assert.deepEqual([r.status, await r.text()], [status, text]);
+  }
+  assert.equal((await fetch(`${base}/file/${'0'.repeat(16)}/video.mkv`)).status, 404);
+  assert.equal(hist.items[0].link, mine);
+  assert.equal(hist.lastLink, null); // o campo do link fica para os sites
+
+  assert.equal((await go('cast', { url: mine, enhance: true, quality: 2160 })).status, 200);
+  assert.deepEqual(prepared[0], [mine, 1080, 'anime4k']); // na TV, no máximo 1080p
+  assert.equal(calls[1][1], `http://127.0.0.1:8090/hls/${id}/index.m3u8`);
+  assert.ok((await (await go('watch', { url: mine, quality: 2160 })).json()).file);
+  assert.deepEqual(prepared[1], [mine, 2160, 'anime4k']);
+  subtitle = 2; // legenda embutida sem melhoria: gravada na imagem, sem filtro
+  assert.equal((await go('cast', { url: mine, quality: 2160 })).status, 200);
+  assert.deepEqual(prepared[2], [mine, 1080, 'none']);
+  assert.equal(hist.items[0].enhance, false);
+  for (const bad of ['senha.json', 'sumiu.mkv']) assert.equal((await go('cast', { url: path.join(root, bad) })).status, 400);
+});
+
 test('LocalEnhancer: valida arquivo, destino, fila e cancelamento', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'senpaicast-local-'));
   const vid = path.join(root, 'ep1.mkv');

@@ -270,6 +270,23 @@ Task Drive() => Task.Run(async () =>
     var pj = await pr.Content.ReadFromJsonAsync<JsonElement>();
     Check(pr.IsSuccessStatusCode && pj.GetProperty("ok").GetBoolean() && pj.GetProperty("site").GetProperty("kind").GetString() == "direct", "agentes avaliam o site e cadastram sozinho");
     Check((await State()).GetProperty("sites").EnumerateArray().Any(s => s.GetProperty("host").GetString() == "localhost" && !s.GetProperty("builtin").GetBoolean()), "lista de sites mostra o cadastrado");
+    Check(new Enhancer(root).Label(2160, false, 1080, "none") == "2160p → 1080p · com legenda" && new Enhancer(root).Label(480, false, 1080, "none") == "480p → 480p · com legenda", "sem melhoria, a imagem não é ampliada");
+    // Vídeo do PC no lugar do link: vai para a TV pelo próprio servidor, em pedaços.
+    var mine = Path.Combine(root, "Meu anime #1.mkv"); File.WriteAllText(mine, "0123456789");
+    var before = (await State()).GetProperty("lastLink").GetString();
+    var sent = await http.PostAsJsonAsync(Web + "/api/cast", new { url = mine, title = "Meu anime #1" });
+    string castBody; lock (casts) castBody = casts.LastOrDefault() ?? "";
+    var fileUrl = System.Text.RegularExpressions.Regex.Match(castBody, @"http://127\.0\.0\.1:18090/file/[a-f0-9]{16}/video\.mkv").Value;
+    Check(sent.IsSuccessStatusCode && fileUrl != "" && castBody.Contains("DELIVERY_SERVE"), "arquivo do PC vai para a TV sem melhoria");
+    var piece = new HttpRequestMessage(HttpMethod.Get, fileUrl); piece.Headers.Range = new(2, 4);
+    var got = await http.SendAsync(piece);
+    Check(got.StatusCode == HttpStatusCode.PartialContent && await got.Content.ReadAsStringAsync() == "234" && await http.GetStringAsync(fileUrl) == "0123456789", "o Castor lê o arquivo inteiro ou em pedaços");
+    Check((await http.GetAsync(Web + "/file/0123456789abcdef/video.mkv")).StatusCode == HttpStatusCode.NotFound, "endereço de arquivo inventado não abre nada");
+    var after = await State();
+    Check(after.GetProperty("history")[0].GetProperty("link").GetString() == mine && after.GetProperty("lastLink").GetString() == before, "entra nos já assistidos sem tomar o campo do link");
+    foreach (var bad in new[] { Path.Combine(root, "senha.json"), Path.Combine(root, "sumiu.mkv") })
+        Check((await http.PostAsJsonAsync(Web + "/api/cast", new { url = bad })).StatusCode == HttpStatusCode.BadRequest, "recusa " + Path.GetFileName(bad));
+    await http.PostAsJsonAsync(Web + "/api/stop", new { });
     _ = http.PostAsJsonAsync(Web + "/api/cast", new { url = Api + "/lento.mp4", enhance = true }).ContinueWith(_ => { });
     await Task.Delay(200); // sai com um pedido aberto
 });

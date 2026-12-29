@@ -68,11 +68,19 @@ sealed class LocalEnhancer
         return new { path = resolved, name = Path.GetFileName(resolved).Length > 0 ? Path.GetFileName(resolved) : resolved, parent = up == resolved ? null : up, drives = Array.Empty<string>(), shortcuts, dirs, files };
     }
 
-    public string Add(string filePath, bool fast, int quality, string engine = "anime4k")
+    static string Video(string filePath)
     {
         if (!VideoExt.IsMatch(filePath)) throw new Exception("Escolha um arquivo de vídeo.");
         var resolved = Path.GetFullPath(filePath);
-        if (!File.Exists(resolved)) throw new Exception("Arquivo não encontrado.");
+        return File.Exists(resolved) ? resolved : throw new Exception("Arquivo não encontrado.");
+    }
+
+    // O vídeo do PC que veio no lugar de um link; null se não for um caminho do Windows.
+    public static string? FromPath(string? value) => value != null && Path.IsPathFullyQualified(value) ? Video(value) : null;
+
+    public string Add(string filePath, bool fast, int quality, string engine = "anime4k")
+    {
+        var resolved = Video(filePath);
         var targetH = quality is 1080 or 1440 or 2160 ? quality : 1080;
         // ep.mkv e ep.mp4 na mesma pasta: o nome completo evita que uma cópia apague a outra.
         var dir = Path.GetDirectoryName(resolved)!; var stem = Path.GetFileNameWithoutExtension(resolved);

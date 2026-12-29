@@ -123,6 +123,7 @@ sealed partial class Enhancer
     }
 
     public string Label(double? height, bool fast, int targetH = 1080, string? engine = null) =>
+        engine == "none" ? $"{(int)(height ?? 720)}p → {Math.Min((int)(height ?? 720), targetH)}p · com legenda" :
         $"{(int)(height ?? 720)}p → {targetH}p{(engine == "esrgan" ? " · Real-ESRGAN" : fast ? " · rápido" : "")}";
 
     public (string vf, int passes, Dictionary<string, string> shaders, string mode) LocalUpscale(double? height, bool fast, int targetH)
