@@ -208,7 +208,6 @@
     body:not([data-view=more]) #more { display:none; }
     #viewpc .aside { order:-1; gap:1.5rem; }
     #more .file { min-height:60px; font-size:1.05rem; }
-    #more a.file { display:flex; align-items:center; gap:.5rem; text-decoration:none; }
     #more .ico { width:1.5rem; height:1.5rem; margin-right:.4rem; }
 
     /* Opções recolhidas: o título já diz o que está escolhido. */
@@ -229,7 +228,7 @@
 
     #histlist .row, #qlist .row { border-bottom:1px solid var(--panel); }
     .again { padding-inline:0; }
-    .again .meta span:nth-child(3), .addq span, .extra, .aside > p { display:none; } /* detalhes ficam só no PC */
+    .again .meta span:nth-child(3), .addq span, .extra { display:none; } /* detalhes ficam só no PC */
     #siteprobe input { flex:1 0 100%; }
     .addq { width:44px; min-height:44px; }
     .addq .ico { display:block; }
@@ -416,7 +415,6 @@
     <section id="more" class="phone list" aria-label="Mais">
       <button type="button" class="file" id="gopc"><svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg><span class="name">Arquivos do PC</span><span class="badge jobbadge"></span></button>
       <button type="button" class="file" id="gosites"><svg class="ico" aria-hidden="true"><use href="#i-globe"/></svg><span class="name">Sites suportados</span></button>
-      <a class="file jelly" target="_blank" rel="noopener"><svg class="ico" aria-hidden="true"><use href="#i-film"/></svg><span class="name">Abrir o Jellyfin</span></a>
       <button type="button" class="file"><svg class="ico" aria-hidden="true"><use href="#i-lang"/></svg><span class="name langbtn"></span></button>
     </section>
   </main>
@@ -454,7 +452,6 @@
         <div class="head"><h2>Seus vídeos</h2><button type="button" id="localclear" class="plain" hidden>Limpar concluídos</button></div>
         <div id="localjobs"></div>
       </section>
-      <p><a class="jelly" target="_blank" rel="noopener">Abrir meus arquivos no Jellyfin</a></p>
     </div>
   </main>
 
@@ -489,11 +486,10 @@ const EN = {
   'Pôr outro episódio desta série': 'Add another episode of this show', 'Começar assim que ficar pronto': 'Start as soon as it is ready',
   'Sites suportados': 'Supported sites', 'Link de um site novo': 'Link to a new site', 'Link do site para avaliar': 'Link of the site to check', 'Avaliar': 'Check',
   'Os agentes testam se dá para listar e tocar os episódios. Se der, o site entra na lista sozinho.': 'The agents test whether the episodes can be listed and played. If they can, the site joins the list by itself.',
-  'Abrir o Jellyfin': 'Open Jellyfin', 'Escolher vídeo do PC': 'Choose a video from the PC', 'Melhorar um vídeo do PC': 'Upscale a video from the PC',
+  'Escolher vídeo do PC': 'Choose a video from the PC', 'Melhorar um vídeo do PC': 'Upscale a video from the PC',
   'A cópia melhorada vai para a pasta “melhorados”, ao lado do original.': 'The upscaled copy goes to the “melhorados” folder, next to the original.',
   'Subir uma pasta': 'Up one folder', 'Caminho da pasta': 'Folder path', 'Filtrar nesta pasta': 'Filter this folder', 'Opções do arquivo': 'File options', 'Como salvar': 'How to save',
   'Resolução': 'Resolution', 'Modo rápido, com menos qualidade': 'Fast mode, at lower quality', 'Vídeos em andamento': 'Videos in progress', 'Seus vídeos': 'Your videos', 'Limpar concluídos': 'Clear finished',
-  'Abrir meus arquivos no Jellyfin': 'Open my files in Jellyfin',
   'Conectando na TV…': 'Connecting to the TV…', 'Procurando o vídeo na página…': 'Looking for the video on the page…', 'Escolhendo a melhor qualidade…': 'Choosing the best quality…',
   'O PC não respondeu. Veja se o Senpai Cast está aberto nele.': 'The PC did not respond. Check that Senpai Cast is open on it.',
   'Rápido e fiel ao desenho: deixa os traços nítidos sem mudar a imagem. Numa RTX 2060, um episódio de 24 min leva de 3 a 10 min.': 'Fast and true to the drawing: sharpens the lines without changing the picture. On an RTX 2060, a 24 min episode takes 3 to 10 min.',
@@ -615,7 +611,6 @@ for (const b of document.querySelectorAll('.langbtn')) {
 const PHASES = { connecting:t('Conectando na TV…'), extracting:t('Procurando o vídeo na página…'), measuring:t('Escolhendo a melhor qualidade…') };
 const OFFLINE = t('O PC não respondeu. Veja se o Senpai Cast está aberto nele.');
 let state = {}, dragging = false, offline = false, prefilled = false;
-for (const a of document.querySelectorAll('.jelly')) a.href = `http://${location.hostname}:8096`;
 
 // ---- Preferências ----
 const ENGINES = [
